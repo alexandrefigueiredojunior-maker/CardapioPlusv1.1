@@ -1,0 +1,838 @@
+import React, { useState, useMemo, useEffect, useCallback } from 'react';
+import { ActiveTab, Order, OrderStatus, OrderSubTab, RestaurantUser } from './types';
+import { LoginScreen } from './components/LoginScreen';
+import { Sidebar } from './components/Sidebar';
+import { Header } from './components/Header';
+import { KanbanBoard } from './components/KanbanBoard';
+import { OrderDetailsModal } from './components/OrderDetailsModal';
+import { NewOrderModal } from './components/NewOrderModal';
+import { CardapioView } from './components/cardapio/CardapioView';
+import { ConfiguracoesView } from './components/configuracoes/ConfiguracoesView';
+import { WhatsAppView } from './components/whatsapp/WhatsAppView';
+import { PromocoesFidelidadeView } from './components/promocoes/PromocoesFidelidadeView';
+import { ClientesView } from './components/clientes/ClientesView';
+import { FinalizadosView } from './components/pedidos/FinalizadosView';
+import { CanceladosView } from './components/pedidos/CanceladosView';
+import { CancelOrderModal } from './components/pedidos/CancelOrderModal';
+import { PublicCardapioView } from './components/public/PublicCardapioView';
+import { RestaurantProvider, useRestaurant } from './context/RestaurantContext';
+import {
+  Bike,
+  Store,
+  Utensils,
+  UtensilsCrossed,
+  X,
+  RefreshCw,
+  Clock,
+  CheckCircle2,
+  XCircle,
+  AlertCircle,
+  Users,
+  Menu,
+  ClipboardList,
+} from 'lucide-react';
+import {
+  supabase,
+  isSupabaseConfigured,
+  fetchOrdersFromDatabase,
+  updateDbOrderStatus,
+  cancelDbOrder,
+  createDbOrder,
+} from './lib/supabase';
+import { orderSoundManager, isPendingAcceptance } from './utils/sound';
+
+const getPublicSlugFromUrl = (): string | null => {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const querySlug =
+      params.get('r') ||
+      params.get('cardapio') ||
+      params.get('loja') ||
+      params.get('slug');
+    if (querySlug && querySlug.trim()) {
+      return decodeURIComponent(querySlug.trim()).toLowerCase();
+    }
+
+    const pathname = window.location.pathname;
+    // Captura /cardapio/:slug, /r/:slug, /loja/:slug (com ou sem barra final)
+    const match = pathname.match(/^\/(?:cardapio|r|loja)\/([^/?#]+)/i);
+    if (match && match[1] && match[1].trim()) {
+      return decodeURIComponent(match[1].trim()).toLowerCase();
+    }
+
+    return null;
+  } catch {
+    return null;
+  }
+};
+
+function AppContent() {
+  const {
+    currentUser,
+    restaurante,
+    isLoading: isAuthChecking,
+    logout: handleLogout,
+    updateRestaurante,
+    refreshSession,
+  } = useRestaurant();
+
+  // Detecção de Rota / Slug Público na URL
+  const [publicSlug, setPublicSlug] = useState<string | null>(getPublicSlugFromUrl);
+  const [isViewingPublicMenu, setIsViewingPublicMenu] = useState(false);
+
+  useEffect(() => {
+    const handleLocationChange = () => {
+      setPublicSlug(getPublicSlugFromUrl());
+    };
+
+    window.addEventListener('popstate', handleLocationChange);
+    return () => window.removeEventListener('popstate', handleLocationChange);
+  }, []);
+
+  // App Navigation State
+  const [activeTab, setActiveTab] = useState<ActiveTab>('pedidos');
+  const [orderSubTab, setOrderSubTab] = useState<OrderSubTab>('andamento');
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+  // Orders State
+  const [orders, setOrders] = useState<Order[]>([]);
+  const [isLoadingOrders, setIsLoadingOrders] = useState(false);
+  const [ordersError, setOrdersError] = useState<string | null>(null);
+  const [searchTerm, setSearchTerm] = useState('');
+  const [deliveryFilter, setDeliveryFilter] = useState<'all' | 'delivery' | 'retirada' | 'mesa'>('all');
+
+  // Modals State
+  const [selectedOrder, setSelectedOrder] = useState<Order | null>(null);
+  const [cancelModalOrder, setCancelModalOrder] = useState<Order | null>(null);
+  const [isNewOrderOpen, setIsNewOrderOpen] = useState(false);
+
+  // 1. Carregar pedidos vinculados exclusivamente ao restaurante atual
+  const loadRestaurantOrders = useCallback(async (restauranteId: string) => {
+    if (!restauranteId) {
+      setOrders([]);
+      setOrdersError(null);
+      return;
+    }
+
+    try {
+      setIsLoadingOrders(true);
+      setOrdersError(null);
+      const dbOrders = await fetchOrdersFromDatabase(restauranteId);
+      setOrders(dbOrders || []);
+      if (dbOrders) {
+        orderSoundManager.syncOrders(dbOrders);
+      }
+    } catch (err: any) {
+      console.error('Erro ao carregar pedidos do restaurante:', err);
+      setOrders([]);
+      setOrdersError(
+        err?.message || 'Não foi possível conectar e carregar os pedidos do restaurante.'
+      );
+    } finally {
+      setIsLoadingOrders(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (currentUser?.restauranteId) {
+      loadRestaurantOrders(currentUser.restauranteId);
+    } else {
+      setOrders([]);
+      orderSoundManager.clear();
+    }
+  }, [currentUser?.restauranteId, loadRestaurantOrders]);
+
+  // 2. Inscrição Realtime no Supabase para novos pedidos e atualizações
+  useEffect(() => {
+    if (!isSupabaseConfigured || !currentUser?.restauranteId || !supabase) return;
+
+    const channel = supabase
+      .channel(`pedidos-restaurante-${currentUser.restauranteId}`)
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'pedidos',
+          filter: `restaurante_id=eq.${currentUser.restauranteId}`,
+        },
+        (payload: any) => {
+          const eventType = payload.eventType;
+          const newRow = payload.new;
+          const oldRow = payload.old;
+
+          if (eventType === 'INSERT') {
+            const orderId = newRow?.id;
+            const rawStatus = newRow?.status_operacional || newRow?.status;
+
+            // Se for pedido criado manualmente pelo próprio operador nesta sessão, não toca a campainha
+            if (orderId && !orderSoundManager.isManuallyCreated(orderId)) {
+              if (isPendingAcceptance(rawStatus)) {
+                orderSoundManager.addPendingOrder(orderId);
+              }
+            }
+          } else if (eventType === 'UPDATE') {
+            const orderId = newRow?.id;
+            const newStatus = newRow?.status_operacional || newRow?.status;
+
+            // Se o pedido foi aceito/avançado ou cancelado e deixou de estar aguardando aceite
+            if (orderId && !isPendingAcceptance(newStatus)) {
+              orderSoundManager.removePendingOrder(orderId);
+            }
+          } else if (eventType === 'DELETE') {
+            const orderId = oldRow?.id;
+            if (orderId) {
+              orderSoundManager.removePendingOrder(orderId);
+            }
+          }
+
+          // Atualiza lista de pedidos em tempo real no Kanban
+          loadRestaurantOrders(currentUser.restauranteId);
+        }
+      )
+      .subscribe();
+
+    return () => {
+      orderSoundManager.clear();
+      supabase.removeChannel(channel);
+    };
+  }, [currentUser?.restauranteId, loadRestaurantOrders]);
+
+  // Contadores para as abas operacionais
+  const activeOrdersCount = useMemo(() => {
+    return orders.filter(
+      (o) =>
+        o.status !== 'entregue' &&
+        (o.status as any) !== 'finalizado' &&
+        o.status !== 'cancelado'
+    ).length;
+  }, [orders]);
+
+  const finishedOrdersCount = useMemo(() => {
+    return orders.filter(
+      (o) => o.status === 'entregue' || (o.status as any) === 'finalizado'
+    ).length;
+  }, [orders]);
+
+  const canceledOrdersCount = useMemo(() => {
+    return orders.filter((o) => o.status === 'cancelado').length;
+  }, [orders]);
+
+  // Filtered orders for Kanban Board (Em andamento)
+  const filteredActiveOrders = useMemo(() => {
+    return orders.filter((order) => {
+      // Excluir finalizados e cancelados do Kanban de Em andamento
+      if (
+        order.status === 'entregue' ||
+        (order.status as any) === 'finalizado' ||
+        order.status === 'cancelado'
+      ) {
+        return false;
+      }
+
+      // Filtro de tipo de entrega
+      if (deliveryFilter !== 'all' && order.deliveryType !== deliveryFilter) {
+        return false;
+      }
+
+      // Filtro de busca
+      if (!searchTerm.trim()) return true;
+
+      const term = searchTerm.toLowerCase();
+      const matchNumber = order.orderNumber.toLowerCase().includes(term);
+      const matchCustomer = order.customerName.toLowerCase().includes(term);
+      const matchItem = order.items.some((item) => item.name.toLowerCase().includes(term));
+
+      return matchNumber || matchCustomer || matchItem;
+    });
+  }, [orders, searchTerm, deliveryFilter]);
+
+  // Next order number for new orders
+  const nextOrderNumber = useMemo(() => {
+    const numbers = orders
+      .map((o) => parseInt(o.orderNumber.replace('#', ''), 10))
+      .filter((n) => !isNaN(n));
+    return numbers.length > 0 ? Math.max(...numbers) + 1 : 1001;
+  }, [orders]);
+
+  // Advance Order Status handler
+  const handleAdvanceStatus = async (orderId: string, nextStatus: OrderStatus) => {
+    const nowIso = new Date().toISOString();
+    const nowTimeStr = new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+    const nowTs = Date.now();
+
+    // Se o pedido foi aceito/avançado para em_preparo, pronto ou entregue, remove da campainha sonora imediatamente
+    if (!isPendingAcceptance(nextStatus)) {
+      orderSoundManager.removePendingOrder(orderId);
+    }
+
+    // Optimistic UI update
+    setOrders((prev) =>
+      prev.map((order) => {
+        if (order.id !== orderId) return order;
+
+        const updated: Order = {
+          ...order,
+          status: nextStatus,
+          updatedAt: nowTimeStr,
+          updatedTimestamp: nowTs,
+        };
+
+        if (nextStatus === 'em_entrega') {
+          updated.dispatchTime = nowTimeStr;
+          updated.dispatchTimestamp = nowTs;
+        } else if (nextStatus === 'entregue') {
+          updated.finishedTime = nowTimeStr;
+          updated.finishedTimestamp = nowTs;
+        }
+
+        return updated;
+      })
+    );
+
+    // If modal is open for this order, update it
+    if (selectedOrder && selectedOrder.id === orderId) {
+      setSelectedOrder((prev) => {
+        if (!prev) return null;
+        const updated: Order = {
+          ...prev,
+          status: nextStatus,
+          updatedAt: nowTimeStr,
+          updatedTimestamp: nowTs,
+        };
+        if (nextStatus === 'em_entrega') {
+          updated.dispatchTime = nowTimeStr;
+          updated.dispatchTimestamp = nowTs;
+        } else if (nextStatus === 'entregue') {
+          updated.finishedTime = nowTimeStr;
+          updated.finishedTimestamp = nowTs;
+        }
+        return updated;
+      });
+    }
+
+    // Persist to Supabase if configured
+    if (isSupabaseConfigured) {
+      try {
+        await updateDbOrderStatus(orderId, nextStatus, {
+          horario_saida_entrega: nextStatus === 'em_entrega' ? nowIso : undefined,
+          data_conclusao: nextStatus === 'entregue' ? nowIso : undefined,
+        });
+      } catch (err) {
+        console.error('Erro ao atualizar status no banco:', err);
+      }
+    }
+  };
+
+  // Cancel order handler with custom reason
+  const handleConfirmCancelOrder = async (orderId: string, reason: string) => {
+    const nowTimeStr = new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+    const nowTs = Date.now();
+
+    // Remove da campainha sonora imediatamente
+    orderSoundManager.removePendingOrder(orderId);
+
+    setOrders((prev) =>
+      prev.map((o) => {
+        if (o.id !== orderId) return o;
+        return {
+          ...o,
+          status: 'cancelado',
+          cancellationReason: reason,
+          cancelledTime: nowTimeStr,
+          cancelledTimestamp: nowTs,
+          updatedAt: nowTimeStr,
+          updatedTimestamp: nowTs,
+        };
+      })
+    );
+
+    if (selectedOrder?.id === orderId) {
+      setSelectedOrder((prev) =>
+        prev
+          ? {
+              ...prev,
+              status: 'cancelado',
+              cancellationReason: reason,
+              cancelledTime: nowTimeStr,
+              cancelledTimestamp: nowTs,
+            }
+          : null
+      );
+    }
+
+    if (isSupabaseConfigured) {
+      try {
+        await cancelDbOrder(orderId, reason);
+      } catch (err) {
+        console.error('Erro ao cancelar pedido no banco:', err);
+      }
+    }
+  };
+
+  // Create new order handler
+  const handleCreateOrder = async (newOrder: Order) => {
+    if (isSupabaseConfigured && currentUser?.restauranteId && currentUser?.empresaId) {
+      try {
+        const created = await createDbOrder({
+          empresaId: currentUser.empresaId,
+          restauranteId: currentUser.restauranteId,
+          customerName: newOrder.customerName,
+          customerPhone: newOrder.customerPhone,
+          deliveryType: newOrder.deliveryType,
+          tableNumber: newOrder.tableNumber,
+          deliveryAddress: newOrder.deliveryAddress,
+          items: newOrder.items,
+          paymentMethod: (newOrder.paymentMethod === 'outro' ? 'pix' : newOrder.paymentMethod) as any,
+          generalNotes: newOrder.generalNotes,
+        });
+
+        if (created) {
+          // Marca como criado manualmente pelo próprio operador para não tocar campainha no Realtime INSERT
+          orderSoundManager.registerManuallyCreatedOrder(created.id);
+          setOrders((prev) => [created, ...prev]);
+          return;
+        }
+      } catch (err) {
+        console.error('Erro ao criar pedido no banco:', err);
+      }
+    }
+
+    // Local fallback
+    setOrders((prev) => [newOrder, ...prev]);
+  };
+
+  // Se estiver acessando a rota pública com slug ou se o admin clicou para ver o cardápio
+  if (publicSlug || isViewingPublicMenu) {
+    return (
+      <PublicCardapioView
+        slug={publicSlug || (isViewingPublicMenu ? restaurante?.slug : undefined)}
+        initialRestauranteId={currentUser?.restauranteId}
+        onBackToAdmin={
+          currentUser
+            ? () => {
+                setIsViewingPublicMenu(false);
+                if (publicSlug) {
+                  // Limpa a URL para a raiz do painel administrativo
+                  window.history.pushState({}, '', '/');
+                  setPublicSlug(null);
+                }
+              }
+            : undefined
+        }
+      />
+    );
+  }
+
+  // Enquanto valida sessão e carrega restaurante
+  if (isAuthChecking) {
+    return (
+      <div className="min-h-screen w-full bg-stone-900 flex items-center justify-center text-stone-200">
+        <div className="flex flex-col items-center gap-3">
+          <div className="w-8 h-8 border-2 border-orange-500 border-t-transparent rounded-full animate-spin" />
+          <span className="text-sm font-medium text-stone-400">Carregando Cardápio Plus...</span>
+        </div>
+      </div>
+    );
+  }
+
+  // If user is not logged in, render the Login Screen
+  if (!currentUser) {
+    return (
+      <LoginScreen
+        onLoginSuccess={() => {
+          refreshSession();
+        }}
+      />
+    );
+  }
+
+  return (
+    <div className="min-h-screen bg-stone-50 text-stone-900 flex flex-col md:flex-row antialiased font-sans">
+      {/* Desktop Fixed Sidebar */}
+      <div className="hidden md:block flex-shrink-0">
+        <Sidebar
+          activeTab={activeTab}
+          onTabChange={(tab) => {
+            setActiveTab(tab);
+          }}
+          user={currentUser}
+          onLogout={handleLogout}
+          ordersCount={activeOrdersCount}
+          onOpenPublicMenu={() => setIsViewingPublicMenu(true)}
+        />
+      </div>
+
+      {/* Mobile Drawer Backdrop and Sidebar */}
+      {mobileMenuOpen && (
+        <div className="md:hidden fixed inset-0 z-50 flex">
+          <div
+            className="fixed inset-0 bg-stone-900/60 backdrop-blur-xs"
+            onClick={() => setMobileMenuOpen(false)}
+          />
+          <div className="relative z-10 w-72 max-w-[80vw]">
+            <Sidebar
+              activeTab={activeTab}
+              onTabChange={(tab) => {
+                setActiveTab(tab);
+                setMobileMenuOpen(false);
+              }}
+              user={currentUser}
+              onLogout={handleLogout}
+              ordersCount={activeOrdersCount}
+              onOpenPublicMenu={() => {
+                setIsViewingPublicMenu(true);
+                setMobileMenuOpen(false);
+              }}
+            />
+          </div>
+        </div>
+      )}
+
+      {/* Main Content Area */}
+      <div className="flex-1 flex flex-col min-w-0 h-screen overflow-hidden pb-16 md:pb-0">
+        {/* Header */}
+        <Header
+          title={
+            activeTab === 'pedidos'
+              ? 'Pedidos'
+              : activeTab === 'cardapio'
+              ? 'Cardápio Digital'
+              : activeTab === 'configuracoes'
+              ? 'Restaurante'
+              : activeTab === 'clientes'
+              ? 'Clientes'
+              : activeTab === 'promocoes'
+              ? 'Promoções'
+              : activeTab === 'whatsapp'
+              ? 'WhatsApp'
+              : 'Painel'
+          }
+          restaurantName={restaurante?.nome || currentUser.restaurantName}
+          searchTerm={searchTerm}
+          onSearchChange={setSearchTerm}
+          onOpenNewOrder={() => setIsNewOrderOpen(true)}
+          onToggleMobileMenu={() => setMobileMenuOpen(true)}
+          isRestaurantOpen={restaurante ? Boolean(restaurante.aceita_pedidos) : true}
+        />
+
+        {/* Content View */}
+        {activeTab === 'pedidos' ? (
+          <div className="flex-1 flex flex-col min-h-0 bg-stone-50/50">
+            {/* Top Sub-Navigation Tabs: Em andamento, Finalizados, Cancelados */}
+            <div className="px-4 sm:px-6 lg:px-8 pt-3 pb-2.5 bg-white border-b border-stone-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-center gap-1.5 overflow-x-auto pb-1 sm:pb-0">
+                <button
+                  type="button"
+                  onClick={() => setOrderSubTab('andamento')}
+                  className={`flex items-center gap-2 px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                    orderSubTab === 'andamento'
+                      ? 'bg-stone-900 text-white shadow-xs'
+                      : 'text-stone-600 hover:bg-stone-100'
+                  }`}
+                >
+                  <Clock className="w-3.5 h-3.5 text-orange-400" />
+                  <span>Em andamento</span>
+                  <span
+                    className={`text-[10px] px-1.5 py-0.2 rounded-full font-extrabold ${
+                      orderSubTab === 'andamento'
+                        ? 'bg-orange-500 text-white'
+                        : 'bg-stone-200 text-stone-700'
+                    }`}
+                  >
+                    {activeOrdersCount}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setOrderSubTab('finalizados')}
+                  className={`flex items-center gap-2 px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                    orderSubTab === 'finalizados'
+                      ? 'bg-stone-900 text-white shadow-xs'
+                      : 'text-stone-600 hover:bg-stone-100'
+                  }`}
+                >
+                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
+                  <span>Finalizados</span>
+                  <span
+                    className={`text-[10px] px-1.5 py-0.2 rounded-full font-extrabold ${
+                      orderSubTab === 'finalizados'
+                        ? 'bg-emerald-600 text-white'
+                        : 'bg-stone-200 text-stone-700'
+                    }`}
+                  >
+                    {finishedOrdersCount}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setOrderSubTab('cancelados')}
+                  className={`flex items-center gap-2 px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                    orderSubTab === 'cancelados'
+                      ? 'bg-stone-900 text-white shadow-xs'
+                      : 'text-stone-600 hover:bg-stone-100'
+                  }`}
+                >
+                  <XCircle className="w-3.5 h-3.5 text-red-400" />
+                  <span>Cancelados</span>
+                  <span
+                    className={`text-[10px] px-1.5 py-0.2 rounded-full font-extrabold ${
+                      orderSubTab === 'cancelados'
+                        ? 'bg-red-600 text-white'
+                        : 'bg-stone-200 text-stone-700'
+                    }`}
+                  >
+                    {canceledOrdersCount}
+                  </span>
+                </button>
+              </div>
+
+              {/* Subtab 'andamento' Quick Filter and Refresh */}
+              {orderSubTab === 'andamento' && (
+                <div className="flex items-center justify-between sm:justify-end gap-2 overflow-x-auto text-xs">
+                  <div className="flex items-center gap-1 bg-stone-100 p-1 rounded-xl">
+                    <button
+                      type="button"
+                      onClick={() => setDeliveryFilter('all')}
+                      className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                        deliveryFilter === 'all' ? 'bg-white text-stone-900 shadow-2xs' : 'text-stone-600'
+                      }`}
+                    >
+                      Todos
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDeliveryFilter('delivery')}
+                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                        deliveryFilter === 'delivery' ? 'bg-white text-stone-900 shadow-2xs' : 'text-stone-600'
+                      }`}
+                    >
+                      <Bike className="w-3 h-3 text-orange-600" />
+                      <span>Delivery</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDeliveryFilter('retirada')}
+                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                        deliveryFilter === 'retirada' ? 'bg-white text-stone-900 shadow-2xs' : 'text-stone-600'
+                      }`}
+                    >
+                      <Store className="w-3 h-3 text-stone-500" />
+                      <span>Balcão</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDeliveryFilter('mesa')}
+                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                        deliveryFilter === 'mesa' ? 'bg-white text-stone-900 shadow-2xs' : 'text-stone-600'
+                      }`}
+                    >
+                      <Utensils className="w-3 h-3 text-amber-600" />
+                      <span>Mesas</span>
+                    </button>
+                  </div>
+
+                  <div className="flex items-center gap-1.5">
+                    {/* Refresh indicator / button */}
+                    {isSupabaseConfigured && (
+                      <button
+                        type="button"
+                        onClick={() => currentUser?.restauranteId && loadRestaurantOrders(currentUser.restauranteId)}
+                        disabled={isLoadingOrders}
+                        title="Atualizar lista de pedidos"
+                        className="p-1.5 rounded-lg text-stone-400 hover:text-stone-700 hover:bg-stone-100 transition-colors disabled:opacity-50"
+                      >
+                        <RefreshCw className={`w-3.5 h-3.5 ${isLoadingOrders ? 'animate-spin text-orange-600' : ''}`} />
+                      </button>
+                    )}
+
+                    {/* Reset filter button if active */}
+                    {(searchTerm || deliveryFilter !== 'all') && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSearchTerm('');
+                          setDeliveryFilter('all');
+                        }}
+                        className="text-[11px] text-orange-600 hover:text-orange-700 font-semibold flex items-center gap-1 flex-shrink-0"
+                      >
+                        <X className="w-3 h-3" />
+                        Limpar
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Error Message with Retry */}
+            {ordersError && (
+              <div className="mx-4 sm:mx-6 lg:mx-8 mt-3 p-3.5 rounded-xl bg-red-50 border border-red-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-red-700">
+                <div className="flex items-center gap-2.5">
+                  <AlertCircle className="w-4 h-4 text-red-600 flex-shrink-0" />
+                  <div>
+                    <p className="font-semibold text-red-900">Erro ao carregar pedidos</p>
+                    <p className="text-red-600 mt-0.5">{ordersError}</p>
+                  </div>
+                </div>
+                {currentUser?.restauranteId && (
+                  <button
+                    type="button"
+                    onClick={() => loadRestaurantOrders(currentUser.restauranteId)}
+                    disabled={isLoadingOrders}
+                    className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 text-white font-medium transition-colors cursor-pointer disabled:opacity-50 flex-shrink-0"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${isLoadingOrders ? 'animate-spin' : ''}`} />
+                    <span>Tentar novamente</span>
+                  </button>
+                )}
+              </div>
+            )}
+
+            {/* Views based on selected sub-tab */}
+            {orderSubTab === 'andamento' ? (
+              <KanbanBoard
+                orders={filteredActiveOrders}
+                onAdvanceStatus={handleAdvanceStatus}
+                onRequestCancel={(order) => setCancelModalOrder(order)}
+                onSelectOrder={(order) => setSelectedOrder(order)}
+              />
+            ) : orderSubTab === 'finalizados' ? (
+              <FinalizadosView
+                orders={orders}
+                onSelectOrder={(order) => setSelectedOrder(order)}
+              />
+            ) : (
+              <CanceladosView
+                orders={orders}
+                onSelectOrder={(order) => setSelectedOrder(order)}
+              />
+            )}
+          </div>
+        ) : activeTab === 'cardapio' && currentUser ? (
+          <CardapioView user={currentUser} />
+        ) : activeTab === 'clientes' && currentUser ? (
+          <ClientesView
+            restaurante={restaurante}
+            onSelectOrder={(order) => setSelectedOrder(order)}
+          />
+        ) : activeTab === 'promocoes' && currentUser ? (
+          <PromocoesFidelidadeView
+            restaurant={restaurante}
+            onRefreshRestaurant={refreshSession}
+          />
+        ) : activeTab === 'configuracoes' && currentUser ? (
+          <ConfiguracoesView
+            user={currentUser}
+            onRestaurantUpdated={updateRestaurante}
+          />
+        ) : activeTab === 'whatsapp' && currentUser ? (
+          <WhatsAppView user={currentUser} />
+        ) : null}
+      </div>
+
+      {/* Mobile Bottom Navigation Bar */}
+      <nav className="md:hidden fixed bottom-0 left-0 right-0 z-30 bg-white border-t border-stone-200/90 px-2 py-1.5 flex items-center justify-around shadow-lg">
+        <button
+          type="button"
+          onClick={() => setActiveTab('pedidos')}
+          className={`flex flex-col items-center justify-center py-1 px-3 rounded-xl text-[10px] font-bold transition-all relative ${
+            activeTab === 'pedidos'
+              ? 'text-orange-600 font-extrabold'
+              : 'text-stone-500 hover:text-stone-800'
+          }`}
+        >
+          <ClipboardList className="w-5 h-5 mb-0.5" />
+          <span>Pedidos</span>
+          {activeOrdersCount > 0 && (
+            <span className="absolute top-0 right-1.5 px-1.5 py-0.2 bg-orange-600 text-white rounded-full text-[9px] font-black leading-tight">
+              {activeOrdersCount}
+            </span>
+          )}
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveTab('cardapio')}
+          className={`flex flex-col items-center justify-center py-1 px-3 rounded-xl text-[10px] font-bold transition-all ${
+            activeTab === 'cardapio'
+              ? 'text-orange-600 font-extrabold'
+              : 'text-stone-500 hover:text-stone-800'
+          }`}
+        >
+          <UtensilsCrossed className="w-5 h-5 mb-0.5" />
+          <span>Cardápio</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveTab('configuracoes')}
+          className={`flex flex-col items-center justify-center py-1 px-3 rounded-xl text-[10px] font-bold transition-all ${
+            activeTab === 'configuracoes'
+              ? 'text-orange-600 font-extrabold'
+              : 'text-stone-500 hover:text-stone-800'
+          }`}
+        >
+          <Store className="w-5 h-5 mb-0.5" />
+          <span>Restaurante</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveTab('clientes')}
+          className={`flex flex-col items-center justify-center py-1 px-3 rounded-xl text-[10px] font-bold transition-all ${
+            activeTab === 'clientes'
+              ? 'text-orange-600 font-extrabold'
+              : 'text-stone-500 hover:text-stone-800'
+          }`}
+        >
+          <Users className="w-5 h-5 mb-0.5" />
+          <span>Clientes</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setMobileMenuOpen(true)}
+          className="flex flex-col items-center justify-center py-1 px-3 rounded-xl text-[10px] font-bold text-stone-500 hover:text-stone-800 transition-all"
+        >
+          <Menu className="w-5 h-5 mb-0.5" />
+          <span>Menu</span>
+        </button>
+      </nav>
+
+      {/* Order Details Modal */}
+      <OrderDetailsModal
+        order={selectedOrder}
+        onClose={() => setSelectedOrder(null)}
+        onAdvanceStatus={handleAdvanceStatus}
+        onRequestCancel={(order) => setCancelModalOrder(order)}
+      />
+
+      {/* Cancel Order Confirmation Modal */}
+      <CancelOrderModal
+        order={cancelModalOrder}
+        isOpen={!!cancelModalOrder}
+        onClose={() => setCancelModalOrder(null)}
+        onConfirmCancel={handleConfirmCancelOrder}
+      />
+
+      {/* New Order Modal */}
+      <NewOrderModal
+        isOpen={isNewOrderOpen}
+        onClose={() => setIsNewOrderOpen(false)}
+        onCreateOrder={handleCreateOrder}
+        nextOrderNumber={nextOrderNumber}
+      />
+    </div>
+  );
+}
+
+export default function App() {
+  return (
+    <RestaurantProvider>
+      <AppContent />
+    </RestaurantProvider>
+  );
+}

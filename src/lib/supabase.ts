@@ -1,0 +1,4135 @@
+import { createClient } from '@supabase/supabase-js';
+import {
+  Order,
+  OrderItem,
+  RestaurantUser,
+  OrderStatus,
+  UsuarioEmpresa,
+  Restaurante,
+  Categoria,
+  Produto,
+  GrupoAdicional,
+  Adicional,
+  HorarioFuncionamento,
+  DeliveryType,
+  Cupom,
+  RecompensaFidelidade,
+  PontosHistorico,
+  PromocaoAcumulo,
+  PromocaoProgressoCliente,
+  ClienteResumoFidelidade,
+  PublicCustomerProfile,
+  CustomerAddress,
+  FaixaEntrega,
+  ClienteCRMItem,
+} from '../types';
+import { processClientesCRM } from '../utils/clienteCrm';
+
+const metaEnv = (import.meta as any).env || {};
+const supabaseUrl = metaEnv.VITE_SUPABASE_URL || '';
+const supabaseAnonKey = metaEnv.VITE_SUPABASE_ANON_KEY || '';
+
+export const isSupabaseConfigured = Boolean(
+  supabaseUrl &&
+  supabaseAnonKey &&
+  supabaseUrl !== 'https://your-project-id.supabase.co' &&
+  !supabaseUrl.includes('your-project-id')
+);
+
+// Cria o cliente Supabase apenas se as credenciais estiverem disponíveis
+export const supabase = isSupabaseConfigured
+  ? createClient(supabaseUrl, supabaseAnonKey, {
+      auth: {
+        persistSession: true,
+        autoRefreshToken: true,
+      },
+    })
+  : null;
+
+// ============================================================================
+// SERVIÇOS DE AUTENTICAÇÃO
+// ============================================================================
+
+export async function loginWithEmailPassword(email: string, password: string) {
+  if (!supabase) {
+    throw new Error(
+      'O Supabase ainda não foi configurado com as variáveis VITE_SUPABASE_URL e VITE_SUPABASE_ANON_KEY.'
+    );
+  }
+
+  const { data, error } = await supabase.auth.signInWithPassword({
+    email,
+    password,
+  });
+
+  if (error) {
+    throw error;
+  }
+
+  return data;
+}
+
+export async function logoutUser() {
+  if (!supabase) return;
+  await supabase.auth.signOut();
+}
+
+/**
+ * Obtém a sessão completa do usuário autenticado:
+ * 1. Obter authUser do Supabase Auth
+ * 2. Buscar vínculo ativo em public.usuarios_empresas
+ * 3. Buscar os dados do restaurante em public.restaurantes
+ */
+export async function fetchUserSessionData(): Promise<{
+  currentUser: RestaurantUser | null;
+  vinculo: UsuarioEmpresa | null;
+  restaurante: Restaurante | null;
+}> {
+  if (!supabase) {
+    return { currentUser: null, vinculo: null, restaurante: null };
+  }
+
+  // 1. Obter usuário autenticado
+  const { data: authData, error: authError } = await supabase.auth.getUser();
+  if (authError || !authData?.user) {
+    return { currentUser: null, vinculo: null, restaurante: null };
+  }
+
+  const authUser = authData.user;
+  const userEmail = authUser.email || '';
+
+  // 2. Buscar vínculo em public.usuarios_empresas com user_id = authUser.id e status = 'ativo'
+  const { data: vinculo, error: vinculoError } = await supabase
+    .from('usuarios_empresas')
+    .select('id, user_id, empresa_id, restaurante_id, nome, email, perfil, status, created_at, updated_at')
+    .eq('user_id', authUser.id)
+    .eq('status', 'ativo')
+    .maybeSingle();
+
+  if (vinculoError) {
+    console.error('Erro ao consultar usuarios_empresas para o usuário autenticado:', vinculoError);
+    throw new Error(`Erro ao consultar vínculo de usuário: ${vinculoError.message}`);
+  }
+
+  // Se não encontrar vínculo ativo no banco
+  if (!vinculo) {
+    console.warn('Nenhum vínculo ativo encontrado em usuarios_empresas para user_id:', authUser.id);
+    throw new Error('Usuário autenticado, mas sem vínculo ativo com nenhum restaurante.');
+  }
+
+  let realRestauranteId = vinculo.restaurante_id;
+  let restauranteData: Restaurante | null = null;
+
+  // 3. Se restaurante_id não veio direto no vínculo mas possui empresa_id (ex: perfis empresa_admin ou super_admin)
+  if (!realRestauranteId && vinculo.empresa_id) {
+    const { data: restEmpresa, error: restEmpresaError } = await supabase
+      .from('restaurantes')
+      .select('*')
+      .eq('empresa_id', vinculo.empresa_id)
+      .eq('status', 'ativo')
+      .order('created_at', { ascending: true })
+      .limit(1)
+      .maybeSingle();
+
+    if (restEmpresaError) {
+      console.warn('Erro ao consultar restaurante por empresa_id:', restEmpresaError);
+    }
+    if (restEmpresa) {
+      realRestauranteId = restEmpresa.id;
+      restauranteData = restEmpresa as Restaurante;
+    }
+  }
+
+  // 3b. Se possui restaurante_id, buscar os dados reais do restaurante em public.restaurantes
+  if (realRestauranteId && !restauranteData) {
+    const { data: restRow, error: restError } = await supabase
+      .from('restaurantes')
+      .select('*')
+      .eq('id', realRestauranteId)
+      .maybeSingle();
+
+    if (restError) {
+      console.error('Erro ao consultar restaurante em public.restaurantes:', restError);
+      throw new Error(`Erro ao carregar dados do restaurante: ${restError.message}`);
+    }
+    if (restRow) {
+      restauranteData = restRow as Restaurante;
+    }
+  }
+
+  if (!realRestauranteId || !restauranteData) {
+    throw new Error('Restaurante vinculado não foi encontrado ou está inativo.');
+  }
+
+  const resolvedUser: RestaurantUser = {
+    id: vinculo.id,
+    userId: vinculo.user_id,
+    empresaId: vinculo.empresa_id,
+    restauranteId: realRestauranteId,
+    name: vinculo.nome || userEmail.split('@')[0],
+    email: vinculo.email || userEmail,
+    role: vinculo.perfil,
+    restaurantName: restauranteData.nome,
+    restaurantLogoUrl: restauranteData.logo_url,
+  };
+
+  return {
+    currentUser: resolvedUser,
+    vinculo: vinculo as UsuarioEmpresa,
+    restaurante: restauranteData,
+  };
+}
+
+export async function getCurrentUserProfile(): Promise<RestaurantUser | null> {
+  const sessionData = await fetchUserSessionData();
+  return sessionData.currentUser;
+}
+
+export async function fetchUserProfile(userId: string, userEmail: string): Promise<RestaurantUser | null> {
+  const sessionData = await fetchUserSessionData();
+  return sessionData.currentUser;
+}
+
+// ============================================================================
+// SERVIÇOS DE PEDIDOS (DATABASE REALTIME)
+// ============================================================================
+
+export async function fetchOrdersFromDatabase(restauranteId: string): Promise<Order[]> {
+  if (!supabase || !restauranteId) return [];
+
+  const { data, error } = await supabase
+    .from('pedidos')
+    .select(`
+      *,
+      clientes (
+        id,
+        nome,
+        telefone,
+        email
+      ),
+      pedido_itens (
+        id,
+        nome_produto,
+        quantidade,
+        preco_unitario,
+        valor_total,
+        observacao,
+        pedido_item_adicionais (
+          id,
+          nome_adicional,
+          preco
+        )
+      )
+    `)
+    .eq('restaurante_id', restauranteId)
+    .order('created_at', { ascending: false });
+
+  if (error) {
+    console.error('Erro ao buscar pedidos do Supabase:', error);
+    throw error;
+  }
+
+  if (!data) return [];
+
+  return data.map(mapDbOrderToAppOrder);
+}
+
+export async function updateDbOrderStatus(
+  orderId: string,
+  newStatus: OrderStatus,
+  extraData?: {
+    motivo_cancelamento?: string;
+    horario_saida_entrega?: string;
+    data_conclusao?: string;
+  }
+) {
+  if (!supabase) return;
+
+  const updatePayload: any = {
+    status: newStatus,
+    updated_at: new Date().toISOString(),
+  };
+
+  if (newStatus === 'em_entrega') {
+    updatePayload.horario_saida_entrega = extraData?.horario_saida_entrega || new Date().toISOString();
+  } else if (newStatus === 'entregue') {
+    updatePayload.data_conclusao = extraData?.data_conclusao || new Date().toISOString();
+  } else if (newStatus === 'cancelado' && extraData?.motivo_cancelamento) {
+    updatePayload.motivo_cancelamento = extraData.motivo_cancelamento;
+  }
+
+  const { error } = await supabase
+    .from('pedidos')
+    .update(updatePayload)
+    .eq('id', orderId);
+
+  if (error) {
+    console.error('Erro ao atualizar status do pedido:', error);
+    throw error;
+  }
+}
+
+export async function cancelDbOrder(orderId: string, motivo?: string) {
+  if (!supabase) return;
+
+  try {
+    const { data: rpcRes, error: rpcErr } = await supabase.rpc('cancelar_pedido_admin', {
+      p_pedido_id: orderId,
+      p_motivo: motivo || 'Cancelado pelo estabelecimento',
+    });
+
+    if (!rpcErr && rpcRes?.success) {
+      return;
+    }
+  } catch (rpcErr) {
+    console.warn('RPC cancelar_pedido_admin não disponível ou falhou, aplicando fallback:', rpcErr);
+  }
+
+  const updatePayload: any = {
+    status: 'cancelado',
+    status_operacional: 'cancelado',
+    updated_at: new Date().toISOString(),
+  };
+  if (motivo) {
+    updatePayload.motivo_cancelamento = motivo;
+  }
+
+  const { error } = await supabase
+    .from('pedidos')
+    .update(updatePayload)
+    .eq('id', orderId);
+
+  if (error) {
+    console.error('Erro ao cancelar pedido:', error);
+    throw error;
+  }
+}
+
+export async function createDbOrder(params: {
+  empresaId: string;
+  restauranteId: string;
+  customerName: string;
+  customerPhone?: string;
+  deliveryType: 'delivery' | 'retirada' | 'mesa';
+  tableNumber?: string;
+  deliveryAddress?: string;
+  items: { name: string; quantity: number; price: number; notes?: string }[];
+  paymentMethod: 'pix' | 'cartao_credito' | 'cartao_debito' | 'dinheiro';
+  generalNotes?: string;
+}): Promise<Order | null> {
+  if (!supabase) return null;
+
+  // 1. Criar ou buscar cliente
+  let clienteId: string | null = null;
+  if (params.customerName) {
+    const { data: existingClient } = await supabase
+      .from('clientes')
+      .select('id')
+      .eq('empresa_id', params.empresaId)
+      .eq('nome', params.customerName.trim())
+      .maybeSingle();
+
+    if (existingClient) {
+      clienteId = existingClient.id;
+    } else {
+      const newClientId = crypto.randomUUID();
+      const { error: insertErr } = await supabase
+        .from('clientes')
+        .insert({
+          id: newClientId,
+          empresa_id: params.empresaId,
+          restaurante_id: params.restauranteId,
+          nome: params.customerName.trim(),
+          telefone: params.customerPhone || '(11) 99999-0000',
+        });
+      if (!insertErr) clienteId = newClientId;
+    }
+  }
+
+  // 2. Calcular totais
+  const subtotal = params.items.reduce((acc, i) => acc + i.price * i.quantity, 0);
+  const deliveryFee = params.deliveryType === 'delivery' ? 5.0 : 0.0;
+  const total = subtotal + deliveryFee;
+
+  // 3. Inserir Pedido
+  let observacaoFinal = params.generalNotes?.trim() || '';
+  if (params.deliveryType === 'mesa' && params.tableNumber) {
+    const mesaNote = `[Mesa ${params.tableNumber}]`;
+    observacaoFinal = observacaoFinal ? `${mesaNote} ${observacaoFinal}` : mesaNote;
+  }
+
+  const baseOrderPayload: any = {
+    empresa_id: params.empresaId,
+    restaurante_id: params.restauranteId,
+    cliente_id: clienteId,
+    cliente_nome: params.customerName.trim() || 'Cliente',
+    cliente_telefone: params.customerPhone || '',
+    tipo_entrega: params.deliveryType,
+    status: 'novo',
+    mesa_numero: params.deliveryType === 'mesa' ? (params.tableNumber || null) : (params.tableNumber || null),
+    endereco_entrega:
+      params.deliveryType === 'mesa' && params.tableNumber
+        ? `Mesa ${params.tableNumber}`
+        : params.deliveryAddress || null,
+    valor_subtotal: subtotal,
+    taxa_entrega: deliveryFee,
+    valor_total: total,
+    forma_pagamento: params.paymentMethod,
+    observacao: observacaoFinal || null,
+  };
+
+  const { data: pedido, error: pedidoError } = await supabase
+    .from('pedidos')
+    .insert(baseOrderPayload)
+    .select('*')
+    .single();
+
+  if (pedidoError || !pedido) {
+    console.error('Erro ao criar pedido:', pedidoError);
+    throw pedidoError;
+  }
+
+  // Atualizar código de pedido amigável (ex: #1042)
+  const codigo = `#${1000 + Number(pedido.numero_sequencial || 1)}`;
+  await supabase.from('pedidos').update({ codigo_pedido: codigo }).eq('id', pedido.id);
+
+  // 4. Inserir Itens do Pedido
+  const itensPayload = params.items.map((item) => ({
+    pedido_id: pedido.id,
+    nome_produto: item.name,
+    quantidade: item.quantity,
+    preco_unitario: item.price,
+    valor_total: item.price * item.quantity,
+    observacao: item.notes,
+  }));
+
+  const { data: createdItems, error: itensError } = await supabase
+    .from('pedido_itens')
+    .insert(itensPayload)
+    .select('*');
+
+  if (itensError) {
+    console.error('Erro ao criar itens do pedido:', itensError);
+  }
+
+  return mapDbOrderToAppOrder({
+    ...pedido,
+    codigo_pedido: codigo,
+    clientes: {
+      nome: params.customerName,
+      telefone: params.customerPhone,
+    },
+    pedido_itens: createdItems || [],
+  });
+}
+
+function normalizeOrderStatus(dbStatus: string): OrderStatus {
+  switch (dbStatus) {
+    case 'novo':
+      return 'pendente';
+    case 'preparo':
+      return 'em_preparo';
+    case 'em_rota':
+      return 'em_entrega';
+    case 'finalizado':
+      return 'entregue';
+    case 'pendente':
+    case 'confirmado':
+    case 'em_preparo':
+    case 'pronto':
+    case 'aguardando_motoboy':
+    case 'em_entrega':
+    case 'entregue':
+    case 'cancelado':
+      return dbStatus as OrderStatus;
+    default:
+      return 'pendente';
+  }
+}
+
+// Converte o formato do banco de dados para a estrutura de renderização do Cardápio Plus
+/**
+ * Converte de forma resiliente qualquer objeto ou string de endereço em uma string formatada para renderização no React
+ */
+export function formatAddressObjectToString(rawAddress: any): string {
+  if (!rawAddress) return '';
+  if (typeof rawAddress === 'string') return rawAddress;
+  if (typeof rawAddress === 'object') {
+    const street = rawAddress.logradouro || rawAddress.rua || '';
+    const num = rawAddress.numero || '';
+    const comp = rawAddress.complemento ? ` - ${rawAddress.complemento}` : '';
+    const neigh = rawAddress.bairro ? `, ${rawAddress.bairro}` : '';
+    const city = rawAddress.cidade ? `, ${rawAddress.cidade}` : '';
+    const state = rawAddress.estado ? ` - ${rawAddress.estado}` : '';
+    const zip = rawAddress.cep ? ` (CEP: ${rawAddress.cep})` : '';
+    const ref = rawAddress.referencia ? ` | Ref: ${rawAddress.referencia}` : '';
+    const full = `${[street, num].filter(Boolean).join(', ')}${comp}${neigh}${city}${state}${zip}${ref}`.trim();
+    if (full) return full;
+    return Object.values(rawAddress)
+      .filter((v) => typeof v === 'string' && v.trim())
+      .join(', ');
+  }
+  return String(rawAddress);
+}
+
+export function mapDbOrderToAppOrder(raw: any): Order {
+  const createdAtDate = new Date(raw.created_at || Date.now());
+  const timeString = createdAtDate.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+
+  const updatedAtDate = raw.updated_at ? new Date(raw.updated_at) : undefined;
+  const dispatchDate = raw.horario_saida_entrega ? new Date(raw.horario_saida_entrega) : undefined;
+  const finishedDate = raw.data_conclusao
+    ? new Date(raw.data_conclusao)
+    : raw.status === 'entregue' || raw.status === 'finalizado' || raw.status_operacional === 'entregue'
+    ? updatedAtDate
+    : undefined;
+  const cancelledDate = raw.status === 'cancelado' || raw.status_operacional === 'cancelado' ? updatedAtDate : undefined;
+
+  const rawItems = raw.pedido_itens || raw.itens || [];
+  const items: OrderItem[] = rawItems.map((pi: any) => {
+    const rawAdicionais = pi.pedido_item_adicionais || pi.adicionais || [];
+    return {
+      id: pi.id,
+      name: pi.nome_produto || pi.nome || 'Produto',
+      quantity: Number(pi.quantidade || 1),
+      price: Number(pi.preco_unitario ?? pi.preco ?? 0),
+      notes: pi.observacao || undefined,
+      adicionais: rawAdicionais.map((pa: any) => ({
+        id: pa.id || pa.adicional_id,
+        name: pa.nome_adicional || pa.nome || 'Adicional',
+        price: Number(pa.preco ?? 0),
+      })),
+    };
+  });
+
+  const orderNum = raw.codigo_pedido
+    ? `#${String(raw.codigo_pedido).padStart(4, '0')}`
+    : '#----';
+  const customerName = raw.cliente_nome || raw.clientes?.nome || 'Cliente';
+  const customerPhone = raw.cliente_telefone || raw.clientes?.telefone;
+  const addressFormatted = formatAddressObjectToString(raw.endereco_entrega || raw.deliveryAddress || raw.endereco_detalhes);
+
+  const rawStatus = raw.status_operacional || raw.status;
+
+  return {
+    id: raw.id,
+    empresaId: raw.empresa_id,
+    restauranteId: raw.restaurante_id,
+    orderNumber: orderNum,
+    customerName: customerName,
+    customerPhone: customerPhone,
+    deliveryType: raw.tipo_entrega || 'delivery',
+    tableNumber: raw.mesa_numero,
+    deliveryAddress: addressFormatted,
+    distanciaKm: raw.distancia_km !== null && raw.distancia_km !== undefined ? Number(raw.distancia_km) : undefined,
+    items: items,
+    subtotal: Number(raw.valor_subtotal || 0),
+    deliveryFee: Number(raw.taxa_entrega || 0),
+    discount: Number(raw.valor_desconto ?? raw.desconto ?? 0),
+    totalValue: Number(raw.valor_total || 0),
+    paymentMethod: raw.forma_pagamento || 'pix',
+    paymentStatus: raw.status_pagamento || (raw.forma_pagamento === 'pix' ? 'pago' : 'pendente'),
+    createdAt: timeString,
+    createdTimestamp: createdAtDate.getTime(),
+    updatedAt: updatedAtDate ? updatedAtDate.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }) : undefined,
+    updatedTimestamp: updatedAtDate ? updatedAtDate.getTime() : undefined,
+    status: normalizeOrderStatus(rawStatus),
+    generalNotes: raw.observacao,
+    cancellationReason: raw.motivo_cancelamento,
+    dispatchTime: dispatchDate ? dispatchDate.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }) : undefined,
+    dispatchTimestamp: dispatchDate ? dispatchDate.getTime() : undefined,
+    finishedTime: finishedDate ? finishedDate.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }) : undefined,
+    finishedTimestamp: finishedDate ? finishedDate.getTime() : undefined,
+    cancelledTime: cancelledDate ? cancelledDate.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }) : undefined,
+    cancelledTimestamp: cancelledDate ? cancelledDate.getTime() : undefined,
+  };
+}
+
+// ============================================================================
+// SERVIÇOS DE STORAGE (cardapio-imagens)
+// ============================================================================
+
+export async function uploadImageToStorage(
+  file: File,
+  folder: 'produtos' | 'categorias' | 'logo' | 'logos' | 'banner' | 'capa' = 'produtos',
+  restauranteIdHint?: string
+): Promise<string> {
+  if (!supabase) {
+    throw new Error('Supabase não configurado');
+  }
+
+  // 1. Validação no frontend de tipos de imagem permitidos
+  const validTypes = ['image/jpeg', 'image/png', 'image/webp', 'image/gif', 'image/svg+xml'];
+  if (!validTypes.includes(file.type)) {
+    throw new Error('Formato de arquivo inválido. Formatos suportados: JPG, PNG, WEBP, GIF ou SVG.');
+  }
+
+  // 2. Validação no frontend de tamanho máximo de arquivo (5MB)
+  const MAX_FILE_SIZE = 5 * 1024 * 1024;
+  if (file.size > MAX_FILE_SIZE) {
+    throw new Error('A imagem deve ter no máximo 5MB.');
+  }
+
+  // 3. Buscar o usuário autenticado pelo Supabase Auth
+  const { data: authData, error: authError } = await supabase.auth.getUser();
+  if (authError || !authData?.user) {
+    throw new Error('Usuário não autenticado. Faça login novamente para enviar imagens.');
+  }
+
+  const authUserId = authData.user.id;
+
+  // 4. Consultar public.usuarios_empresas usando user_id = authUser.id
+  const { data: vinculo, error: vinculoError } = await supabase
+    .from('usuarios_empresas')
+    .select('id, user_id, empresa_id, restaurante_id, perfil, status')
+    .eq('user_id', authUserId)
+    .eq('status', 'ativo')
+    .maybeSingle();
+
+  if (vinculoError) {
+    console.error('Erro ao consultar vínculo do usuário em usuarios_empresas:', vinculoError);
+    throw new Error(`Erro ao verificar vínculo corporativo: ${vinculoError.message}`);
+  }
+
+  if (!vinculo) {
+    throw new Error('Seu usuário não está vinculado a um restaurante');
+  }
+
+  // 5. Obter o UUID real de restaurante_id
+  let realRestauranteId = vinculo.restaurante_id;
+
+  // Se o usuário for empresa_admin ou super_admin e não tiver restaurante_id direto no vínculo:
+  if (!realRestauranteId && vinculo.empresa_id) {
+    const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    if (restauranteIdHint && uuidRegex.test(restauranteIdHint.trim())) {
+      realRestauranteId = restauranteIdHint.trim();
+    } else {
+      const { data: restRow } = await supabase
+        .from('restaurantes')
+        .select('id')
+        .eq('empresa_id', vinculo.empresa_id)
+        .eq('status', 'ativo')
+        .order('created_at', { ascending: true })
+        .limit(1)
+        .maybeSingle();
+
+      if (restRow?.id) {
+        realRestauranteId = restRow.id;
+      }
+    }
+  }
+
+  // Validar se temos um UUID real e válido de restaurante_id
+  const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  if (!realRestauranteId || !uuidRegex.test(realRestauranteId)) {
+    throw new Error('Seu usuário não está vinculado a um restaurante');
+  }
+
+  // 6. Normalizar pasta para o padrão oficial: 'logo', 'banner', 'produtos', 'categorias'
+  let normalizedFolder: string = folder;
+  if (folder === 'logos') normalizedFolder = 'logo';
+  if (folder === 'capa') normalizedFolder = 'banner';
+
+  // 7. Gerar nome de arquivo único
+  const fileExt = file.name.split('.').pop()?.toLowerCase() || 'jpg';
+  const timestamp = Date.now();
+  const randomSuffix = Math.random().toString(36).substring(2, 9);
+  const nomeArquivoUnico = `${timestamp}_${randomSuffix}.${fileExt}`;
+
+  // 8. Montar o caminho exato: restaurantes/${vinculo.restaurante_id}/${pasta}/${nomeArquivoUnico}
+  const path = `restaurantes/${realRestauranteId}/${normalizedFolder}/${nomeArquivoUnico}`;
+
+  // Exibir no console, apenas durante desenvolvimento, o restaurante_id e o caminho final enviado ao Storage
+  if (import.meta.env.DEV || process.env.NODE_ENV !== 'production') {
+    console.log('[Storage Upload] restaurante_id:', realRestauranteId);
+    console.log('[Storage Upload] Caminho final:', path);
+  }
+
+  // 9. Upload seguro para o bucket 'cardapio-imagens' com upsert: false
+  const { error: uploadError } = await supabase.storage
+    .from('cardapio-imagens')
+    .upload(path, file, {
+      cacheControl: '3600',
+      upsert: false,
+    });
+
+  if (uploadError) {
+    console.error('Erro ao fazer upload no bucket cardapio-imagens:', uploadError);
+    if (uploadError.message?.toLowerCase().includes('bucket not found')) {
+      throw new Error('Falha no upload: Bucket "cardapio-imagens" não encontrado. Verifique se a migration de storage foi executada no Supabase.');
+    }
+    if (
+      uploadError.message?.toLowerCase().includes('row-level security') ||
+      uploadError.message?.toLowerCase().includes('violates row-level security')
+    ) {
+      throw new Error('Permissão negada pelo Storage: O usuário autenticado não possui autorização RLS para este restaurante.');
+    }
+    throw new Error(`Falha no upload: ${uploadError.message}`);
+  }
+
+  // 10. Obter e retornar a URL pública retornada pelo Storage
+  const { data: publicUrlData } = supabase.storage
+    .from('cardapio-imagens')
+    .getPublicUrl(path);
+
+  if (!publicUrlData?.publicUrl) {
+    throw new Error('Não foi possível obter a URL pública da imagem enviada.');
+  }
+
+  return publicUrlData.publicUrl;
+}
+
+// ============================================================================
+// SERVIÇOS DE CATEGORIAS
+// ============================================================================
+
+export async function fetchCategorias(restauranteId: string): Promise<Categoria[]> {
+  if (!supabase || !restauranteId) return [];
+
+  const { data, error } = await supabase
+    .from('categorias')
+    .select('*, produtos(id)')
+    .eq('restaurante_id', restauranteId)
+    .order('ordem', { ascending: true })
+    .order('created_at', { ascending: true });
+
+  if (error) {
+    console.error('Erro ao buscar categorias:', error);
+    throw error;
+  }
+
+  return (data || []).map((cat: any) => ({
+    id: cat.id,
+    empresa_id: cat.empresa_id,
+    restaurante_id: cat.restaurante_id,
+    nome: cat.nome,
+    descricao: cat.descricao,
+    imagem_url: cat.imagem_url,
+    ordem: cat.ordem || 0,
+    status: cat.status || 'ativo',
+    created_at: cat.created_at,
+    updated_at: cat.updated_at,
+    produtos_count: cat.produtos?.length || 0,
+  }));
+}
+
+export async function createCategoria(params: {
+  empresaId: string;
+  restauranteId: string;
+  nome: string;
+  descricao?: string;
+  imagem_url?: string;
+  status?: 'ativo' | 'inativo';
+  ordem?: number;
+}): Promise<Categoria> {
+  if (!supabase) throw new Error('Supabase não configurado');
+
+  const { data, error } = await supabase
+    .from('categorias')
+    .insert({
+      empresa_id: params.empresaId,
+      restaurante_id: params.restauranteId,
+      nome: params.nome.trim(),
+      descricao: params.descricao?.trim() || null,
+      imagem_url: params.imagem_url || null,
+      status: params.status || 'ativo',
+      ordem: params.ordem ?? 0,
+    })
+    .select('*')
+    .single();
+
+  if (error || !data) {
+    console.error('Erro ao criar categoria:', error);
+    throw error;
+  }
+
+  return data as Categoria;
+}
+
+export async function updateCategoria(id: string, data: Partial<Categoria>): Promise<Categoria> {
+  if (!supabase) throw new Error('Supabase não configurado');
+
+  const updatePayload: any = { ...data };
+  delete updatePayload.id;
+  delete updatePayload.empresa_id;
+  delete updatePayload.restaurante_id;
+  delete updatePayload.created_at;
+  delete updatePayload.produtos_count;
+
+  const { data: updated, error } = await supabase
+    .from('categorias')
+    .update(updatePayload)
+    .eq('id', id)
+    .select('*')
+    .single();
+
+  if (error || !updated) {
+    console.error('Erro ao atualizar categoria:', error);
+    throw error;
+  }
+
+  return updated as Categoria;
+}
+
+export async function deleteCategoria(id: string): Promise<void> {
+  if (!supabase) throw new Error('Supabase não configurado');
+
+  const { error } = await supabase.from('categorias').delete().eq('id', id);
+  if (error) {
+    console.error('Erro ao excluir categoria:', error);
+    throw error;
+  }
+}
+
+export async function reorderCategorias(items: { id: string; ordem: number }[]): Promise<void> {
+  if (!supabase) return;
+
+  for (const item of items) {
+    await supabase.from('categorias').update({ ordem: item.ordem }).eq('id', item.id);
+  }
+}
+
+// ============================================================================
+// SERVIÇOS DE PRODUTOS
+// ============================================================================
+
+export async function fetchProdutos(restauranteId: string, categoriaId?: string): Promise<Produto[]> {
+  if (!supabase || !restauranteId) return [];
+
+  let query = supabase
+    .from('produtos')
+    .select('*, categorias(id, nome)')
+    .eq('restaurante_id', restauranteId)
+    .order('ordem', { ascending: true })
+    .order('created_at', { ascending: true });
+
+  if (categoriaId && categoriaId !== 'all') {
+    query = query.eq('categoria_id', categoriaId);
+  }
+
+  const { data, error } = await query;
+
+  if (error) {
+    console.error('Erro ao buscar produtos:', error);
+    throw error;
+  }
+
+  return (data || []).map((p: any) => {
+    const isAvailable =
+      p.disponivel !== undefined
+        ? Boolean(p.disponivel)
+        : p.ativo !== undefined
+        ? Boolean(p.ativo)
+        : p.status !== 'inativo';
+
+    return {
+      id: p.id,
+      empresa_id: p.empresa_id,
+      restaurante_id: p.restaurante_id,
+      categoria_id: p.categoria_id,
+      nome: p.nome,
+      descricao: p.descricao,
+      preco: Number(p.preco || 0),
+      preco_promocional: p.preco_promocional ? Number(p.preco_promocional) : null,
+      imagem_url: p.imagem_url,
+      status: isAvailable ? 'ativo' : 'inativo',
+      disponivel: isAvailable,
+      ativo: isAvailable,
+      ordem: p.ordem || 0,
+      adicionais_ids: Array.isArray(p.adicionais_ids) ? p.adicionais_ids : [],
+      created_at: p.created_at,
+      updated_at: p.updated_at,
+      categoria: p.categorias ? { id: p.categorias.id, nome: p.categorias.nome } : undefined,
+    };
+  });
+}
+
+export async function createProduto(params: {
+  empresaId: string;
+  restauranteId: string;
+  categoriaId: string;
+  nome: string;
+  descricao?: string;
+  preco: number;
+  preco_promocional?: number | null;
+  imagem_url?: string;
+  status?: 'ativo' | 'inativo';
+  disponivel?: boolean;
+  ordem?: number;
+  adicionais_ids?: string[];
+}): Promise<Produto> {
+  if (!supabase) throw new Error('Supabase não configurado');
+
+  const isAvailable =
+    params.disponivel !== undefined
+      ? Boolean(params.disponivel)
+      : params.status !== 'inativo';
+
+  const basePayload = {
+    empresa_id: params.empresaId,
+    restaurante_id: params.restauranteId,
+    categoria_id: params.categoriaId,
+    nome: params.nome.trim(),
+    descricao: params.descricao?.trim() || null,
+    preco: params.preco,
+    preco_promocional: params.preco_promocional ?? null,
+    imagem_url: params.imagem_url || null,
+    ordem: params.ordem ?? 0,
+    adicionais_ids: params.adicionais_ids || [],
+  };
+
+  // 1. Tenta inserir com a coluna padrão da migration (disponivel)
+  let res = await supabase
+    .from('produtos')
+    .insert({
+      ...basePayload,
+      disponivel: isAvailable,
+    })
+    .select('*, categorias(id, nome)')
+    .single();
+
+  // 2. Se a coluna 'disponivel' não existir na tabela (ex: migration 17 status), tenta com 'status'
+  if (res.error && (res.error.code === 'PGRST204' || res.error.message?.toLowerCase().includes('disponivel'))) {
+    res = await supabase
+      .from('produtos')
+      .insert({
+        ...basePayload,
+        status: isAvailable ? 'ativo' : 'inativo',
+      })
+      .select('*, categorias(id, nome)')
+      .single();
+
+    // 3. Se for coluna 'ativo'
+    if (res.error && (res.error.code === 'PGRST204' || res.error.message?.toLowerCase().includes('status'))) {
+      res = await supabase
+        .from('produtos')
+        .insert({
+          ...basePayload,
+          ativo: isAvailable,
+        })
+        .select('*, categorias(id, nome)')
+        .single();
+    }
+  }
+
+  if (res.error || !res.data) {
+    console.error('Erro ao criar produto:', res.error);
+    throw res.error;
+  }
+
+  const data = res.data;
+  const isProdAvailable =
+    data.disponivel !== undefined
+      ? Boolean(data.disponivel)
+      : data.ativo !== undefined
+      ? Boolean(data.ativo)
+      : data.status !== 'inativo';
+
+  return {
+    id: data.id,
+    empresa_id: data.empresa_id,
+    restaurante_id: data.restaurante_id,
+    categoria_id: data.categoria_id,
+    nome: data.nome,
+    descricao: data.descricao,
+    preco: Number(data.preco || 0),
+    preco_promocional: data.preco_promocional ? Number(data.preco_promocional) : null,
+    imagem_url: data.imagem_url,
+    status: isProdAvailable ? 'ativo' : 'inativo',
+    disponivel: isProdAvailable,
+    ativo: isProdAvailable,
+    ordem: data.ordem || 0,
+    adicionais_ids: Array.isArray(data.adicionais_ids) ? data.adicionais_ids : [],
+    created_at: data.created_at,
+    updated_at: data.updated_at,
+    categoria: data.categorias ? { id: data.categorias.id, nome: data.categorias.nome } : undefined,
+  };
+}
+
+export async function updateProduto(id: string, data: Partial<Produto>): Promise<Produto> {
+  if (!supabase) throw new Error('Supabase não configurado');
+
+  const updatePayload: any = { ...data };
+  delete updatePayload.id;
+  delete updatePayload.empresa_id;
+  delete updatePayload.restaurante_id;
+  delete updatePayload.created_at;
+  delete updatePayload.categoria;
+
+  if (data.adicionais_ids !== undefined) {
+    updatePayload.adicionais_ids = Array.isArray(data.adicionais_ids) ? data.adicionais_ids : [];
+  }
+
+  let desiredAvailable: boolean | undefined = undefined;
+  if (updatePayload.status !== undefined) {
+    desiredAvailable = updatePayload.status === 'ativo';
+    delete updatePayload.status;
+  } else if (updatePayload.disponivel !== undefined) {
+    desiredAvailable = Boolean(updatePayload.disponivel);
+    delete updatePayload.disponivel;
+  } else if (updatePayload.ativo !== undefined) {
+    desiredAvailable = Boolean(updatePayload.ativo);
+    delete updatePayload.ativo;
+  }
+
+  // 1. Tenta atualizar com 'disponivel'
+  const payloadWithDisponivel = {
+    ...updatePayload,
+    ...(desiredAvailable !== undefined ? { disponivel: desiredAvailable } : {}),
+  };
+
+  let res = await supabase
+    .from('produtos')
+    .update(payloadWithDisponivel)
+    .eq('id', id)
+    .select('*, categorias(id, nome)')
+    .single();
+
+  // 2. Se a coluna 'disponivel' não existir na tabela, tenta com 'status' ou 'ativo'
+  if (res.error && (res.error.code === 'PGRST204' || res.error.message?.toLowerCase().includes('disponivel'))) {
+    const payloadWithStatus = {
+      ...updatePayload,
+      ...(desiredAvailable !== undefined ? { status: desiredAvailable ? 'ativo' : 'inativo' } : {}),
+    };
+    res = await supabase
+      .from('produtos')
+      .update(payloadWithStatus)
+      .eq('id', id)
+      .select('*, categorias(id, nome)')
+      .single();
+
+    if (res.error && (res.error.code === 'PGRST204' || res.error.message?.toLowerCase().includes('status'))) {
+      const payloadWithAtivo = {
+        ...updatePayload,
+        ...(desiredAvailable !== undefined ? { ativo: desiredAvailable } : {}),
+      };
+      res = await supabase
+        .from('produtos')
+        .update(payloadWithAtivo)
+        .eq('id', id)
+        .select('*, categorias(id, nome)')
+        .single();
+    }
+  }
+
+  if (res.error || !res.data) {
+    console.error('Erro ao atualizar produto:', res.error);
+    throw res.error;
+  }
+
+  const updated = res.data;
+  const isProdAvailable =
+    updated.disponivel !== undefined
+      ? Boolean(updated.disponivel)
+      : updated.ativo !== undefined
+      ? Boolean(updated.ativo)
+      : updated.status !== 'inativo';
+
+  return {
+    id: updated.id,
+    empresa_id: updated.empresa_id,
+    restaurante_id: updated.restaurante_id,
+    categoria_id: updated.categoria_id,
+    nome: updated.nome,
+    descricao: updated.descricao,
+    preco: Number(updated.preco || 0),
+    preco_promocional: updated.preco_promocional ? Number(updated.preco_promocional) : null,
+    imagem_url: updated.imagem_url,
+    status: isProdAvailable ? 'ativo' : 'inativo',
+    disponivel: isProdAvailable,
+    ativo: isProdAvailable,
+    ordem: updated.ordem || 0,
+    adicionais_ids: Array.isArray(updated.adicionais_ids) ? updated.adicionais_ids : [],
+    created_at: updated.created_at,
+    updated_at: updated.updated_at,
+    categoria: updated.categorias ? { id: updated.categorias.id, nome: updated.categorias.nome } : undefined,
+  };
+}
+
+export async function deleteProduto(id: string): Promise<void> {
+  if (!supabase) throw new Error('Supabase não configurado');
+
+  const { error } = await supabase.from('produtos').delete().eq('id', id);
+  if (error) {
+    console.error('Erro ao excluir produto:', error);
+    throw error;
+  }
+}
+
+export async function reorderProdutos(items: { id: string; ordem: number }[]): Promise<void> {
+  if (!supabase) return;
+
+  for (const item of items) {
+    await supabase.from('produtos').update({ ordem: item.ordem }).eq('id', item.id);
+  }
+}
+
+// ============================================================================
+// SERVIÇOS DE GRUPOS DE ADICIONAIS & ADICIONAIS
+// ============================================================================
+
+export async function fetchGruposAdicionais(restauranteId: string): Promise<GrupoAdicional[]> {
+  if (!supabase || !restauranteId) return [];
+
+  const { data, error } = await supabase
+    .from('grupos_adicionais')
+    .select(`
+      *,
+      adicionais (
+        *
+      )
+    `)
+    .eq('restaurante_id', restauranteId)
+    .order('created_at', { ascending: true });
+
+  if (error) {
+    console.error('Erro ao buscar grupos de adicionais:', error);
+    throw error;
+  }
+
+  return (data || []).map((g: any) => ({
+    id: g.id,
+    empresa_id: g.empresa_id,
+    restaurante_id: g.restaurante_id,
+    nome: g.nome,
+    descricao: g.descricao,
+    obrigatorio: Boolean(g.obrigatorio),
+    minimo: Number(g.minimo || 0),
+    maximo: Number(g.maximo || 1),
+    status: g.status || 'ativo',
+    created_at: g.created_at,
+    updated_at: g.updated_at,
+    adicionais: (g.adicionais || [])
+      .sort((a: any, b: any) => (a.ordem || 0) - (b.ordem || 0))
+      .map((a: any) => {
+        const isAvailable =
+          a.disponivel !== undefined
+            ? Boolean(a.disponivel)
+            : a.ativo !== undefined
+            ? Boolean(a.ativo)
+            : a.status !== 'inativo';
+
+        return {
+          id: a.id,
+          restaurante_id: a.restaurante_id,
+          grupo_id: a.grupo_id,
+          nome: a.nome,
+          descricao: a.descricao,
+          preco: Number(a.preco || 0),
+          ordem: a.ordem || 0,
+          ativo: isAvailable,
+          disponivel: isAvailable,
+          status: isAvailable ? 'ativo' : 'inativo',
+          created_at: a.created_at,
+        };
+      }),
+  }));
+}
+
+export async function createGrupoAdicional(params: {
+  empresaId: string;
+  restauranteId: string;
+  nome: string;
+  descricao?: string;
+  obrigatorio: boolean;
+  minimo: number;
+  maximo: number;
+  status: 'ativo' | 'inativo';
+}): Promise<GrupoAdicional> {
+  if (!supabase) throw new Error('Supabase não configurado');
+
+  const { data, error } = await supabase
+    .from('grupos_adicionais')
+    .insert({
+      empresa_id: params.empresaId,
+      restaurante_id: params.restauranteId,
+      nome: params.nome.trim(),
+      descricao: params.descricao?.trim() || null,
+      obrigatorio: params.obrigatorio,
+      minimo: params.minimo,
+      maximo: params.maximo,
+      status: params.status,
+    })
+    .select('*')
+    .single();
+
+  if (error || !data) {
+    console.error('Erro ao criar grupo de adicionais:', error);
+    throw error;
+  }
+
+  return {
+    ...data,
+    adicionais: [],
+  };
+}
+
+export async function updateGrupoAdicional(id: string, data: Partial<GrupoAdicional>): Promise<GrupoAdicional> {
+  if (!supabase) throw new Error('Supabase não configurado');
+
+  const updatePayload: any = { ...data };
+  delete updatePayload.id;
+  delete updatePayload.empresa_id;
+  delete updatePayload.restaurante_id;
+  delete updatePayload.created_at;
+  delete updatePayload.adicionais;
+
+  const { data: updated, error } = await supabase
+    .from('grupos_adicionais')
+    .update(updatePayload)
+    .eq('id', id)
+    .select('*')
+    .single();
+
+  if (error || !updated) {
+    console.error('Erro ao atualizar grupo de adicionais:', error);
+    throw error;
+  }
+
+  return updated as GrupoAdicional;
+}
+
+export async function deleteGrupoAdicional(id: string): Promise<void> {
+  if (!supabase) throw new Error('Supabase não configurado');
+
+  const { error } = await supabase.from('grupos_adicionais').delete().eq('id', id);
+  if (error) {
+    console.error('Erro ao excluir grupo de adicionais:', error);
+    throw error;
+  }
+}
+
+export async function createAdicional(params: {
+  empresaId?: string;
+  restauranteId: string;
+  grupoId: string;
+  nome: string;
+  descricao?: string;
+  preco: number;
+  ordem?: number;
+  status: 'ativo' | 'inativo';
+}): Promise<Adicional> {
+  if (!supabase) throw new Error('Supabase não configurado');
+
+  const isAvailable = params.status !== 'inativo';
+  const basePayload = {
+    restaurante_id: params.restauranteId,
+    grupo_id: params.grupoId,
+    nome: params.nome.trim(),
+    descricao: params.descricao?.trim() || null,
+    preco: params.preco,
+    ordem: params.ordem ?? 0,
+  };
+
+  // 1. Tenta com 'disponivel'
+  let res = await supabase
+    .from('adicionais')
+    .insert({
+      ...basePayload,
+      disponivel: isAvailable,
+    })
+    .select('*')
+    .single();
+
+  // 2. Se falhar por nome de coluna, tenta 'ativo'
+  if (res.error && (res.error.code === 'PGRST204' || res.error.message?.toLowerCase().includes('disponivel'))) {
+    res = await supabase
+      .from('adicionais')
+      .insert({
+        ...basePayload,
+        ativo: isAvailable,
+      })
+      .select('*')
+      .single();
+
+    // 3. Se falhar, tenta 'status'
+    if (res.error && (res.error.code === 'PGRST204' || res.error.message?.toLowerCase().includes('ativo'))) {
+      res = await supabase
+        .from('adicionais')
+        .insert({
+          ...basePayload,
+          status: isAvailable ? 'ativo' : 'inativo',
+        })
+        .select('*')
+        .single();
+    }
+  }
+
+  if (res.error || !res.data) {
+    console.error('Erro ao criar adicional:', res.error);
+    throw res.error;
+  }
+
+  const data = res.data;
+  const isAdicAvailable =
+    data.disponivel !== undefined
+      ? Boolean(data.disponivel)
+      : data.ativo !== undefined
+      ? Boolean(data.ativo)
+      : data.status !== 'inativo';
+
+  return {
+    id: data.id,
+    restaurante_id: data.restaurante_id,
+    grupo_id: data.grupo_id,
+    nome: data.nome,
+    descricao: data.descricao,
+    preco: Number(data.preco || 0),
+    ordem: data.ordem || 0,
+    ativo: isAdicAvailable,
+    status: isAdicAvailable ? 'ativo' : 'inativo',
+    created_at: data.created_at,
+  };
+}
+
+export async function updateAdicional(id: string, data: Partial<Adicional>): Promise<Adicional> {
+  if (!supabase) throw new Error('Supabase não configurado');
+
+  const updatePayload: any = {};
+  if (data.nome !== undefined) updatePayload.nome = data.nome.trim();
+  if (data.descricao !== undefined) updatePayload.descricao = data.descricao?.trim() || null;
+  if (data.preco !== undefined) updatePayload.preco = data.preco;
+  if (data.ordem !== undefined) updatePayload.ordem = data.ordem;
+
+  let desiredAvailable: boolean | undefined = undefined;
+  if (data.disponivel !== undefined) {
+    desiredAvailable = Boolean(data.disponivel);
+  } else if (data.ativo !== undefined) {
+    desiredAvailable = Boolean(data.ativo);
+  } else if (data.status !== undefined) {
+    desiredAvailable = data.status === 'ativo';
+  }
+
+  // 1. Tenta com 'disponivel'
+  const payloadWithDisponivel = {
+    ...updatePayload,
+    ...(desiredAvailable !== undefined ? { disponivel: desiredAvailable } : {}),
+  };
+
+  let res = await supabase
+    .from('adicionais')
+    .update(payloadWithDisponivel)
+    .eq('id', id)
+    .select('*')
+    .single();
+
+  // 2. Se falhar, tenta com 'ativo'
+  if (res.error && (res.error.code === 'PGRST204' || res.error.message?.toLowerCase().includes('disponivel'))) {
+    const payloadWithAtivo = {
+      ...updatePayload,
+      ...(desiredAvailable !== undefined ? { ativo: desiredAvailable } : {}),
+    };
+    res = await supabase
+      .from('adicionais')
+      .update(payloadWithAtivo)
+      .eq('id', id)
+      .select('*')
+      .single();
+
+    // 3. Se falhar, tenta com 'status'
+    if (res.error && (res.error.code === 'PGRST204' || res.error.message?.toLowerCase().includes('ativo'))) {
+      const payloadWithStatus = {
+        ...updatePayload,
+        ...(desiredAvailable !== undefined ? { status: desiredAvailable ? 'ativo' : 'inativo' } : {}),
+      };
+      res = await supabase
+        .from('adicionais')
+        .update(payloadWithStatus)
+        .eq('id', id)
+        .select('*')
+        .single();
+    }
+  }
+
+  if (res.error || !res.data) {
+    console.error('Erro ao atualizar adicional:', res.error);
+    throw res.error;
+  }
+
+  const updated = res.data;
+  const isAdicAvailable =
+    updated.disponivel !== undefined
+      ? Boolean(updated.disponivel)
+      : updated.ativo !== undefined
+      ? Boolean(updated.ativo)
+      : updated.status !== 'inativo';
+
+  return {
+    id: updated.id,
+    restaurante_id: updated.restaurante_id,
+    grupo_id: updated.grupo_id,
+    nome: updated.nome,
+    descricao: updated.descricao,
+    preco: Number(updated.preco || 0),
+    ordem: updated.ordem || 0,
+    ativo: isAdicAvailable,
+    status: isAdicAvailable ? 'ativo' : 'inativo',
+    created_at: updated.created_at,
+  };
+}
+
+export async function deleteAdicional(id: string): Promise<void> {
+  if (!supabase) throw new Error('Supabase não configurado');
+
+  const { error } = await supabase.from('adicionais').delete().eq('id', id);
+  if (error) {
+    console.error('Erro ao excluir adicional:', error);
+    throw error;
+  }
+}
+
+// ============================================================================
+// SERVIÇOS DE RESTAURANTE & CONFIGURAÇÕES
+// ============================================================================
+
+export async function fetchRestauranteDetails(restauranteId: string): Promise<Restaurante | null> {
+  if (!supabase || !restauranteId) return null;
+
+  const { data, error } = await supabase
+    .from('restaurantes')
+    .select('*')
+    .eq('id', restauranteId)
+    .maybeSingle();
+
+  if (error) {
+    console.error('Erro ao buscar dados do restaurante:', error);
+    throw error;
+  }
+
+  if (!data) return null;
+
+  const rest = data as Restaurante;
+
+  // Se algum dos campos de modalidades de atendimento estiver indefinido/nulo na tabela restaurantes, busca em configuracoes_empresas
+  if (
+    rest.aceita_delivery === undefined ||
+    rest.aceita_delivery === null ||
+    rest.aceita_retirada === undefined ||
+    rest.aceita_retirada === null ||
+    rest.aceita_mesa === undefined ||
+    rest.aceita_mesa === null
+  ) {
+    try {
+      const { data: configData } = await supabase
+        .from('configuracoes_empresas')
+        .select('aceita_delivery, aceita_retirada, aceita_mesa')
+        .eq('restaurante_id', restauranteId)
+        .maybeSingle();
+
+      if (configData) {
+        if (rest.aceita_delivery === undefined || rest.aceita_delivery === null) {
+          rest.aceita_delivery = configData.aceita_delivery !== false;
+        }
+        if (rest.aceita_retirada === undefined || rest.aceita_retirada === null) {
+          rest.aceita_retirada = configData.aceita_retirada !== false;
+        }
+        if (rest.aceita_mesa === undefined || rest.aceita_mesa === null) {
+          rest.aceita_mesa = configData.aceita_mesa !== false;
+        }
+      }
+    } catch (cfgErr) {
+      console.warn('Verificação secundária em configuracoes_empresas:', cfgErr);
+    }
+  }
+
+  // Padrão default: se ainda assim for undefined/null, assume true
+  if (rest.aceita_delivery === undefined || rest.aceita_delivery === null) rest.aceita_delivery = true;
+  if (rest.aceita_retirada === undefined || rest.aceita_retirada === null) rest.aceita_retirada = true;
+  if (rest.aceita_mesa === undefined || rest.aceita_mesa === null) rest.aceita_mesa = true;
+
+  return rest;
+}
+
+export async function checkSlugAvailability(slug: string, currentRestauranteId: string): Promise<boolean> {
+  if (!supabase || !slug.trim()) return true;
+
+  const { data, error } = await supabase
+    .from('restaurantes')
+    .select('id')
+    .eq('slug', slug.trim().toLowerCase())
+    .neq('id', currentRestauranteId)
+    .maybeSingle();
+
+  if (error) {
+    console.error('Erro ao checar disponibilidade de slug:', error);
+    return false;
+  }
+
+  return !data; // Se não encontrou, está disponível
+}
+
+export async function updateRestauranteDetails(
+  restauranteId: string,
+  data: Partial<Restaurante>
+): Promise<Restaurante> {
+  if (!supabase) throw new Error('Supabase não configurado');
+  if (!restauranteId) throw new Error('ID do restaurante não fornecido');
+
+  // Remove campos restritos e quaisquer chaves com valor undefined ou colunas que pertencem a faixas_entrega
+  const updatePayload: Record<string, any> = {};
+  for (const [key, value] of Object.entries(data)) {
+    if (
+      value !== undefined &&
+      key !== 'id' &&
+      key !== 'empresa_id' &&
+      key !== 'created_at' &&
+      key !== 'tempo_estimado_max_minutos' &&
+      key !== 'tempo_estimado_min_minutos'
+    ) {
+      updatePayload[key] = value;
+    }
+  }
+
+  // Tenta atualizar a tabela restaurantes
+  let { data: updated, error } = await supabase
+    .from('restaurantes')
+    .update(updatePayload)
+    .eq('id', restauranteId)
+    .select('*')
+    .maybeSingle();
+
+  // Caso falhe por alguma coluna que não existe no banco remoto (ex: se aceita_delivery não existir na tabela restaurantes)
+  if (error && (error.code === 'PGRST204' || error.message?.includes('column') || error.message?.includes('does not exist'))) {
+    console.warn('Tentativa com payload simplificado em restaurantes:', error.message);
+    const simplifiedPayload = { ...updatePayload };
+    delete simplifiedPayload.aceita_delivery;
+    delete simplifiedPayload.aceita_retirada;
+    delete simplifiedPayload.aceita_mesa;
+
+    const retryRes = await supabase
+      .from('restaurantes')
+      .update(simplifiedPayload)
+      .eq('id', restauranteId)
+      .select('*')
+      .maybeSingle();
+
+    if (!retryRes.error && retryRes.data) {
+      updated = {
+        ...retryRes.data,
+        aceita_delivery: data.aceita_delivery !== undefined ? data.aceita_delivery : true,
+        aceita_retirada: data.aceita_retirada !== undefined ? data.aceita_retirada : true,
+        aceita_mesa: data.aceita_mesa !== undefined ? data.aceita_mesa : true,
+      };
+      error = null;
+    }
+  }
+
+  // Sincroniza também na tabela configuracoes_empresas para manter total integridade e persistência
+  if (
+    data.aceita_delivery !== undefined ||
+    data.aceita_retirada !== undefined ||
+    data.aceita_mesa !== undefined ||
+    data.taxa_entrega_padrao !== undefined ||
+    data.pedido_minimo !== undefined
+  ) {
+    try {
+      const configPayload: Record<string, any> = {};
+      if (data.aceita_delivery !== undefined) configPayload.aceita_delivery = data.aceita_delivery;
+      if (data.aceita_retirada !== undefined) configPayload.aceita_retirada = data.aceita_retirada;
+      if (data.aceita_mesa !== undefined) configPayload.aceita_mesa = data.aceita_mesa;
+      if (data.taxa_entrega_padrao !== undefined) configPayload.taxa_entrega_padrao = data.taxa_entrega_padrao;
+      if (data.pedido_minimo !== undefined) configPayload.pedido_minimo = data.pedido_minimo;
+
+      // Verifica se já existe registro em configuracoes_empresas
+      const { data: existingConfig } = await supabase
+        .from('configuracoes_empresas')
+        .select('id, empresa_id')
+        .eq('restaurante_id', restauranteId)
+        .maybeSingle();
+
+      if (existingConfig) {
+        await supabase
+          .from('configuracoes_empresas')
+          .update(configPayload)
+          .eq('restaurante_id', restauranteId);
+      } else {
+        // Se ainda não existir e tivermos empresa_id do restaurante
+        const empId = updated?.empresa_id || data.empresa_id;
+        if (empId) {
+          await supabase
+            .from('configuracoes_empresas')
+            .insert({
+              empresa_id: empId,
+              restaurante_id: restauranteId,
+              ...configPayload,
+            });
+        }
+      }
+    } catch (cfgErr) {
+      console.warn('Erro não impeditivo ao sincronizar configuracoes_empresas:', cfgErr);
+    }
+  }
+
+  if (error) {
+    console.error('Erro detalhado ao atualizar restaurante:', error);
+    throw error;
+  }
+
+  if (updated) {
+    return updated as Restaurante;
+  }
+
+  // Fallback seguro caso o maybeSingle() retorne null
+  const { data: verifyData, error: verifyError } = await supabase
+    .from('restaurantes')
+    .select('*')
+    .eq('id', restauranteId)
+    .maybeSingle();
+
+  if (verifyData) {
+    return verifyData as Restaurante;
+  }
+
+  throw new Error('Não foi possível carregar os dados atualizados do restaurante após salvar.');
+}
+
+export async function fetchHorariosFuncionamento(restauranteId: string): Promise<HorarioFuncionamento[]> {
+  if (!supabase || !restauranteId) return [];
+
+  const { data, error } = await supabase
+    .from('horarios_funcionamento')
+    .select('*')
+    .eq('restaurante_id', restauranteId)
+    .order('dia_semana', { ascending: true })
+    .order('abertura', { ascending: true });
+
+  if (error) {
+    console.error('Erro ao buscar horários:', error);
+    throw error;
+  }
+
+  // Se já tiver horários salvos, retorna
+  if (data && data.length > 0) {
+    return data.map((h: any) => ({
+      id: h.id,
+      empresa_id: h.empresa_id,
+      restaurante_id: h.restaurante_id,
+      dia_semana: h.dia_semana,
+      abertura: h.abertura ? h.abertura.substring(0, 5) : '18:00',
+      fechamento: h.fechamento ? h.fechamento.substring(0, 5) : '23:30',
+      fechado: Boolean(h.fechado),
+    }));
+  }
+
+  // Padrão de 7 dias (0 a 6) caso ainda não cadastrado no banco
+  return [0, 1, 2, 3, 4, 5, 6].map((dia) => ({
+    empresa_id: '',
+    restaurante_id: restauranteId,
+    dia_semana: dia,
+    abertura: '18:00',
+    fechamento: '23:30',
+    fechado: dia === 1, // Segunda-feira fechado por padrão
+  }));
+}
+
+export async function saveHorariosFuncionamento(
+  empresaId: string,
+  restauranteId: string,
+  horarios: HorarioFuncionamento[]
+): Promise<void> {
+  if (!supabase || !restauranteId) throw new Error('Supabase não configurado');
+
+  // Deleta horários anteriores e recria os 7 dias
+  const { error: deleteError } = await supabase
+    .from('horarios_funcionamento')
+    .delete()
+    .eq('restaurante_id', restauranteId);
+
+  if (deleteError) {
+    console.error('Erro ao deletar horários anteriores:', deleteError);
+    throw deleteError;
+  }
+
+  const payload = horarios.map((h) => ({
+    empresa_id: empresaId,
+    restaurante_id: restauranteId,
+    dia_semana: h.dia_semana,
+    abertura: h.abertura.length === 5 ? `${h.abertura}:00` : h.abertura,
+    fechamento: h.fechamento.length === 5 ? `${h.fechamento}:00` : h.fechamento,
+    fechado: Boolean(h.fechado),
+  }));
+
+  const { error: insertError } = await supabase.from('horarios_funcionamento').insert(payload);
+
+  if (insertError) {
+    console.error('Erro ao salvar horários de funcionamento:', insertError);
+    throw insertError;
+  }
+}
+
+export async function fetchFaixasEntrega(restauranteId: string): Promise<FaixaEntrega[]> {
+  if (!supabase || !restauranteId) return [];
+
+  const { data, error } = await supabase
+    .from('faixas_entrega')
+    .select('*')
+    .eq('restaurante_id', restauranteId)
+    .order('distancia_maxima_km', { ascending: true });
+
+  if (error) {
+    console.warn('Erro ao carregar faixas de entrega:', error);
+    return [];
+  }
+
+  return (data || []).map((f: any) => ({
+    id: f.id,
+    restaurante_id: f.restaurante_id,
+    distancia_maxima_km: Number(f.distancia_maxima_km || 0),
+    taxa_entrega: Number(f.taxa_entrega || 0),
+    tempo_minimo: Number(f.tempo_minimo || 20),
+    tempo_maximo: Number(f.tempo_maximo || 40),
+    created_at: f.created_at,
+    updated_at: f.updated_at,
+  }));
+}
+
+export async function saveFaixasEntrega(
+  restauranteId: string,
+  faixas: Array<{
+    distancia_maxima_km: number;
+    taxa_entrega: number;
+    tempo_minimo: number;
+    tempo_maximo: number;
+  }>
+): Promise<FaixaEntrega[]> {
+  if (!supabase || !restauranteId) throw new Error('Supabase não configurado');
+
+  // Deleta faixas existentes do restaurante
+  const { error: deleteError } = await supabase
+    .from('faixas_entrega')
+    .delete()
+    .eq('restaurante_id', restauranteId);
+
+  if (deleteError) {
+    console.error('Erro ao remover faixas de entrega anteriores:', deleteError);
+    throw deleteError;
+  }
+
+  if (!faixas || faixas.length === 0) {
+    return [];
+  }
+
+  // Ordena por distância máxima crescente
+  const sorted = [...faixas].sort((a, b) => Number(a.distancia_maxima_km) - Number(b.distancia_maxima_km));
+
+  const payload = sorted.map((f) => ({
+    restaurante_id: restauranteId,
+    distancia_maxima_km: Number(f.distancia_maxima_km),
+    taxa_entrega: Number(f.taxa_entrega || 0),
+    tempo_minimo: Number(f.tempo_minimo || 20),
+    tempo_maximo: Number(f.tempo_maximo || 40),
+  }));
+
+  const { data: inserted, error: insertError } = await supabase
+    .from('faixas_entrega')
+    .insert(payload)
+    .select('*')
+    .order('distancia_maxima_km', { ascending: true });
+
+  if (insertError) {
+    console.error('Erro ao inserir faixas de entrega:', insertError);
+    throw insertError;
+  }
+
+  return (inserted || []).map((f: any) => ({
+    id: f.id,
+    restaurante_id: f.restaurante_id,
+    distancia_maxima_km: Number(f.distancia_maxima_km || 0),
+    taxa_entrega: Number(f.taxa_entrega || 0),
+    tempo_minimo: Number(f.tempo_minimo || 20),
+    tempo_maximo: Number(f.tempo_maximo || 40),
+    created_at: f.created_at,
+    updated_at: f.updated_at,
+  }));
+}
+
+// ============================================================================
+// SERVIÇOS DO CARDÁPIO PÚBLICO (CLIENTE FINAL)
+// ============================================================================
+
+export interface PublicMenuData {
+  restaurante: Restaurante;
+  categorias: Categoria[];
+  produtos: Produto[];
+  gruposAdicionais: GrupoAdicional[];
+  horarios: HorarioFuncionamento[];
+  faixasEntrega: FaixaEntrega[];
+}
+
+export interface PublicOrderItemPayload {
+  produtoId: string;
+  nomeProduto: string;
+  quantidade: number;
+  precoUnitario: number;
+  observacao?: string;
+  adicionais?: {
+    adicionalId: string;
+    nomeAdicional: string;
+    preco: number;
+  }[];
+}
+
+export interface CreatePublicOrderParams {
+  empresaId: string;
+  restauranteId: string;
+  clienteId?: string;
+  customerName: string;
+  customerPhone: string;
+  deliveryType: DeliveryType;
+  deliveryAddress: string;
+  distanciaKm?: number;
+  customerAddressDetails?: {
+    logradouro: string;
+    numero: string;
+    bairro: string;
+    cidade: string;
+    estado: string;
+    cep?: string;
+    complemento?: string;
+    referencia?: string;
+  };
+  tableNumber?: string;
+  paymentMethod: 'pix' | 'cartao_credito' | 'cartao_debito' | 'dinheiro';
+  changeFor?: number | string;
+  generalNotes?: string;
+  appliedCoupon?: {
+    id: string;
+    codigo: string;
+    valorDesconto: number;
+  };
+  items: PublicOrderItemPayload[];
+}
+
+export interface PublicMenuFetchResult {
+  success: boolean;
+  data?: PublicMenuData;
+  errorType?: 'not_found' | 'inactive' | 'error';
+  errorMessage?: string;
+}
+
+/**
+ * Busca todos os dados públicos do restaurante, categorias, produtos ativos,
+ * grupos de adicionais e horários para o cliente final.
+ * Identifica o restaurante por slug ou id e valida se está ativo.
+ */
+export async function fetchPublicMenuBySlug(
+  slug?: string,
+  restauranteIdHint?: string
+): Promise<PublicMenuFetchResult> {
+  if (!supabase) {
+    return {
+      success: false,
+      errorType: 'error',
+      errorMessage: 'Conexão com o banco de dados indisponível.',
+    };
+  }
+
+  try {
+    let restQuery = supabase.from('restaurantes').select('*');
+
+    const cleanSlug = slug ? slug.trim().toLowerCase() : '';
+    if (cleanSlug) {
+      restQuery = restQuery.eq('slug', cleanSlug);
+    } else if (restauranteIdHint && restauranteIdHint.trim()) {
+      restQuery = restQuery.eq('id', restauranteIdHint.trim());
+    } else {
+      // Caso padrão: busca o primeiro restaurante cadastrado
+      restQuery = restQuery.order('created_at', { ascending: true }).limit(1);
+    }
+
+    const { data: restaurante, error: restError } = await restQuery.maybeSingle();
+
+    if (restError) {
+      console.error('[PUBLIC CARDAPIO] erro ao buscar restaurante:', restError);
+      return {
+        success: false,
+        errorType: 'error',
+        errorMessage: 'Erro ao consultar restaurante no banco de dados.',
+      };
+    }
+
+    if (!restaurante) {
+      console.warn('[PUBLIC CARDAPIO] Restaurante não encontrado para:', cleanSlug || restauranteIdHint);
+      return {
+        success: false,
+        errorType: 'not_found',
+        errorMessage: 'Restaurante não encontrado.',
+      };
+    }
+
+    if (restaurante.status !== 'ativo') {
+      console.warn('[PUBLIC CARDAPIO] Restaurante inativo:', restaurante.nome, restaurante.status);
+      return {
+        success: false,
+        errorType: 'inactive',
+        errorMessage: 'Este restaurante está temporariamente indisponível',
+      };
+    }
+
+    const restauranteId = restaurante.id;
+
+    // Busca paralela de Categorias, Produtos, Grupos de Adicionais, Horários, Faixas de Entrega e Configurações
+    // Alinhada com a busca do Cardápio administrativo para não bloquear categorias por status nulo
+    const [catRes, prodRes, gruposRes, horariosRes, faixasRes, configRes] = await Promise.all([
+      supabase
+        .from('categorias')
+        .select('*')
+        .eq('restaurante_id', restauranteId)
+        .order('ordem', { ascending: true })
+        .order('created_at', { ascending: true }),
+      supabase
+        .from('produtos')
+        .select('*')
+        .eq('restaurante_id', restauranteId)
+        .order('ordem', { ascending: true })
+        .order('created_at', { ascending: true }),
+      supabase
+        .from('grupos_adicionais')
+        .select(`
+          *,
+          adicionais (
+            *
+          )
+        `)
+        .eq('restaurante_id', restauranteId)
+        .order('created_at', { ascending: true }),
+      supabase
+        .from('horarios_funcionamento')
+        .select('*')
+        .eq('restaurante_id', restauranteId)
+        .order('dia_semana', { ascending: true })
+        .order('abertura', { ascending: true }),
+      supabase
+        .from('faixas_entrega')
+        .select('*')
+        .eq('restaurante_id', restauranteId)
+        .order('distancia_maxima_km', { ascending: true }),
+      supabase
+        .from('configuracoes_empresas')
+        .select('*')
+        .eq('restaurante_id', restauranteId)
+        .maybeSingle(),
+    ]);
+
+    if (catRes.error) console.error('[PUBLIC CARDAPIO] erro categorias:', catRes.error);
+    if (prodRes.error) console.error('[PUBLIC CARDAPIO] erro produtos:', prodRes.error);
+    if (gruposRes.error) console.error('[PUBLIC CARDAPIO] erro grupos adicionais:', gruposRes.error);
+
+    const configData = configRes?.data;
+    const restauranteCompleto: Restaurante = {
+      ...restaurante,
+      aceita_delivery:
+        typeof restaurante.aceita_delivery === 'boolean'
+          ? restaurante.aceita_delivery
+          : typeof configData?.aceita_delivery === 'boolean'
+          ? configData.aceita_delivery
+          : true,
+      aceita_retirada:
+        typeof restaurante.aceita_retirada === 'boolean'
+          ? restaurante.aceita_retirada
+          : typeof configData?.aceita_retirada === 'boolean'
+          ? configData.aceita_retirada
+          : true,
+      aceita_mesa:
+        typeof restaurante.aceita_mesa === 'boolean'
+          ? restaurante.aceita_mesa
+          : typeof configData?.aceita_mesa === 'boolean'
+          ? configData.aceita_mesa
+          : true,
+    };
+
+    const faixasEntrega: FaixaEntrega[] = (faixasRes?.data || []).map((f: any) => ({
+      id: f.id,
+      restaurante_id: f.restaurante_id,
+      distancia_maxima_km: Number(f.distancia_maxima_km || 0),
+      taxa_entrega: Number(f.taxa_entrega || 0),
+      tempo_minimo: Number(f.tempo_minimo || 20),
+      tempo_maximo: Number(f.tempo_maximo || 40),
+      created_at: f.created_at,
+      updated_at: f.updated_at,
+    }));
+
+    const categorias: Categoria[] = (catRes.data || [])
+      .filter((c: any) => c.status !== 'inativo')
+      .map((c: any) => ({
+        id: c.id,
+        empresa_id: c.empresa_id,
+        restaurante_id: c.restaurante_id,
+        nome: c.nome,
+        descricao: c.descricao,
+        imagem_url: c.imagem_url,
+        ordem: c.ordem || 0,
+        status: c.status || 'ativo',
+        created_at: c.created_at,
+        updated_at: c.updated_at,
+      }));
+
+    const produtos: Produto[] = (prodRes.data || [])
+      .filter((p: any) => {
+        // Mesma verificação de disponibilidade adotada pelo admin
+        if (p.disponivel !== undefined) return Boolean(p.disponivel);
+        if (p.ativo !== undefined) return Boolean(p.ativo);
+        if (p.status !== undefined) return p.status !== 'inativo';
+        return true;
+      })
+      .map((p: any) => ({
+        id: p.id,
+        empresa_id: p.empresa_id,
+        restaurante_id: p.restaurante_id,
+        categoria_id: p.categoria_id,
+        nome: p.nome,
+        descricao: p.descricao,
+        preco: Number(p.preco || 0),
+        preco_promocional: p.preco_promocional ? Number(p.preco_promocional) : null,
+        imagem_url: p.imagem_url,
+        status: 'ativo' as const,
+        disponivel: true,
+        ativo: true,
+        ordem: p.ordem || 0,
+        adicionais_ids: Array.isArray(p.adicionais_ids) ? p.adicionais_ids : [],
+        created_at: p.created_at,
+        updated_at: p.updated_at,
+      }));
+
+    const gruposAdicionais: GrupoAdicional[] = (gruposRes.data || [])
+      .filter((g: any) => g.status !== 'inativo')
+      .map((g: any) => ({
+        id: g.id,
+        empresa_id: g.empresa_id,
+        restaurante_id: g.restaurante_id,
+        nome: g.nome,
+        descricao: g.descricao,
+        obrigatorio: Boolean(g.obrigatorio),
+        minimo: Number(g.minimo || 0),
+        maximo: Number(g.maximo || 1),
+        status: g.status || 'ativo',
+        created_at: g.created_at,
+        updated_at: g.updated_at,
+        adicionais: (g.adicionais || [])
+          .filter((a: any) => {
+            if (a.disponivel !== undefined) return Boolean(a.disponivel);
+            if (a.ativo !== undefined) return Boolean(a.ativo);
+            if (a.status !== undefined) return a.status !== 'inativo';
+            return true;
+          })
+          .sort((a: any, b: any) => (a.ordem || 0) - (b.ordem || 0))
+          .map((a: any) => ({
+            id: a.id,
+            restaurante_id: a.restaurante_id,
+            grupo_id: a.grupo_id,
+            nome: a.nome,
+            descricao: a.descricao,
+            preco: Number(a.preco || 0),
+            ordem: a.ordem || 0,
+            ativo: true,
+            disponivel: true,
+            status: 'ativo' as const,
+            created_at: a.created_at,
+          })),
+      }));
+
+    const horarios: HorarioFuncionamento[] =
+      horariosRes.data && horariosRes.data.length > 0
+        ? horariosRes.data.map((h: any) => ({
+            id: h.id,
+            empresa_id: h.empresa_id,
+            restaurante_id: h.restaurante_id,
+            dia_semana: h.dia_semana,
+            abertura: h.abertura ? h.abertura.substring(0, 5) : '18:00',
+            fechamento: h.fechamento ? h.fechamento.substring(0, 5) : '23:30',
+            fechado: Boolean(h.fechado),
+          }))
+        : [0, 1, 2, 3, 4, 5, 6].map((dia) => ({
+            empresa_id: restaurante.empresa_id,
+            restaurante_id: restauranteId,
+            dia_semana: dia,
+            abertura: '18:00',
+            fechamento: '23:30',
+            fechado: dia === 1,
+          }));
+
+    return {
+      success: true,
+      data: {
+        restaurante: restauranteCompleto,
+        categorias,
+        produtos,
+        gruposAdicionais,
+        horarios,
+        faixasEntrega,
+      },
+    };
+  } catch (err: any) {
+    console.error('[PUBLIC CARDAPIO] Exceção ao carregar cardápio:', err);
+    return {
+      success: false,
+      errorType: 'error',
+      errorMessage: err?.message || 'Erro inesperado ao carregar dados do cardápio.',
+    };
+  }
+}
+
+/**
+ * Busca dados frescos e coordenadas de origem (latitude e longitude) diretamente da tabela 'restaurantes'.
+ */
+export interface RestaurantOriginData {
+  id: string;
+  nome: string;
+  latitude: number | null;
+  longitude: number | null;
+  usar_taxa_distancia: boolean;
+  taxa_entrega_padrao: number;
+  tempo_estimado_min_minutos: number;
+  tempo_estimado_max_minutos: number;
+  endereco?: string;
+  numero?: string;
+  bairro?: string;
+  cidade?: string;
+  estado?: string;
+  cep?: string;
+}
+
+export async function fetchRestaurantOriginData(restauranteId: string): Promise<RestaurantOriginData | null> {
+  if (!supabase || !restauranteId) return null;
+  try {
+    const { data, error } = await supabase
+      .from('restaurantes')
+      .select('id, nome, latitude, longitude, usar_taxa_distancia, taxa_entrega_padrao, tempo_estimado_min_minutos, tempo_estimado_max_minutos, endereco, numero, bairro, cidade, estado, cep')
+      .eq('id', restauranteId)
+      .maybeSingle();
+
+    if (error || !data) {
+      console.warn('[RESTAURANTE ORIGEM] Falha ao consultar coordenadas na tabela restaurantes:', error);
+      return null;
+    }
+
+    const rawLat = data.latitude !== null && data.latitude !== undefined && data.latitude !== '' ? Number(data.latitude) : null;
+    const rawLng = data.longitude !== null && data.longitude !== undefined && data.longitude !== '' ? Number(data.longitude) : null;
+
+    return {
+      id: data.id,
+      nome: data.nome,
+      latitude: rawLat !== null && !isNaN(rawLat) ? rawLat : null,
+      longitude: rawLng !== null && !isNaN(rawLng) ? rawLng : null,
+      usar_taxa_distancia: Boolean(data.usar_taxa_distancia),
+      taxa_entrega_padrao: Number(data.taxa_entrega_padrao || 0),
+      tempo_estimado_min_minutos: Number(data.tempo_estimado_min_minutos || 30),
+      tempo_estimado_max_minutos: Number(data.tempo_estimado_max_minutos || 50),
+      endereco: data.endereco,
+      numero: data.numero,
+      bairro: data.bairro,
+      cidade: data.cidade,
+      estado: data.estado,
+      cep: data.cep,
+    };
+  } catch (err) {
+    console.error('[RESTAURANTE ORIGEM] Exceção ao consultar tabela restaurantes:', err);
+    return null;
+  }
+}
+
+/**
+ * Cria o pedido público do cliente final com cálculo seguro de subtotal, desconto e taxa de entrega,
+ * garantindo que o cliente pertença estritamente ao restaurante do pedido.
+ * Utiliza prioritariamente a RPC SECURITY DEFINER 'criar_pedido_publico' para permitir checkout 100% anônimo.
+ */
+export async function createPublicOrder(params: CreatePublicOrderParams): Promise<Order> {
+  if (!supabase) throw new Error('Supabase não configurado');
+
+  const cleanPhone = params.customerPhone.replace(/\D/g, '');
+  const cleanName = params.customerName.trim();
+
+  let observacaoFinal = params.generalNotes?.trim() || '';
+  if (params.deliveryType === 'mesa' && params.tableNumber) {
+    const mesaNote = `[Mesa ${params.tableNumber}]`;
+    observacaoFinal = observacaoFinal ? `${mesaNote} ${observacaoFinal}` : mesaNote;
+  }
+
+  // 1. Tentar criação via RPC SECURITY DEFINER (Fluxo 100% autônomo, anônimo e atômico)
+  const rpcPayload = {
+    restaurante_id: params.restauranteId,
+    cliente_nome: cleanName || params.customerName || 'Cliente',
+    cliente_telefone: cleanPhone || params.customerPhone,
+    tipo_entrega: params.deliveryType,
+    forma_pagamento: params.paymentMethod,
+    distancia_km: typeof params.distanciaKm === 'number' ? params.distanciaKm : null,
+    endereco_entrega:
+      params.deliveryType === 'mesa' && params.tableNumber
+        ? `Mesa ${params.tableNumber}`
+        : params.deliveryAddress || null,
+    endereco_detalhes:
+      params.deliveryType === 'delivery' && params.customerAddressDetails
+        ? {
+            logradouro: params.customerAddressDetails.logradouro.trim(),
+            numero: params.customerAddressDetails.numero.trim(),
+            complemento: params.customerAddressDetails.complemento?.trim() || null,
+            bairro: params.customerAddressDetails.bairro.trim(),
+            cidade: params.customerAddressDetails.cidade.trim(),
+            estado: (params.customerAddressDetails.estado?.trim() || 'MG').toUpperCase().substring(0, 2),
+            cep: params.customerAddressDetails.cep?.trim() || null,
+            referencia: params.customerAddressDetails.referencia?.trim() || null,
+          }
+        : null,
+    mesa_numero: params.deliveryType === 'mesa' ? (params.tableNumber || null) : null,
+    troco_para: params.changeFor ? Number(params.changeFor) : null,
+    observacao: observacaoFinal || null,
+    cupom_codigo: params.appliedCoupon ? params.appliedCoupon.codigo : null,
+    itens: params.items.map((item) => ({
+      produto_id: item.produtoId || null,
+      nome_produto: item.nomeProduto,
+      quantidade: item.quantidade,
+      preco_unitario: item.precoUnitario,
+      observacao: item.observacao || null,
+      adicionais: (item.adicionais || []).map((ad) => ({
+        adicional_id: ad.adicionalId || null,
+        nome_adicional: ad.nomeAdicional,
+        preco: Number(ad.preco || 0),
+      })),
+    })),
+  };
+
+  try {
+    const { data: rpcResult, error: rpcErr } = await supabase.rpc('criar_pedido_publico', {
+      p_dados: rpcPayload,
+    });
+
+    if (!rpcErr && rpcResult && rpcResult.id) {
+      return mapDbOrderToAppOrder({
+        ...rpcResult,
+        pedido_itens: (rpcPayload.itens || []).map((i: any) => ({
+          id: `item-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
+          nome_produto: i.nome_produto,
+          quantidade: i.quantidade,
+          preco_unitario: i.preco_unitario,
+          observacao: i.observacao,
+          pedido_item_adicionais: (i.adicionais || []).map((a: any) => ({
+            id: a.adicional_id || `ad-${Date.now()}`,
+            nome_adicional: a.nome_adicional,
+            preco: a.preco || 0,
+          })),
+        })),
+      });
+    }
+
+    if (rpcErr) {
+      console.warn('[RPC criar_pedido_publico] Aviso retornado pela RPC:', rpcErr);
+      if (rpcErr.message && !rpcErr.message.includes('function') && !rpcErr.message.includes('does not exist')) {
+        throw new Error(rpcErr.message);
+      }
+    }
+  } catch (rpcCallErr: any) {
+    if (rpcCallErr.message && !rpcCallErr.message.includes('function') && !rpcCallErr.message.includes('does not exist')) {
+      throw rpcCallErr;
+    }
+    console.warn('Fallback resiliente para checkout público:', rpcCallErr);
+  }
+
+  // 2. Fallback resiliente caso a RPC ainda não esteja instalada no banco
+  const isValidUuid = typeof params.clienteId === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(params.clienteId);
+  let clienteId: string | null = isValidUuid ? params.clienteId! : null;
+  if (!clienteId && cleanPhone) {
+    let clienteEmpresaId = params.empresaId;
+    if (!clienteEmpresaId) {
+      try {
+        const { data: restRow } = await supabase
+          .from('restaurantes')
+          .select('empresa_id')
+          .eq('id', params.restauranteId)
+          .maybeSingle();
+        if (restRow?.empresa_id) {
+          clienteEmpresaId = restRow.empresa_id;
+        }
+      } catch {}
+    }
+
+    const newGeneratedClientId = crypto.randomUUID();
+    const clientePayload = {
+      id: newGeneratedClientId,
+      empresa_id: clienteEmpresaId,
+      restaurante_id: params.restauranteId,
+      nome: cleanName || 'Cliente',
+      telefone: cleanPhone,
+    };
+
+    try {
+      const { error: insertCliErr } = await supabase
+        .from('clientes')
+        .insert(clientePayload);
+
+      if (!insertCliErr) {
+        clienteId = newGeneratedClientId;
+      }
+    } catch {}
+  }
+
+  if (clienteId && params.customerAddressDetails && params.deliveryType === 'delivery') {
+    try {
+      await supabase.from('enderecos_clientes').insert({
+        cliente_id: clienteId,
+        logradouro: params.customerAddressDetails.logradouro.trim(),
+        numero: params.customerAddressDetails.numero.trim(),
+        complemento: params.customerAddressDetails.complemento?.trim() || null,
+        bairro: params.customerAddressDetails.bairro.trim(),
+        cidade: params.customerAddressDetails.cidade.trim(),
+        estado: (params.customerAddressDetails.estado?.trim() || 'MG').toUpperCase().substring(0, 2),
+        cep: params.customerAddressDetails.cep?.trim() || null,
+        referencia: params.customerAddressDetails.referencia?.trim() || null,
+      });
+    } catch (addrErr) {
+      console.warn('Aviso ao salvar em enderecos_clientes:', addrErr);
+    }
+  }
+
+  let taxaEntrega = 0;
+  if (params.deliveryType === 'delivery') {
+    try {
+      const { data: restRow } = await supabase
+        .from('restaurantes')
+        .select('taxa_entrega_padrao, usar_taxa_distancia')
+        .eq('id', params.restauranteId)
+        .maybeSingle();
+
+      if (restRow?.usar_taxa_distancia && typeof params.distanciaKm === 'number') {
+        const { data: faixas } = await supabase
+          .from('faixas_entrega')
+          .select('*')
+          .eq('restaurante_id', params.restauranteId)
+          .order('distancia_maxima_km', { ascending: true });
+
+        if (faixas && faixas.length > 0) {
+          const maxDist = Number(faixas[faixas.length - 1].distancia_maxima_km);
+          if (params.distanciaKm > maxDist) {
+            throw new Error('Este endereço está fora da área de entrega deste restaurante.');
+          }
+          const matched = faixas.find((f: any) => params.distanciaKm! <= Number(f.distancia_maxima_km));
+          taxaEntrega = matched ? Number(matched.taxa_entrega || 0) : Number(faixas[faixas.length - 1].taxa_entrega || 0);
+        } else {
+          taxaEntrega = restRow?.taxa_entrega_padrao ? Number(restRow.taxa_entrega_padrao) : 0;
+        }
+      } else {
+        taxaEntrega = restRow?.taxa_entrega_padrao ? Number(restRow.taxa_entrega_padrao) : 0;
+      }
+    } catch (calcErr: any) {
+      if (calcErr.message && calcErr.message.includes('fora da área')) {
+        throw calcErr;
+      }
+    }
+  }
+
+  const subtotal = params.items.reduce((acc, item) => {
+    const itemAdicionaisTotal = (item.adicionais || []).reduce((aSum, a) => aSum + (a.preco || 0), 0);
+    const itemTotalUnit = item.precoUnitario || itemAdicionaisTotal;
+    return acc + itemTotalUnit * item.quantidade;
+  }, 0);
+
+  const discountAmount = params.appliedCoupon ? Number(params.appliedCoupon.valorDesconto) || 0 : 0;
+  const total = Math.max(0, subtotal - discountAmount + taxaEntrega);
+
+  const generatedOrderId = crypto.randomUUID();
+  const baseOrderPayload: any = {
+    id: generatedOrderId,
+    empresa_id: params.empresaId,
+    restaurante_id: params.restauranteId,
+    cliente_id: clienteId,
+    cliente_nome: cleanName || params.customerName || 'Cliente',
+    cliente_telefone: cleanPhone || params.customerPhone || '',
+    tipo_entrega: params.deliveryType,
+    status: 'novo',
+    mesa_numero: params.deliveryType === 'mesa' ? (params.tableNumber || null) : null,
+    endereco_entrega:
+      params.deliveryType === 'mesa' && params.tableNumber
+        ? `Mesa ${params.tableNumber}`
+        : params.deliveryAddress || null,
+    valor_subtotal: subtotal,
+    distancia_km: typeof params.distanciaKm === 'number' ? params.distanciaKm : null,
+    valor_desconto: discountAmount,
+    taxa_entrega: taxaEntrega,
+    valor_total: total,
+    forma_pagamento: params.paymentMethod,
+    troco_para: params.changeFor ? Number(params.changeFor) : null,
+    observacao: observacaoFinal || null,
+  };
+
+  const { error: pedidoError } = await supabase
+    .from('pedidos')
+    .insert(baseOrderPayload);
+
+  if (pedidoError) {
+    console.error('Erro ao inserir pedido público:', pedidoError);
+    throw pedidoError;
+  }
+
+  const codigo = `#${1000 + Math.floor(Math.random() * 8999) + 1000}`;
+
+  for (const item of params.items) {
+    const itemValorTotal = item.precoUnitario * item.quantidade;
+    const generatedItemId = crypto.randomUUID();
+
+    try {
+      const { error: itemError } = await supabase
+        .from('pedido_itens')
+        .insert({
+          id: generatedItemId,
+          pedido_id: generatedOrderId,
+          produto_id: item.produtoId || null,
+          nome_produto: item.nomeProduto,
+          quantidade: item.quantidade,
+          preco_unitario: item.precoUnitario,
+          valor_total: itemValorTotal,
+          observacao: item.observacao || null,
+        });
+
+      if (!itemError && item.adicionais && item.adicionais.length > 0) {
+        const adicionaisPayload = item.adicionais.map((ad) => ({
+          pedido_item_id: generatedItemId,
+          adicional_id: ad.adicionalId || null,
+          nome_adicional: ad.nomeAdicional,
+          preco: ad.preco,
+          quantidade: 1,
+        }));
+
+        await supabase
+          .from('pedido_item_adicionais')
+          .insert(adicionaisPayload);
+      }
+    } catch (itemErr) {
+      console.warn('Aviso ao registrar itens do pedido:', itemErr);
+    }
+  }
+
+  return mapDbOrderToAppOrder({
+    ...baseOrderPayload,
+    id: generatedOrderId,
+    codigo_pedido: codigo,
+    valor_subtotal: subtotal,
+    valor_desconto: discountAmount,
+    taxa_entrega: taxaEntrega,
+    valor_total: total,
+    clientes: {
+      nome: params.customerName,
+      telefone: params.customerPhone,
+    },
+    pedido_itens: params.items.map((i) => ({
+      nome_produto: i.nomeProduto,
+      quantidade: i.quantidade,
+      preco_unitario: i.precoUnitario,
+      observacao: i.observacao,
+    })),
+  });
+}
+
+// ============================================================================
+// SERVIÇOS DE CLIENTE PÚBLICO COM ISOLAMENTO ESTRITO POR RESTAURANTE
+// ============================================================================
+
+export type { PublicCustomerProfile };
+
+/**
+ * Converte o registro bruto de endereço para a interface CustomerAddress
+ */
+export function parseCustomerAddress(addr: any): CustomerAddress | null {
+  if (!addr || typeof addr !== 'object') return null;
+  const rua = (addr.rua || addr.logradouro || '').trim();
+  const bairro = (addr.bairro || '').trim();
+  const numero = (addr.numero || '').trim();
+  const cidade = (addr.cidade || '').trim();
+  const estado = (addr.estado || 'MG').trim().toUpperCase().substring(0, 2);
+  const cep = (addr.cep || '').trim();
+  const complemento = (addr.complemento || '').trim();
+  const referencia = (addr.referencia || '').trim();
+
+  if (!rua && !bairro) return null;
+
+  return {
+    cep,
+    rua,
+    numero,
+    bairro,
+    cidade,
+    estado,
+    complemento: complemento || undefined,
+    referencia: referencia || undefined,
+  };
+}
+
+/**
+ * Localiza um cliente existente pelo restaurante e telefone, ou cria um novo cliente vinculado exclusivamente àquele restaurante.
+ * Garante que cada restaurante tenha contas de clientes independentes.
+ * Utiliza prioritariamente a RPC SECURITY DEFINER 'find_or_create_public_customer' para permitir identificação segura e anônima.
+ */
+export async function findOrCreateCustomerByPhone(params: {
+  empresaId: string;
+  restauranteId: string;
+  telefone: string;
+  nome: string;
+}): Promise<PublicCustomerProfile> {
+  const cleanPhone = params.telefone.replace(/\D/g, '');
+  const cleanName = params.nome.trim();
+
+  if (!supabase || !cleanPhone || !params.restauranteId) {
+    return {
+      id: `local-${params.restauranteId}-${cleanPhone || 'anon'}`,
+      empresaId: params.empresaId,
+      restauranteId: params.restauranteId,
+      nome: cleanName || params.nome || 'Cliente',
+      telefone: cleanPhone,
+      pontos: 0,
+      hasPassword: false,
+      totalPedidos: 0,
+      totalGasto: 0,
+      endereco_entrega: null,
+      enderecoEntrega: null,
+      createdAt: new Date().toISOString(),
+    };
+  }
+
+  // 1. Tentar obter/criar via RPC SECURITY DEFINER find_or_create_public_customer
+  try {
+    const { data: rpcCli, error: rpcErr } = await supabase.rpc('find_or_create_public_customer', {
+      p_restaurante_id: params.restauranteId,
+      p_empresa_id: params.empresaId || null,
+      p_nome: cleanName || 'Cliente',
+      p_telefone: cleanPhone,
+    });
+
+    if (!rpcErr && rpcCli && rpcCli.id) {
+      const parsedAddress = parseCustomerAddress(rpcCli.endereco_entrega || rpcCli.enderecoEntrega);
+      return {
+        id: rpcCli.id,
+        empresaId: rpcCli.empresa_id || params.empresaId,
+        restauranteId: rpcCli.restaurante_id || params.restauranteId,
+        nome: rpcCli.nome || cleanName || 'Cliente',
+        telefone: rpcCli.telefone || cleanPhone,
+        email: rpcCli.email || undefined,
+        documento: rpcCli.documento || undefined,
+        pontos: Number(rpcCli.pontos_saldo || 0),
+        pontos_saldo: Number(rpcCli.pontos_saldo || 0),
+        pontos_fidelidade: Number(rpcCli.pontos_saldo || 0),
+        hasPassword: Boolean(rpcCli.has_password),
+        has_password: Boolean(rpcCli.has_password),
+        totalPedidos: Number(rpcCli.total_pedidos || 0),
+        total_pedidos: Number(rpcCli.total_pedidos || 0),
+        totalGasto: Number(rpcCli.total_gasto || 0),
+        total_gasto: Number(rpcCli.total_gasto || 0),
+        endereco_entrega: parsedAddress,
+        enderecoEntrega: parsedAddress,
+        createdAt: rpcCli.created_at || new Date().toISOString(),
+      };
+    }
+  } catch (rpcErr) {
+    console.warn('Aviso na RPC find_or_create_public_customer:', rpcErr);
+  }
+
+  // 2. Fallback de RPC alternativa 'obter_ou_criar_cliente_publico'
+  try {
+    const { data: rpcCli2, error: rpcErr2 } = await supabase.rpc('obter_ou_criar_cliente_publico', {
+      p_restaurante_id: params.restauranteId,
+      p_telefone: cleanPhone,
+      p_nome: cleanName || 'Cliente',
+    });
+
+    if (!rpcErr2 && rpcCli2 && rpcCli2.id) {
+      const parsedAddress = parseCustomerAddress(rpcCli2.endereco_entrega || rpcCli2.enderecoEntrega);
+      return {
+        id: rpcCli2.id,
+        empresaId: rpcCli2.empresa_id || params.empresaId,
+        restauranteId: rpcCli2.restaurante_id || params.restauranteId,
+        nome: rpcCli2.nome || cleanName || 'Cliente',
+        telefone: rpcCli2.telefone || cleanPhone,
+        email: rpcCli2.email || undefined,
+        documento: rpcCli2.documento || undefined,
+        pontos: Number(rpcCli2.pontos_saldo || 0),
+        pontos_saldo: Number(rpcCli2.pontos_saldo || 0),
+        pontos_fidelidade: Number(rpcCli2.pontos_saldo || 0),
+        hasPassword: Boolean(rpcCli2.has_password),
+        has_password: Boolean(rpcCli2.has_password),
+        totalPedidos: Number(rpcCli2.total_pedidos || 0),
+        total_pedidos: Number(rpcCli2.total_pedidos || 0),
+        totalGasto: Number(rpcCli2.total_gasto || 0),
+        total_gasto: Number(rpcCli2.total_gasto || 0),
+        endereco_entrega: parsedAddress,
+        enderecoEntrega: parsedAddress,
+        createdAt: rpcCli2.created_at || new Date().toISOString(),
+      };
+    }
+  } catch (rpcErr2) {
+    console.warn('Aviso na RPC obter_ou_criar_cliente_publico:', rpcErr2);
+  }
+
+  // 3. Fallback seguro sem executar queries diretas que violem RLS ou causem duplicações
+  return {
+    id: `local-${params.restauranteId}-${cleanPhone}`,
+    empresaId: params.empresaId,
+    restauranteId: params.restauranteId,
+    nome: cleanName || 'Cliente',
+    telefone: cleanPhone,
+    pontos: 0,
+    hasPassword: false,
+    totalPedidos: 0,
+    totalGasto: 0,
+    endereco_entrega: null,
+    enderecoEntrega: null,
+    createdAt: new Date().toISOString(),
+  };
+}
+
+/**
+ * Busca histórico de pedidos realizados por um cliente exclusivamente no restaurante informado
+ */
+export async function fetchCustomerOrders(params: {
+  restauranteId: string;
+  telefone?: string;
+  clienteId?: string | null;
+}): Promise<Order[]> {
+  if (!params.restauranteId) return [];
+
+  // Obter client contextual do cliente do restaurante (se autenticado com senha) ou fallback para supabase singleton
+  const client = getCustomerSupabaseClient(params.restauranteId) || supabase;
+  if (!client) return [];
+
+  const cleanPhone = params.telefone ? params.telefone.replace(/\D/g, '') : '';
+  if (!cleanPhone && !params.clienteId) return [];
+
+  try {
+    // 1. Tentar via RPC SECURITY DEFINER consultar_pedidos_cliente_publico
+    const { data: rpcOrders, error: rpcErr } = await client.rpc('consultar_pedidos_cliente_publico', {
+      p_restaurante_id: params.restauranteId,
+      p_telefone: cleanPhone || null,
+      p_cliente_id: params.clienteId || null,
+    });
+
+    if (!rpcErr && Array.isArray(rpcOrders)) {
+      return rpcOrders.map((p: any) => mapDbOrderToAppOrder(p));
+    }
+    if (rpcErr) {
+      console.warn('Aviso ao consultar pedidos via RPC:', rpcErr);
+    }
+  } catch (rpcErr) {
+    console.warn('Aviso ao consultar pedidos via RPC:', rpcErr);
+  }
+
+  try {
+    let query = client
+      .from('pedidos')
+      .select(`
+        *,
+        clientes (
+          id,
+          nome,
+          telefone
+        ),
+        pedido_itens (
+          id,
+          nome_produto,
+          quantidade,
+          preco_unitario,
+          valor_total,
+          observacao,
+          pedido_item_adicionais (
+            id,
+            nome_adicional,
+            preco
+          )
+        )
+      `)
+      .eq('restaurante_id', params.restauranteId)
+      .order('created_at', { ascending: false });
+
+    if (params.clienteId) {
+      query = query.eq('cliente_id', params.clienteId);
+    }
+
+    const { data, error } = await query;
+
+    if (error) {
+      console.warn('Aviso ao consultar pedidos do cliente no restaurante (fallback):', error);
+      return [];
+    }
+
+    if (!data) return [];
+
+    return data
+      .filter((p: any) => {
+        if (params.clienteId && p.cliente_id === params.clienteId) return true;
+        if (cleanPhone) {
+          const cliPhone = (p.clientes?.telefone || p.cliente_telefone || '').replace(/\D/g, '');
+          return cliPhone === cleanPhone;
+        }
+        return true;
+      })
+      .map(mapDbOrderToAppOrder);
+  } catch (err) {
+    console.error('Erro ao buscar pedidos do cliente no restaurante:', err);
+    return [];
+  }
+}
+
+// Mapa de instâncias Supabase isoladas para clientes do cardápio público
+const customerClientsMap = new Map<string, any>();
+
+/**
+ * Retorna uma instância do Supabase Client isolada exclusivamente para o cliente do cardápio deste restaurante.
+ * Usa um storageKey exclusivo para evitar qualquer interferência com o painel administrativo ou outros restaurantes.
+ * NUNCA retorna o singleton administrativo como fallback quando faltar restauranteId.
+ */
+export function getCustomerSupabaseClient(restauranteId: string): any | null {
+  if (!restauranteId || typeof restauranteId !== 'string' || !restauranteId.trim()) {
+    console.error('getCustomerSupabaseClient chamado sem um restauranteId válido.');
+    return null;
+  }
+
+  const cleanId = restauranteId.trim();
+  if (!customerClientsMap.has(cleanId)) {
+    if (!supabaseUrl || !supabaseAnonKey) {
+      return null;
+    }
+    const client = createClient(supabaseUrl, supabaseAnonKey, {
+      auth: {
+        persistSession: true,
+        autoRefreshToken: true,
+        storageKey: `sb-customer-${cleanId}`,
+      },
+    });
+    customerClientsMap.set(cleanId, client);
+  }
+
+  return customerClientsMap.get(cleanId) || null;
+}
+
+/**
+ * Converte o registro da tabela public.clientes para a interface PublicCustomerProfile
+ */
+function mapDbCustomerToProfile(c: any): PublicCustomerProfile {
+  const parsedAddress = parseCustomerAddress(c.endereco_entrega || c.enderecoEntrega);
+  return {
+    id: c.id,
+    empresaId: c.empresa_id,
+    restauranteId: c.restaurante_id,
+    nome: c.nome || 'Cliente',
+    telefone: c.telefone || '',
+    email: c.email || undefined,
+    documento: c.documento || undefined,
+    pontos: Number(c.pontos_saldo || 0),
+    pontos_saldo: Number(c.pontos_saldo || 0),
+    pontos_fidelidade: Number(c.pontos_saldo || 0),
+    hasPassword: Boolean(c.has_password),
+    has_password: Boolean(c.has_password),
+    totalPedidos: Number(c.total_pedidos || 0),
+    total_pedidos: Number(c.total_pedidos || 0),
+    totalGasto: Number(c.total_gasto || 0),
+    total_gasto: Number(c.total_gasto || 0),
+    endereco_entrega: parsedAddress,
+    enderecoEntrega: parsedAddress,
+    createdAt: c.created_at || new Date().toISOString(),
+    created_at: c.created_at || new Date().toISOString(),
+  };
+}
+
+/**
+ * Registra uma senha segura para o cliente usando identificador isolado por restaurante
+ */
+export async function createCustomerAuthPassword(params: {
+  clienteId: string;
+  restauranteId: string;
+  telefone: string;
+  nome: string;
+  password: string;
+}): Promise<{ success: boolean; error?: string; customer?: PublicCustomerProfile }> {
+  const customerClient = getCustomerSupabaseClient(params.restauranteId);
+  if (!customerClient) {
+    return { success: false, error: 'Restaurante não identificado ou Supabase não configurado.' };
+  }
+
+  const cleanPhone = params.telefone.replace(/\D/g, '');
+  if (!cleanPhone || params.password.length < 6) {
+    return { success: false, error: 'A senha deve ter pelo menos 6 caracteres.' };
+  }
+
+  // Gera email padronizado único por restaurante e telefone: cliente_{restauranteId}_{cleanPhone}@delivery.app
+  const clientAuthEmail = `cliente_${params.restauranteId.replace(/-/g, '')}_${cleanPhone}@delivery.app`;
+
+  try {
+    const { data: authData, error: signUpError } = await customerClient.auth.signUp({
+      email: clientAuthEmail,
+      password: params.password,
+      options: {
+        data: {
+          nome: params.nome,
+          telefone: cleanPhone,
+          cliente_id: params.clienteId,
+          restaurante_id: params.restauranteId,
+          role: 'cliente',
+        },
+      },
+    });
+
+    let authUserId = authData.user?.id || null;
+
+    if (signUpError) {
+      if (signUpError.message.includes('already registered') || signUpError.message.includes('User already')) {
+        const { data: signInData, error: signInErr } = await customerClient.auth.signInWithPassword({
+          email: clientAuthEmail,
+          password: params.password,
+        });
+
+        if (signInErr) {
+          return {
+            success: false,
+            error: 'Esta conta já possui uma senha cadastrada. Por favor, faça login com a senha existente.',
+          };
+        }
+        authUserId = signInData.user?.id || null;
+      } else {
+        return { success: false, error: signUpError.message };
+      }
+    }
+
+    if (!authUserId) {
+      const { data: userData } = await customerClient.auth.getUser();
+      authUserId = userData?.user?.id || null;
+    }
+
+    // 1. Atualizar ou vincular auth_user_id e has_password no registro do cliente
+    let loadedCustomer: PublicCustomerProfile | null = null;
+
+    // Se temos o ID real do cliente
+    const isRealUuid =
+      typeof params.clienteId === 'string' &&
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(params.clienteId);
+
+    if (isRealUuid) {
+      try {
+        const { data: updatedCli } = await customerClient
+          .from('clientes')
+          .update({
+            has_password: true,
+            auth_user_id: authUserId,
+            updated_at: new Date().toISOString(),
+          })
+          .eq('id', params.clienteId)
+          .eq('restaurante_id', params.restauranteId)
+          .select('*')
+          .maybeSingle();
+
+        if (updatedCli) {
+          loadedCustomer = mapDbCustomerToProfile(updatedCli);
+        }
+      } catch (updateErr) {
+        console.warn('Aviso ao atualizar status de senha do cliente:', updateErr);
+      }
+    }
+
+    // Se não encontrou por ID, localiza por telefone e restaurante_id
+    if (!loadedCustomer && cleanPhone) {
+      try {
+        const { data: updatedCliByPhone } = await customerClient
+          .from('clientes')
+          .update({
+            has_password: true,
+            auth_user_id: authUserId,
+            updated_at: new Date().toISOString(),
+          })
+          .eq('restaurante_id', params.restauranteId)
+          .eq('telefone', cleanPhone)
+          .select('*')
+          .maybeSingle();
+
+        if (updatedCliByPhone) {
+          loadedCustomer = mapDbCustomerToProfile(updatedCliByPhone);
+        }
+      } catch (err) {
+        console.warn('Aviso ao atualizar cliente por telefone:', err);
+      }
+    }
+
+    // Fallback de busca se não foi possível atualizar via update
+    if (!loadedCustomer && authUserId) {
+      try {
+        const { data: cli } = await customerClient
+          .from('clientes')
+          .select('*')
+          .eq('restaurante_id', params.restauranteId)
+          .eq('auth_user_id', authUserId)
+          .maybeSingle();
+
+        if (cli) {
+          loadedCustomer = mapDbCustomerToProfile(cli);
+        }
+      } catch (fetchErr) {
+        console.warn('Aviso ao buscar cliente após criar senha:', fetchErr);
+      }
+    }
+
+    return {
+      success: true,
+      customer: loadedCustomer || undefined,
+    };
+  } catch (err: any) {
+    console.error('Erro ao criar senha para o cliente no restaurante:', err);
+    return { success: false, error: err?.message || 'Erro ao registrar senha.' };
+  }
+}
+
+/**
+ * Realiza o login do cliente com a sua senha cadastrada no restaurante,
+ * utilizando a instância isolada de Supabase e recuperando o registro real em public.clientes.
+ */
+export async function loginCustomerWithPassword(params: {
+  restauranteId: string;
+  telefone: string;
+  password: string;
+}): Promise<{ success: boolean; error?: string; customer?: PublicCustomerProfile }> {
+  const customerClient = getCustomerSupabaseClient(params.restauranteId);
+  if (!customerClient) {
+    return { success: false, error: 'Restaurante não identificado ou Supabase não configurado.' };
+  }
+
+  const cleanPhone = params.telefone.replace(/\D/g, '');
+  const clientAuthEmail = `cliente_${params.restauranteId.replace(/-/g, '')}_${cleanPhone}@delivery.app`;
+
+  try {
+    const { data: authData, error } = await customerClient.auth.signInWithPassword({
+      email: clientAuthEmail,
+      password: params.password,
+    });
+
+    if (error) {
+      return {
+        success: false,
+        error: 'Telefone ou senha incorretos para este restaurante. Verifique e tente novamente.',
+      };
+    }
+
+    const authUserId = authData?.user?.id;
+    if (!authUserId) {
+      return { success: true };
+    }
+
+    // 1. Localizar registro correspondente em public.clientes através de auth_user_id
+    let customerProfile: PublicCustomerProfile | null = null;
+
+    try {
+      const { data: cliByAuth, error: cliErr } = await customerClient
+        .from('clientes')
+        .select('*')
+        .eq('restaurante_id', params.restauranteId)
+        .eq('auth_user_id', authUserId)
+        .maybeSingle();
+
+      if (!cliErr && cliByAuth) {
+        customerProfile = mapDbCustomerToProfile(cliByAuth);
+      }
+    } catch (fetchErr) {
+      console.warn('Aviso ao buscar cliente por auth_user_id:', fetchErr);
+    }
+
+    // 2. Se ainda não estava vinculado por auth_user_id, busca por telefone e restaurante e vincula
+    if (!customerProfile && cleanPhone) {
+      try {
+        const { data: updatedCli } = await customerClient
+          .from('clientes')
+          .update({
+            auth_user_id: authUserId,
+            has_password: true,
+            updated_at: new Date().toISOString(),
+          })
+          .eq('restaurante_id', params.restauranteId)
+          .eq('telefone', cleanPhone)
+          .select('*')
+          .maybeSingle();
+
+        if (updatedCli) {
+          customerProfile = mapDbCustomerToProfile(updatedCli);
+        }
+      } catch (linkErr) {
+        console.warn('Aviso ao vincular auth_user_id ao cliente no login:', linkErr);
+      }
+    }
+
+    return {
+      success: true,
+      customer: customerProfile || undefined,
+    };
+  } catch (err: any) {
+    return { success: false, error: err?.message || 'Erro ao realizar login.' };
+  }
+}
+
+/**
+ * Recupera a sessão ativa do cliente no cardápio deste restaurante e carrega os dados de public.clientes
+ */
+export async function getCustomerCurrentSession(restauranteId: string): Promise<PublicCustomerProfile | null> {
+  const customerClient = getCustomerSupabaseClient(restauranteId);
+  if (!customerClient) return null;
+
+  try {
+    const { data: authData, error: authErr } = await customerClient.auth.getUser();
+    if (authErr || !authData?.user?.id) {
+      return null;
+    }
+
+    const authUserId = authData.user.id;
+
+    // Buscar dados do cliente no banco
+    const { data: dbCustomer, error: dbErr } = await customerClient
+      .from('clientes')
+      .select('*')
+      .eq('restaurante_id', restauranteId)
+      .eq('auth_user_id', authUserId)
+      .maybeSingle();
+
+    if (!dbErr && dbCustomer) {
+      return mapDbCustomerToProfile(dbCustomer);
+    }
+
+    // Se não encontrou por auth_user_id diretamente, checa pelos metadados do Auth
+    const metaPhone = authData.user.user_metadata?.telefone;
+    if (metaPhone) {
+      const cleanPhone = String(metaPhone).replace(/\D/g, '');
+      const { data: dbCustomerByPhone } = await customerClient
+        .from('clientes')
+        .select('*')
+        .eq('restaurante_id', restauranteId)
+        .eq('telefone', cleanPhone)
+        .maybeSingle();
+
+      if (dbCustomerByPhone) {
+        // Aproveita para vincular o auth_user_id se ainda não estiver
+        if (!dbCustomerByPhone.auth_user_id) {
+          customerClient
+            .from('clientes')
+            .update({ auth_user_id: authUserId, has_password: true })
+            .eq('id', dbCustomerByPhone.id)
+            .then(() => {})
+            .catch(() => {});
+        }
+        return mapDbCustomerToProfile(dbCustomerByPhone);
+      }
+    }
+
+    return null;
+  } catch (err) {
+    console.warn('Aviso ao checar sessão do cliente do restaurante:', err);
+    return null;
+  }
+}
+
+/**
+ * Encerra a sessão do cliente exclusivamente para a instância do restaurante informado
+ */
+export async function logoutCustomer(restauranteId: string): Promise<void> {
+  const customerClient = getCustomerSupabaseClient(restauranteId);
+  if (!customerClient) return;
+
+  try {
+    await customerClient.auth.signOut();
+  } catch (err) {
+    console.warn('Aviso ao deslogar cliente do restaurante:', err);
+  }
+}
+
+// ============================================================================
+// CUPONS E RECOMPENSAS DE FIDELIDADE (ISOLADOS POR RESTAURANTE)
+// ============================================================================
+
+/**
+ * Busca os cupons ativos disponíveis para o restaurante
+ */
+export async function fetchPublicCoupons(restauranteId: string): Promise<Cupom[]> {
+  if (!supabase || !restauranteId) return [];
+
+  try {
+    const { data, error } = await supabase
+      .from('cupons')
+      .select('*')
+      .eq('restaurante_id', restauranteId)
+      .eq('status', 'ativo')
+      .eq('visivel_no_cardapio', true)
+      .order('created_at', { ascending: false });
+
+    if (error) {
+      console.warn('Aviso ao buscar cupons do restaurante (tabela cupons pode não estar criada ainda):', error.message);
+      return [];
+    }
+
+    return (data || []).map((c: any) => ({
+      id: c.id,
+      empresa_id: c.empresa_id,
+      restaurante_id: c.restaurante_id,
+      codigo: c.codigo,
+      descricao: c.descricao,
+      tipo_desconto: c.tipo_desconto || 'porcentagem',
+      valor_desconto: Number(c.valor_desconto || 0),
+      valor_minimo_pedido: Number(c.valor_minimo_pedido || 0),
+      limite_uso_total: c.limite_uso_total,
+      limite_uso_por_cliente: c.limite_uso_por_cliente || 1,
+      valido_ate: c.valido_ate,
+      visivel_no_cardapio: Boolean(c.visivel_no_cardapio),
+      status: c.status || 'ativo',
+      created_at: c.created_at,
+      updated_at: c.updated_at,
+    }));
+  } catch (err: any) {
+    console.warn('Aviso ao buscar cupons públicos:', err?.message || err);
+    return [];
+  }
+}
+
+/**
+ * Valida um código de cupom para o pedido atual no restaurante
+ */
+export async function validateCoupon(params: {
+  restauranteId: string;
+  clienteId?: string;
+  codigo: string;
+  subtotal: number;
+}): Promise<{ valid: boolean; cupom?: Cupom; discountAmount: number; message: string }> {
+  if (!supabase) {
+    const cleanCode = params.codigo.trim().toUpperCase();
+    if (cleanCode === 'BEMVINDO10') {
+      const discount = Math.round(params.subtotal * 0.1 * 100) / 100;
+      return {
+        valid: true,
+        cupom: {
+          id: 'demo-bemvindo10',
+          empresa_id: 'demo',
+          restaurante_id: params.restauranteId,
+          codigo: 'BEMVINDO10',
+          descricao: '10% de desconto no pedido',
+          tipo_desconto: 'porcentagem',
+          valor_desconto: 10,
+          valor_minimo_pedido: 20,
+          limite_uso_por_cliente: 1,
+          status: 'ativo',
+          created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+        },
+        discountAmount: discount,
+        message: 'Cupom de 10% aplicado com sucesso!',
+      };
+    }
+    return { valid: false, discountAmount: 0, message: 'Cupom inválido ou não encontrado.' };
+  }
+
+  const cleanCode = params.codigo.trim().toUpperCase();
+
+  try {
+    const { data: cupom, error } = await supabase
+      .from('cupons')
+      .select('*')
+      .eq('restaurante_id', params.restauranteId)
+      .eq('codigo', cleanCode)
+      .maybeSingle();
+
+    if (error || !cupom) {
+      return { valid: false, discountAmount: 0, message: 'Cupom inválido ou não encontrado para este restaurante.' };
+    }
+
+    if (cupom.status !== 'ativo') {
+      return { valid: false, discountAmount: 0, message: 'Este cupom não está mais ativo.' };
+    }
+
+    if (cupom.valido_ate && new Date(cupom.valido_ate) < new Date()) {
+      return { valid: false, discountAmount: 0, message: 'Este cupom expirou.' };
+    }
+
+    const minSubtotal = Number(cupom.valor_minimo_pedido || 0);
+    if (params.subtotal < minSubtotal) {
+      return {
+        valid: false,
+        discountAmount: 0,
+        message: `O pedido mínimo para este cupom é de R$ ${minSubtotal.toFixed(2).replace('.', ',')}.`,
+      };
+    }
+
+    // Verificar se o cliente já atingiu o limite de usos deste cupom
+    if (params.clienteId && cupom.limite_uso_por_cliente) {
+      try {
+        const { count } = await supabase
+          .from('cupons_usos')
+          .select('*', { count: 'exact', head: true })
+          .eq('cupom_id', cupom.id)
+          .eq('cliente_id', params.clienteId);
+
+        if (count !== null && count >= cupom.limite_uso_por_cliente) {
+          return { valid: false, discountAmount: 0, message: 'Você já utilizou este cupom o limite de vezes permitido.' };
+        }
+      } catch {
+        // Silencioso se tabela cupons_usos não existir
+      }
+    }
+
+    let discountAmount = 0;
+    if (cupom.tipo_desconto === 'porcentagem') {
+      discountAmount = Math.round(((params.subtotal * Number(cupom.valor_desconto)) / 100) * 100) / 100;
+    } else {
+      discountAmount = Math.min(params.subtotal, Number(cupom.valor_desconto));
+    }
+
+    const cupomObj: Cupom = {
+      id: cupom.id,
+      empresa_id: cupom.empresa_id,
+      restaurante_id: cupom.restaurante_id,
+      codigo: cupom.codigo,
+      descricao: cupom.descricao,
+      tipo_desconto: cupom.tipo_desconto,
+      valor_desconto: Number(cupom.valor_desconto),
+      valor_minimo_pedido: Number(cupom.valor_minimo_pedido || 0),
+      limite_uso_total: cupom.limite_uso_total,
+      limite_uso_por_cliente: cupom.limite_uso_por_cliente || 1,
+      valido_ate: cupom.valido_ate,
+      status: cupom.status,
+      created_at: cupom.created_at,
+      updated_at: cupom.updated_at,
+    };
+
+    return {
+      valid: true,
+      cupom: cupomObj,
+      discountAmount,
+      message: `Cupom ${cleanCode} aplicado: desconto de R$ ${discountAmount.toFixed(2).replace('.', ',')}!`,
+    };
+  } catch (err: any) {
+    return { valid: false, discountAmount: 0, message: err?.message || 'Erro ao validar cupom.' };
+  }
+}
+
+/**
+ * Busca recompensas do programa de fidelidade do restaurante
+ */
+export async function fetchFidelidadeRecompensas(restauranteId: string): Promise<RecompensaFidelidade[]> {
+  if (!supabase || !restauranteId) return [];
+
+  try {
+    const { data, error } = await supabase
+      .from('recompensas_fidelidade')
+      .select('*')
+      .eq('restaurante_id', restauranteId)
+      .eq('status', 'ativo')
+      .order('pontos_necessarios', { ascending: true });
+
+    if (error) {
+      console.warn('Aviso ao buscar recompensas de fidelidade (tabela pode não ter sido criada ainda):', error.message);
+      return [];
+    }
+
+    return (data || []).map((r: any) => ({
+      id: r.id,
+      restaurante_id: r.restaurante_id,
+      titulo: r.titulo,
+      descricao: r.descricao,
+      pontos_necessarios: Number(r.pontos_necessarios || 0),
+      tipo: r.tipo || 'desconto_reais',
+      valor_desconto: Number(r.valor_desconto || 0),
+      status: r.status || 'ativo',
+      created_at: r.created_at,
+      updated_at: r.updated_at,
+    }));
+  } catch (err: any) {
+    console.warn('Aviso ao buscar recompensas:', err?.message || err);
+    return [];
+  }
+}
+
+/**
+ * Busca o extrato de pontos do cliente para o restaurante com ordenação e detalhes de pedidos.
+ */
+export async function fetchCustomerPontosHistorico(
+  restauranteId: string,
+  clienteId: string
+): Promise<PontosHistorico[]> {
+  if (!supabase || !restauranteId || !clienteId) return [];
+
+  try {
+    const { data, error } = await supabase
+      .from('pontos_historico')
+      .select('id, restaurante_id, cliente_id, pedido_id, pontos, tipo, descricao, created_at, pedidos(codigo_pedido, numero_pedido)')
+      .eq('restaurante_id', restauranteId)
+      .eq('cliente_id', clienteId)
+      .order('created_at', { ascending: false });
+
+    if (error) {
+      console.warn('Aviso ao consultar pontos_historico (tabela pode não ter sido criada ainda):', error.message);
+      return [];
+    }
+
+    return (data || []).map((row: any) => ({
+      id: row.id,
+      restaurante_id: row.restaurante_id,
+      cliente_id: row.cliente_id,
+      pedido_id: row.pedido_id,
+      pontos: Number(row.pontos || 0),
+      tipo: row.tipo,
+      descricao: row.descricao,
+      created_at: row.created_at,
+      codigo_pedido: row.pedidos?.codigo_pedido || (row.pedidos?.numero_pedido ? `#${row.pedidos.numero_pedido}` : undefined),
+    }));
+  } catch (err: any) {
+    console.warn('Aviso ao buscar extrato de pontos:', err?.message || err);
+    return [];
+  }
+}
+
+// ============================================================================
+// SERVIÇOS ADMINISTRATIVOS: CUPONS, PROMOÇÕES, FIDELIDADE E RECOMPENSAS
+// ============================================================================
+
+/**
+ * Busca todos os cupons do restaurante com contagem de usos e lista de clientes elegíveis
+ */
+export async function fetchAdminCupons(restauranteId: string): Promise<Cupom[]> {
+  if (!supabase || !restauranteId) return [];
+
+  try {
+    const { data: cuponsData, error: cuponsErr } = await supabase
+      .from('cupons')
+      .select('*')
+      .eq('restaurante_id', restauranteId)
+      .order('created_at', { ascending: false });
+
+    if (cuponsErr) {
+      console.warn('Aviso ao buscar cupons (tabela cupons pode não ter sido criada ainda no banco):', cuponsErr.message);
+      return [];
+    }
+
+    if (!cuponsData || cuponsData.length === 0) return [];
+
+    const cuponsIds = cuponsData.map((c: any) => c.id);
+
+    // Buscar contagem de usos
+    const usosCountMap: Record<string, number> = {};
+    try {
+      const { data: usosData } = await supabase
+        .from('cupons_usos')
+        .select('cupom_id')
+        .in('cupom_id', cuponsIds);
+
+      (usosData || []).forEach((u: any) => {
+        usosCountMap[u.cupom_id] = (usosCountMap[u.cupom_id] || 0) + 1;
+      });
+    } catch {
+      // Ignorar se tabela cupons_usos não existir
+    }
+
+    // Buscar clientes elegíveis específicos
+    const elegiveisMap: Record<string, string[]> = {};
+    try {
+      const { data: elegiveisData } = await supabase
+        .from('cupom_clientes')
+        .select('cupom_id, cliente_id')
+        .in('cupom_id', cuponsIds);
+
+      (elegiveisData || []).forEach((e: any) => {
+        if (!elegiveisMap[e.cupom_id]) elegiveisMap[e.cupom_id] = [];
+        elegiveisMap[e.cupom_id].push(e.cliente_id);
+      });
+    } catch {
+      // Ignorar se tabela cupom_clientes não existir
+    }
+
+    return cuponsData.map((c: any) => ({
+      id: c.id,
+      empresa_id: c.empresa_id,
+      restaurante_id: c.restaurante_id,
+      codigo: c.codigo,
+      descricao: c.descricao,
+      tipo_desconto: c.tipo_desconto,
+      valor_desconto: Number(c.valor_desconto || 0),
+      valor_minimo_pedido: Number(c.valor_minimo_pedido || 0),
+      limite_uso_total: c.limite_uso_total,
+      limite_uso_por_cliente: Number(c.limite_uso_por_cliente || 1),
+      valido_ate: c.valido_ate,
+      visivel_no_cardapio: Boolean(c.visivel_no_cardapio),
+      status: c.status,
+      created_at: c.created_at,
+      updated_at: c.updated_at,
+      usos_count: usosCountMap[c.id] || 0,
+      clientes_elegiveis: elegiveisMap[c.id] || [],
+    }));
+  } catch (err: any) {
+    console.warn('Aviso em fetchAdminCupons:', err?.message || err);
+    return [];
+  }
+}
+
+/**
+ * Cria um novo cupom e associa clientes elegíveis se houver
+ */
+export async function createAdminCupom(params: {
+  empresa_id: string;
+  restaurante_id: string;
+  codigo: string;
+  descricao?: string;
+  tipo_desconto: 'porcentagem' | 'fixo';
+  valor_desconto: number;
+  valor_minimo_pedido?: number;
+  limite_uso_total?: number | null;
+  limite_uso_por_cliente?: number;
+  valido_ate?: string | null;
+  visivel_no_cardapio?: boolean;
+  status?: 'ativo' | 'inativo';
+  clientes_elegiveis_ids?: string[];
+}): Promise<Cupom> {
+  if (!supabase) throw new Error('Supabase não inicializado');
+
+  const cleanCode = params.codigo.trim().toUpperCase();
+
+  const insertPayload = {
+    empresa_id: params.empresa_id,
+    restaurante_id: params.restaurante_id,
+    codigo: cleanCode,
+    descricao: params.descricao?.trim() || null,
+    tipo_desconto: params.tipo_desconto,
+    valor_desconto: params.valor_desconto,
+    valor_minimo_pedido: params.valor_minimo_pedido || 0,
+    limite_uso_total: params.limite_uso_total || null,
+    limite_uso_por_cliente: params.limite_uso_por_cliente || 1,
+    valido_ate: params.valido_ate || null,
+    visivel_no_cardapio: Boolean(params.visivel_no_cardapio),
+    status: params.status || 'ativo',
+  };
+
+  const { data, error } = await supabase
+    .from('cupons')
+    .insert(insertPayload)
+    .select()
+    .single();
+
+  if (error || !data) {
+    console.error('Erro ao criar cupom:', error);
+    throw error || new Error('Falha ao criar cupom. Verifique se a tabela de cupons foi criada no banco.');
+  }
+
+  // Inserir clientes elegíveis se especificados
+  if (params.clientes_elegiveis_ids && params.clientes_elegiveis_ids.length > 0) {
+    try {
+      const elegiveisPayload = params.clientes_elegiveis_ids.map((clienteId) => ({
+        empresa_id: params.empresa_id,
+        restaurante_id: params.restaurante_id,
+        cupom_id: data.id,
+        cliente_id: clienteId,
+      }));
+
+      await supabase.from('cupom_clientes').insert(elegiveisPayload);
+    } catch (e) {
+      console.warn('Aviso ao vincular clientes elegíveis ao cupom:', e);
+    }
+  }
+
+  return {
+    ...data,
+    usos_count: 0,
+    clientes_elegiveis: params.clientes_elegiveis_ids || [],
+  };
+}
+
+/**
+ * Atualiza um cupom existente e sincroniza seus clientes elegíveis
+ */
+export async function updateAdminCupom(
+  cupomId: string,
+  params: {
+    codigo?: string;
+    descricao?: string;
+    tipo_desconto?: 'porcentagem' | 'fixo';
+    valor_desconto?: number;
+    valor_minimo_pedido?: number;
+    limite_uso_total?: number | null;
+    limite_uso_por_cliente?: number;
+    valido_ate?: string | null;
+    visivel_no_cardapio?: boolean;
+    status?: 'ativo' | 'inativo';
+    empresa_id?: string;
+    restaurante_id?: string;
+    clientes_elegiveis_ids?: string[];
+  }
+): Promise<void> {
+  if (!supabase) throw new Error('Supabase não inicializado');
+
+  const updatePayload: any = {
+    updated_at: new Date().toISOString(),
+  };
+
+  if (params.codigo !== undefined) updatePayload.codigo = params.codigo.trim().toUpperCase();
+  if (params.descricao !== undefined) updatePayload.descricao = params.descricao.trim() || null;
+  if (params.tipo_desconto !== undefined) updatePayload.tipo_desconto = params.tipo_desconto;
+  if (params.valor_desconto !== undefined) updatePayload.valor_desconto = params.valor_desconto;
+  if (params.valor_minimo_pedido !== undefined) updatePayload.valor_minimo_pedido = params.valor_minimo_pedido;
+  if (params.limite_uso_total !== undefined) updatePayload.limite_uso_total = params.limite_uso_total;
+  if (params.limite_uso_por_cliente !== undefined) updatePayload.limite_uso_por_cliente = params.limite_uso_por_cliente;
+  if (params.valido_ate !== undefined) updatePayload.valido_ate = params.valido_ate;
+  if (params.visivel_no_cardapio !== undefined) updatePayload.visivel_no_cardapio = params.visivel_no_cardapio;
+  if (params.status !== undefined) updatePayload.status = params.status;
+
+  const { error } = await supabase
+    .from('cupons')
+    .update(updatePayload)
+    .eq('id', cupomId);
+
+  if (error) {
+    console.error('Erro ao atualizar cupom:', error);
+    throw error;
+  }
+
+  // Sincronizar clientes elegíveis se fornecidos
+  if (params.clientes_elegiveis_ids !== undefined && params.empresa_id && params.restaurante_id) {
+    try {
+      // Remover antigos
+      await supabase.from('cupom_clientes').delete().eq('cupom_id', cupomId);
+
+      // Inserir novos
+      if (params.clientes_elegiveis_ids.length > 0) {
+        const elegiveisPayload = params.clientes_elegiveis_ids.map((clienteId) => ({
+          empresa_id: params.empresa_id!,
+          restaurante_id: params.restaurante_id!,
+          cupom_id: cupomId,
+          cliente_id: clienteId,
+        }));
+
+        await supabase.from('cupom_clientes').insert(elegiveisPayload);
+      }
+    } catch (e) {
+      console.warn('Aviso ao sincronizar clientes elegíveis do cupom:', e);
+    }
+  }
+}
+
+/**
+ * Exclui um cupom
+ */
+export async function deleteAdminCupom(cupomId: string): Promise<void> {
+  if (!supabase) throw new Error('Supabase não inicializado');
+
+  const { error } = await supabase
+    .from('cupons')
+    .delete()
+    .eq('id', cupomId);
+
+  if (error) {
+    console.error('Erro ao excluir cupom:', error);
+    throw error;
+  }
+}
+
+/**
+ * Alterna status do cupom
+ */
+export async function toggleAdminCupomStatus(cupomId: string, currentStatus: 'ativo' | 'inativo'): Promise<'ativo' | 'inativo'> {
+  const newStatus = currentStatus === 'ativo' ? 'inativo' : 'ativo';
+  await updateAdminCupom(cupomId, { status: newStatus });
+  return newStatus;
+}
+
+/**
+ * Busca promoções de acúmulo de valor do restaurante
+ */
+export async function fetchAdminPromocoes(restauranteId: string): Promise<PromocaoAcumulo[]> {
+  if (!supabase || !restauranteId) return [];
+
+  try {
+    const { data, error } = await supabase
+      .from('promocoes')
+      .select('*')
+      .eq('restaurante_id', restauranteId)
+      .order('created_at', { ascending: false });
+
+    if (error) {
+      console.warn('Aviso ao buscar promoções (tabela promocoes pode não ter sido criada ainda no banco):', error.message);
+      return [];
+    }
+
+    return (data || []).map((p: any) => ({
+      id: p.id,
+      empresa_id: p.empresa_id,
+      restaurante_id: p.restaurante_id,
+      nome: p.nome,
+      descricao: p.descricao,
+      tipo: p.tipo || 'acumulo_valor',
+      valor_meta: Number(p.valor_meta || 0),
+      valor_beneficio: Number(p.valor_beneficio || 0),
+      data_inicio: p.data_inicio,
+      data_fim: p.data_fim,
+      status: p.status || 'ativo',
+      created_at: p.created_at,
+      updated_at: p.updated_at,
+    }));
+  } catch (err: any) {
+    console.warn('Aviso em fetchAdminPromocoes:', err?.message || err);
+    return [];
+  }
+}
+
+/**
+ * Cria uma promoção de acúmulo
+ */
+export async function createAdminPromocao(params: {
+  empresa_id: string;
+  restaurante_id: string;
+  nome: string;
+  descricao?: string;
+  valor_meta: number;
+  valor_beneficio: number;
+  data_inicio?: string | null;
+  data_fim?: string | null;
+  status?: 'ativo' | 'pausado' | 'encerrado';
+}): Promise<PromocaoAcumulo> {
+  if (!supabase) throw new Error('Supabase não inicializado');
+
+  const insertPayload = {
+    empresa_id: params.empresa_id,
+    restaurante_id: params.restaurante_id,
+    nome: params.nome.trim(),
+    descricao: params.descricao?.trim() || null,
+    tipo: 'acumulo_valor',
+    valor_meta: params.valor_meta,
+    valor_beneficio: params.valor_beneficio,
+    data_inicio: params.data_inicio || null,
+    data_fim: params.data_fim || null,
+    status: params.status || 'ativo',
+  };
+
+  const { data, error } = await supabase
+    .from('promocoes')
+    .insert(insertPayload)
+    .select()
+    .single();
+
+  if (error || !data) {
+    console.error('Erro ao criar promoção:', error);
+    throw error || new Error('Falha ao criar promoção. Verifique se a tabela de promoções foi criada no banco.');
+  }
+
+  return {
+    ...data,
+    valor_meta: Number(data.valor_meta),
+    valor_beneficio: Number(data.valor_beneficio),
+  };
+}
+
+/**
+ * Atualiza uma promoção existente
+ */
+export async function updateAdminPromocao(
+  promocaoId: string,
+  params: {
+    nome?: string;
+    descricao?: string;
+    valor_meta?: number;
+    valor_beneficio?: number;
+    data_inicio?: string | null;
+    data_fim?: string | null;
+    status?: 'ativo' | 'pausado' | 'encerrado';
+  }
+): Promise<void> {
+  if (!supabase) throw new Error('Supabase não inicializado');
+
+  const updatePayload: any = {
+    updated_at: new Date().toISOString(),
+  };
+
+  if (params.nome !== undefined) updatePayload.nome = params.nome.trim();
+  if (params.descricao !== undefined) updatePayload.descricao = params.descricao.trim() || null;
+  if (params.valor_meta !== undefined) updatePayload.valor_meta = params.valor_meta;
+  if (params.valor_beneficio !== undefined) updatePayload.valor_beneficio = params.valor_beneficio;
+  if (params.data_inicio !== undefined) updatePayload.data_inicio = params.data_inicio;
+  if (params.data_fim !== undefined) updatePayload.data_fim = params.data_fim;
+  if (params.status !== undefined) updatePayload.status = params.status;
+
+  const { error } = await supabase
+    .from('promocoes')
+    .update(updatePayload)
+    .eq('id', promocaoId);
+
+  if (error) {
+    console.error('Erro ao atualizar promoção:', error);
+    throw error;
+  }
+}
+
+/**
+ * Exclui uma promoção
+ */
+export async function deleteAdminPromocao(promocaoId: string): Promise<void> {
+  if (!supabase) throw new Error('Supabase não inicializado');
+
+  const { error } = await supabase
+    .from('promocoes')
+    .delete()
+    .eq('id', promocaoId);
+
+  if (error) {
+    console.error('Erro ao excluir promoção:', error);
+    throw error;
+  }
+}
+
+/**
+ * Busca recompensas de fidelidade (Admin - todos os status)
+ */
+export async function fetchAdminRecompensas(restauranteId: string): Promise<RecompensaFidelidade[]> {
+  if (!supabase || !restauranteId) return [];
+
+  try {
+    const { data, error } = await supabase
+      .from('recompensas_fidelidade')
+      .select('*')
+      .eq('restaurante_id', restauranteId)
+      .order('pontos_necessarios', { ascending: true });
+
+    if (error) {
+      console.warn('Aviso ao buscar recompensas (tabela recompensas_fidelidade pode não ter sido criada ainda no banco):', error.message);
+      return [];
+    }
+
+    return (data || []).map((r: any) => ({
+      id: r.id,
+      restaurante_id: r.restaurante_id,
+      titulo: r.titulo,
+      descricao: r.descricao,
+      pontos_necessarios: Number(r.pontos_necessarios || 0),
+      tipo: r.tipo || 'desconto_reais',
+      valor_desconto: Number(r.valor_desconto || 0),
+      status: r.status || 'ativo',
+      created_at: r.created_at,
+      updated_at: r.updated_at,
+    }));
+  } catch (err: any) {
+    console.warn('Aviso em fetchAdminRecompensas:', err?.message || err);
+    return [];
+  }
+}
+
+/**
+ * Cria uma recompensa de fidelidade
+ */
+export async function createAdminRecompensa(params: {
+  restaurante_id: string;
+  titulo: string;
+  descricao?: string;
+  pontos_necessarios: number;
+  tipo: 'desconto_reais' | 'desconto_porcentagem' | 'produto_gratis' | 'frete_gratis';
+  valor_desconto?: number;
+  status?: 'ativo' | 'inativo';
+}): Promise<RecompensaFidelidade> {
+  if (!supabase) throw new Error('Supabase não inicializado');
+
+  const insertPayload = {
+    restaurante_id: params.restaurante_id,
+    titulo: params.titulo.trim(),
+    descricao: params.descricao?.trim() || null,
+    pontos_necessarios: params.pontos_necessarios,
+    tipo: params.tipo,
+    valor_desconto: params.valor_desconto || 0,
+    status: params.status || 'ativo',
+  };
+
+  const { data, error } = await supabase
+    .from('recompensas_fidelidade')
+    .insert(insertPayload)
+    .select()
+    .single();
+
+  if (error || !data) {
+    console.error('Erro ao criar recompensa:', error);
+    throw error || new Error('Falha ao criar recompensa. Verifique se a tabela foi criada no banco.');
+  }
+
+  return {
+    ...data,
+    pontos_necessarios: Number(data.pontos_necessarios),
+    valor_desconto: Number(data.valor_desconto),
+  };
+}
+
+/**
+ * Atualiza uma recompensa de fidelidade
+ */
+export async function updateAdminRecompensa(
+  recompensaId: string,
+  params: {
+    titulo?: string;
+    descricao?: string;
+    pontos_necessarios?: number;
+    tipo?: 'desconto_reais' | 'desconto_porcentagem' | 'produto_gratis' | 'frete_gratis';
+    valor_desconto?: number;
+    status?: 'ativo' | 'inativo';
+  }
+): Promise<void> {
+  if (!supabase) throw new Error('Supabase não inicializado');
+
+  const updatePayload: any = {
+    updated_at: new Date().toISOString(),
+  };
+
+  if (params.titulo !== undefined) updatePayload.titulo = params.titulo.trim();
+  if (params.descricao !== undefined) updatePayload.descricao = params.descricao.trim() || null;
+  if (params.pontos_necessarios !== undefined) updatePayload.pontos_necessarios = params.pontos_necessarios;
+  if (params.tipo !== undefined) updatePayload.tipo = params.tipo;
+  if (params.valor_desconto !== undefined) updatePayload.valor_desconto = params.valor_desconto;
+  if (params.status !== undefined) updatePayload.status = params.status;
+
+  const { error } = await supabase
+    .from('recompensas_fidelidade')
+    .update(updatePayload)
+    .eq('id', recompensaId);
+
+  if (error) {
+    console.error('Erro ao atualizar recompensa:', error);
+    throw error;
+  }
+}
+
+/**
+ * Exclui uma recompensa de fidelidade
+ */
+export async function deleteAdminRecompensa(recompensaId: string): Promise<void> {
+  if (!supabase) throw new Error('Supabase não inicializado');
+
+  const { error } = await supabase
+    .from('recompensas_fidelidade')
+    .delete()
+    .eq('id', recompensaId);
+
+  if (error) {
+    console.error('Erro ao excluir recompensa:', error);
+    throw error;
+  }
+}
+
+/**
+ * Atualiza as configurações de fidelidade do restaurante
+ */
+export async function updateRestauranteFidelidadeConfig(
+  restauranteId: string,
+  params: {
+    fidelidade_ativa: boolean;
+    pontos_por_real: number;
+    pontos_boas_vindas: number;
+    regras_fidelidade?: string;
+  }
+): Promise<void> {
+  if (!supabase) throw new Error('Supabase não inicializado');
+
+  const { error } = await supabase
+    .from('restaurantes')
+    .update({
+      fidelidade_ativa: params.fidelidade_ativa,
+      pontos_por_real: params.pontos_por_real,
+      pontos_boas_vindas: params.pontos_boas_vindas,
+      regras_fidelidade: params.regras_fidelidade?.trim() || null,
+      updated_at: new Date().toISOString(),
+    })
+    .eq('id', restauranteId);
+
+  if (error) {
+    console.error('Erro ao atualizar configurações de fidelidade:', error);
+    throw error;
+  }
+}
+
+/**
+ * Busca clientes do restaurante com saldo de pontos e histórico de compras
+ */
+export async function fetchAdminClientesFidelidade(restauranteId: string): Promise<ClienteResumoFidelidade[]> {
+  if (!supabase || !restauranteId) return [];
+
+  try {
+    // Usamos select('*') para ser compatível independente de quais colunas existem no schema atual
+    const { data, error } = await supabase
+      .from('clientes')
+      .select('*')
+      .eq('restaurante_id', restauranteId);
+
+    if (error) {
+      console.warn('Aviso ao buscar clientes do restaurante:', error.message);
+      return [];
+    }
+
+    const list: ClienteResumoFidelidade[] = (data || []).map((c: any) => ({
+      id: c.id,
+      empresa_id: c.empresa_id,
+      restaurante_id: c.restaurante_id,
+      nome: c.nome || 'Cliente',
+      telefone: c.telefone || '',
+      cpf: c.documento || c.cpf || undefined,
+      email: c.email || undefined,
+      pontos_saldo: Number(c.pontos_saldo || 0),
+      total_pedidos: Number(c.total_pedidos || 0),
+      total_gasto: Number(c.total_gasto || 0),
+      created_at: c.created_at,
+      updated_at: c.updated_at,
+    }));
+
+    // Ordena por maior saldo de pontos de forma segura na memória
+    list.sort((a, b) => b.pontos_saldo - a.pontos_saldo);
+
+    return list;
+  } catch (err: any) {
+    console.warn('Aviso em fetchAdminClientesFidelidade:', err?.message || err);
+    return [];
+  }
+}
+
+/**
+ * Busca progresso de clientes nas promoções ativas
+ */
+export async function fetchAdminPromocoesProgresso(restauranteId: string): Promise<PromocaoProgressoCliente[]> {
+  if (!supabase || !restauranteId) return [];
+
+  try {
+    const { data, error } = await supabase
+      .from('promocao_progresso_clientes')
+      .select('id, promocao_id, cliente_id, restaurante_id, valor_acumulado, beneficio_disponivel, total_beneficio_resgatado, created_at, updated_at, clientes(id, nome, telefone), promocoes(id, nome, valor_meta, valor_beneficio, status)')
+      .eq('restaurante_id', restauranteId)
+      .order('valor_acumulado', { ascending: false });
+
+    if (error) {
+      console.warn('Aviso ao buscar progresso de promoções (tabela pode não ter sido criada ainda):', error.message);
+      return [];
+    }
+
+    return (data || []).map((row: any) => ({
+      id: row.id,
+      promocao_id: row.promocao_id,
+      cliente_id: row.cliente_id,
+      restaurante_id: row.restaurante_id,
+      valor_acumulado: Number(row.valor_acumulado || 0),
+      beneficio_disponivel: Number(row.beneficio_disponivel || 0),
+      total_beneficio_resgatado: Number(row.total_beneficio_resgatado || 0),
+      created_at: row.created_at,
+      updated_at: row.updated_at,
+      cliente: row.clientes ? {
+        id: row.clientes.id,
+        nome: row.clientes.nome,
+        telefone: row.clientes.telefone,
+      } : undefined,
+      promocao: row.promocoes ? {
+        id: row.promocoes.id,
+        empresa_id: '',
+        restaurante_id: restauranteId,
+        nome: row.promocoes.nome,
+        tipo: 'acumulo_valor',
+        valor_meta: Number(row.promocoes.valor_meta || 0),
+        valor_beneficio: Number(row.promocoes.valor_beneficio || 0),
+        status: row.promocoes.status || 'ativo',
+        created_at: '',
+        updated_at: '',
+      } : undefined,
+    }));
+  } catch (err: any) {
+    console.warn('Aviso em fetchAdminPromocoesProgresso:', err?.message || err);
+    return [];
+  }
+}
+
+/**
+ * Resgata uma recompensa de fidelidade debitando os pontos do cliente no restaurante
+ */
+export async function redeemRewardWithPoints(params: {
+  restauranteId: string;
+  clienteId: string;
+  recompensa: RecompensaFidelidade;
+}): Promise<{ success: boolean; error?: string; newBalance?: number }> {
+  if (!supabase) {
+    return { success: false, error: 'Supabase não configurado.' };
+  }
+
+  try {
+    // 1. Verificar saldo atual do cliente somando o histórico ou lendo o perfil
+    let currentBalance = 0;
+    try {
+      const { data: ptsData } = await supabase
+        .from('pontos_historico')
+        .select('pontos')
+        .eq('restaurante_id', params.restauranteId)
+        .eq('cliente_id', params.clienteId);
+
+      if (ptsData && ptsData.length > 0) {
+        currentBalance = ptsData.reduce((sum: number, row: any) => sum + (Number(row.pontos) || 0), 0);
+      } else {
+        const { data: cliente } = await supabase
+          .from('clientes')
+          .select('*')
+          .eq('id', params.clienteId)
+          .eq('restaurante_id', params.restauranteId)
+          .maybeSingle();
+
+        if (cliente) {
+          currentBalance = Number(cliente.pontos_saldo || cliente.pontos || 0);
+        }
+      }
+    } catch {
+      // fallback
+    }
+
+    if (currentBalance < params.recompensa.pontos_necessarios) {
+      return {
+        success: false,
+        error: `Saldo insuficiente. Você tem ${currentBalance} pontos e precisa de ${params.recompensa.pontos_necessarios} pontos.`,
+      };
+    }
+
+    const newBalance = currentBalance - params.recompensa.pontos_necessarios;
+
+    // 2. Registrar no extrato de pontos o débito
+    try {
+      await supabase.from('pontos_historico').insert({
+        restaurante_id: params.restauranteId,
+        cliente_id: params.clienteId,
+        pontos: -params.recompensa.pontos_necessarios,
+        tipo: 'resgate_recompensa',
+        descricao: `Resgate da recompensa: ${params.recompensa.titulo}`,
+      });
+    } catch (ptsErr) {
+      console.warn('Aviso ao registrar débito de pontos:', ptsErr);
+    }
+
+    // 3. Atualizar saldo do cliente de forma segura se a coluna existir
+    try {
+      await supabase
+        .from('clientes')
+        .update({
+          pontos_saldo: newBalance,
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', params.clienteId)
+        .eq('restaurante_id', params.restauranteId);
+    } catch {
+      // Ignora erro se coluna não existir
+    }
+
+    return { success: true, newBalance };
+  } catch (err: any) {
+    return { success: false, error: err?.message || 'Erro ao resgatar recompensa.' };
+  }
+}
+
+/**
+ * Atualiza dados cadastrais do cliente no restaurante específico
+ */
+export async function updateCustomerProfile(params: {
+  clienteId: string;
+  restauranteId: string;
+  nome?: string;
+  email?: string;
+  documento?: string;
+}): Promise<{ success: boolean; error?: string; profile?: PublicCustomerProfile }> {
+  if (!supabase) {
+    return { success: false, error: 'Supabase não configurado.' };
+  }
+
+  try {
+    const updatePayload: Record<string, any> = {
+      updated_at: new Date().toISOString(),
+    };
+    if (params.nome !== undefined) updatePayload.nome = params.nome.trim();
+    if (params.email !== undefined) updatePayload.email = params.email.trim() || null;
+    if (params.documento !== undefined) updatePayload.documento = params.documento.trim() || null;
+
+    const { data, error } = await supabase
+      .from('clientes')
+      .update(updatePayload)
+      .eq('id', params.clienteId)
+      .eq('restaurante_id', params.restauranteId)
+      .select()
+      .single();
+
+    if (error || !data) {
+      return { success: false, error: error?.message || 'Erro ao atualizar dados do perfil.' };
+    }
+
+    return {
+      success: true,
+      profile: {
+        id: data.id,
+        nome: data.nome,
+        telefone: data.telefone,
+        email: data.email,
+        documento: data.documento,
+        pontos_fidelidade: Number(data.pontos_saldo || 0),
+        total_pedidos: Number(data.total_pedidos || 0),
+        has_password: Boolean(data.has_password),
+      },
+    };
+  } catch (err: any) {
+    return { success: false, error: err?.message || 'Erro ao atualizar perfil do cliente.' };
+  }
+}
+
+/**
+ * Atualiza o endereço salvo de entrega do cliente no restaurante específico
+ */
+export async function updateCustomerAddress(params: {
+  clienteId: string;
+  restauranteId: string;
+  endereco: CustomerAddress;
+}): Promise<{ success: boolean; error?: string }> {
+  if (!supabase) {
+    return { success: false, error: 'Supabase não configurado.' };
+  }
+
+  try {
+    const enderecoPayload = {
+      cep: params.endereco.cep.trim(),
+      logradouro: params.endereco.rua.trim(),
+      rua: params.endereco.rua.trim(),
+      numero: params.endereco.numero.trim(),
+      bairro: params.endereco.bairro.trim(),
+      cidade: params.endereco.cidade.trim(),
+      estado: (params.endereco.estado || 'MG').trim().toUpperCase().substring(0, 2),
+      complemento: params.endereco.complemento?.trim() || null,
+      referencia: params.endereco.referencia?.trim() || null,
+    };
+
+    const { error } = await supabase
+      .from('clientes')
+      .update({
+        endereco_entrega: enderecoPayload,
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', params.clienteId)
+      .eq('restaurante_id', params.restauranteId);
+
+    if (error) {
+      return { success: false, error: error.message };
+    }
+
+    return { success: true };
+  } catch (err: any) {
+    return { success: false, error: err?.message || 'Erro ao atualizar endereço do cliente.' };
+  }
+}
+
+/**
+ * Busca completa e agregada dos clientes do restaurante com histórico de pedidos reais
+ * Processa métricas, comportamento, status de retenção e evolução de compras
+ */
+export async function fetchAdminClientesCRM(restauranteId: string): Promise<ClienteCRMItem[]> {
+  if (!supabase || !restauranteId) return [];
+
+  try {
+    // 1. Busca os clientes cadastrados do restaurante
+    const { data: rawClientes, error: clientesErr } = await supabase
+      .from('clientes')
+      .select('*')
+      .eq('restaurante_id', restauranteId);
+
+    if (clientesErr) {
+      console.warn('Aviso ao consultar clientes:', clientesErr.message);
+    }
+
+    // 2. Busca todos os pedidos do restaurante (com itens e complementos)
+    const orders = await fetchOrdersFromDatabase(restauranteId);
+
+    const clientesList = rawClientes || [];
+
+    // 3. Processa e calcula métricas em memória com alta performance
+    return processClientesCRM(clientesList, orders, restauranteId);
+  } catch (err: any) {
+    console.error('Erro ao buscar CRM de clientes:', err);
+    throw new Error(err?.message || 'Falha ao carregar lista de clientes do restaurante.');
+  }
+}
+
+
+

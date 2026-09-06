@@ -1,0 +1,6 @@
+{
+  "name": "Cardápio Plus v1.1",
+  "description": "Sistema de gestão, fluxo operacional de pedidos e importação inteligente de cardápio do iFood para restaurantes.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
