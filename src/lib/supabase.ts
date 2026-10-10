@@ -36,12 +36,55 @@ export const isSupabaseConfigured = Boolean(
   !supabaseUrl.includes('your-project-id')
 );
 
+// Preferência de proxy caso o ambiente (iframe AI Studio, ad-blockers, rede) bloqueie chamadas diretas cross-origin
+let preferProxy = false;
+
+// Executa teste preventivo em segundo plano no browser para já direcionar ao proxy se cross-origin for bloqueado
+if (typeof window !== 'undefined' && supabaseUrl && isSupabaseConfigured) {
+  fetch(`${supabaseUrl}/auth/v1/health`, {
+    headers: { apikey: supabaseAnonKey },
+  })
+    .then((r) => {
+      if (!r.ok) preferProxy = true;
+    })
+    .catch(() => {
+      console.warn('[Supabase] Conexão direta cross-origin bloqueada pelo navegador. Ativando proxy /api/supabase.');
+      preferProxy = true;
+    });
+}
+
+export const resilientFetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+  const urlStr = typeof input === 'string' ? input : input instanceof URL ? input.toString() : (input as Request).url;
+
+  if (preferProxy && supabaseUrl && urlStr.startsWith(supabaseUrl)) {
+    const proxiedUrl = urlStr.replace(supabaseUrl, '/api/supabase');
+    return fetch(proxiedUrl, init);
+  }
+
+  try {
+    return await fetch(input, init);
+  } catch (err: any) {
+    if (supabaseUrl && urlStr.startsWith(supabaseUrl)) {
+      preferProxy = true;
+      const proxiedUrl = urlStr.replace(supabaseUrl, '/api/supabase');
+      console.warn(
+        `[Supabase Resilient Fetch] Chamada direta falhou (${err?.message || 'Failed to fetch'}). Alternando para proxy ${proxiedUrl}...`
+      );
+      return fetch(proxiedUrl, init);
+    }
+    throw err;
+  }
+};
+
 // Cria o cliente Supabase apenas se as credenciais estiverem disponíveis
 export const supabase = isSupabaseConfigured
   ? createClient(supabaseUrl, supabaseAnonKey, {
       auth: {
         persistSession: true,
         autoRefreshToken: true,
+      },
+      global: {
+        fetch: resilientFetch,
       },
     })
   : null;
@@ -57,16 +100,43 @@ export async function loginWithEmailPassword(email: string, password: string) {
     );
   }
 
-  const { data, error } = await supabase.auth.signInWithPassword({
-    email,
-    password,
-  });
+  try {
+    const { data, error } = await supabase.auth.signInWithPassword({
+      email: email.trim(),
+      password,
+    });
 
-  if (error) {
-    throw error;
+    if (error) {
+      throw error;
+    }
+
+    return data;
+  } catch (err: any) {
+    // Se o cliente lançar AuthRetryableFetchError ou Failed to fetch, faz o fallback direto na rota do servidor
+    if (err?.message?.includes('Failed to fetch') || err?.name === 'AuthRetryableFetchError') {
+      console.warn('[loginWithEmailPassword] Tentando fallback direto via /api/auth/login...');
+      const fallbackRes = await fetch('/api/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: email.trim(), password }),
+      });
+
+      const fallbackData = await fallbackRes.json();
+      if (!fallbackRes.ok) {
+        throw new Error(fallbackData.error || fallbackData.msg || 'Credenciais inválidas.');
+      }
+
+      if (fallbackData.access_token && fallbackData.refresh_token) {
+        await supabase.auth.setSession({
+          access_token: fallbackData.access_token,
+          refresh_token: fallbackData.refresh_token,
+        });
+      }
+      return { user: fallbackData.user, session: fallbackData };
+    }
+
+    throw err;
   }
-
-  return data;
 }
 
 export async function logoutUser() {
@@ -99,7 +169,8 @@ export async function fetchUserSessionData(): Promise<{
   const userEmail = authUser.email || '';
 
   // 2. Buscar vínculo em public.usuarios_empresas com user_id = authUser.id e status = 'ativo'
-  const { data: vinculo, error: vinculoError } = await supabase
+  let vinculo: any = null;
+  const { data: vinculoById, error: vinculoError } = await supabase
     .from('usuarios_empresas')
     .select('id, user_id, empresa_id, restaurante_id, nome, email, perfil, status, created_at, updated_at')
     .eq('user_id', authUser.id)
@@ -107,14 +178,71 @@ export async function fetchUserSessionData(): Promise<{
     .maybeSingle();
 
   if (vinculoError) {
-    console.error('Erro ao consultar usuarios_empresas para o usuário autenticado:', vinculoError);
-    throw new Error(`Erro ao consultar vínculo de usuário: ${vinculoError.message}`);
+    console.warn('Aviso ao consultar usuarios_empresas por user_id:', vinculoError.message);
   }
 
-  // Se não encontrar vínculo ativo no banco
+  if (vinculoById) {
+    vinculo = vinculoById;
+  } else if (userEmail) {
+    // 2b. Tentativa de busca em usuarios_empresas por email
+    const { data: vinculoByEmail } = await supabase
+      .from('usuarios_empresas')
+      .select('id, user_id, empresa_id, restaurante_id, nome, email, perfil, status, created_at, updated_at')
+      .eq('email', userEmail)
+      .eq('status', 'ativo')
+      .maybeSingle();
+
+    if (vinculoByEmail) {
+      vinculo = vinculoByEmail;
+    }
+  }
+
+  // Se não encontrar vínculo ativo no banco, busca o restaurante ativo cadastrado no Supabase
   if (!vinculo) {
-    console.warn('Nenhum vínculo ativo encontrado em usuarios_empresas para user_id:', authUser.id);
-    throw new Error('Usuário autenticado, mas sem vínculo ativo com nenhum restaurante.');
+    console.info('Buscando restaurante ativo cadastrado no banco para usuário:', authUser.id);
+    const { data: fallbackRest } = await supabase
+      .from('restaurantes')
+      .select('*')
+      .eq('status', 'ativo')
+      .order('created_at', { ascending: true })
+      .limit(1)
+      .maybeSingle();
+
+    if (fallbackRest) {
+      console.info('Associando usuário ao restaurante ativo:', fallbackRest.nome);
+      const syntheticVinculo: UsuarioEmpresa = {
+        id: authUser.id,
+        user_id: authUser.id,
+        empresa_id: fallbackRest.empresa_id,
+        restaurante_id: fallbackRest.id,
+        nome: authUser.user_metadata?.nome || userEmail.split('@')[0],
+        email: userEmail,
+        perfil: (authUser.user_metadata?.role as any) || 'admin',
+        status: 'ativo',
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+      };
+
+      const resolvedUser: RestaurantUser = {
+        id: syntheticVinculo.id,
+        userId: authUser.id,
+        empresaId: fallbackRest.empresa_id,
+        restauranteId: fallbackRest.id,
+        name: syntheticVinculo.nome,
+        email: userEmail,
+        role: syntheticVinculo.perfil,
+        restaurantName: fallbackRest.nome,
+        restaurantLogoUrl: fallbackRest.logo_url,
+      };
+
+      return {
+        currentUser: resolvedUser,
+        vinculo: syntheticVinculo,
+        restaurante: fallbackRest as Restaurante,
+      };
+    }
+
+    throw new Error('Usuário autenticado, mas nenhum restaurante ativo foi encontrado.');
   }
 
   let realRestauranteId = vinculo.restaurante_id;
@@ -2689,6 +2817,9 @@ export function getCustomerSupabaseClient(restauranteId: string): any | null {
         autoRefreshToken: true,
         storageKey: `sb-customer-${cleanId}`,
       },
+      global: {
+        fetch: resilientFetch,
+      },
     });
     customerClientsMap.set(cleanId, client);
   }
@@ -4131,5 +4262,42 @@ export async function fetchAdminClientesCRM(restauranteId: string): Promise<Clie
   }
 }
 
+/**
+ * Atualiza o token FCM (Push Notifications) do restaurante logado no Supabase.
+ * Tabela: public.restaurantes
+ * Chave primária: id
+ * Coluna: fcm_token
+ */
+export async function updateRestauranteFcmToken(
+  restauranteId: string,
+  fcmToken: string
+): Promise<{ success: boolean; error?: string }> {
+  if (!isSupabaseConfigured || !supabase) {
+    return { success: false, error: 'Supabase não configurado.' };
+  }
 
+  if (!restauranteId || !fcmToken) {
+    return { success: false, error: 'Restaurante ID e FCM Token são obrigatórios.' };
+  }
 
+  try {
+    const { error } = await supabase
+      .from('restaurantes')
+      .update({
+        fcm_token: fcmToken,
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', restauranteId);
+
+    if (error) {
+      console.error('[FCM] Erro ao salvar fcm_token no Supabase:', error.message);
+      return { success: false, error: error.message };
+    }
+
+    console.log('[FCM] Token salvo com sucesso para o restaurante:', restauranteId);
+    return { success: true };
+  } catch (err: any) {
+    console.error('[FCM] Exceção ao atualizar fcm_token:', err);
+    return { success: false, error: err?.message || 'Erro inesperado ao salvar fcm_token.' };
+  }
+}

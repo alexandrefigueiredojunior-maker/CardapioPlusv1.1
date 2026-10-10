@@ -38,7 +38,10 @@ import {
   updateDbOrderStatus,
   cancelDbOrder,
   createDbOrder,
+  updateRestauranteFcmToken,
 } from './lib/supabase';
+import { Capacitor } from '@capacitor/core';
+import { PushNotifications } from '@capacitor/push-notifications';
 import { orderSoundManager, isPendingAcceptance } from './utils/sound';
 
 const getPublicSlugFromUrl = (): string | null => {
@@ -141,6 +144,74 @@ function AppContent() {
       orderSoundManager.clear();
     }
   }, [currentUser?.restauranteId, loadRestaurantOrders]);
+
+  // Integração Capacitor Push Notifications (FCM) para APK Android
+  useEffect(() => {
+    // 1. Verifica se está rodando em plataforma nativa (ex: APK Android Capacitor)
+    // Se estiver no navegador comum, não faz nada para evitar erros
+    if (!Capacitor.isNativePlatform()) {
+      return;
+    }
+
+    let isSubscribed = true;
+
+    const setupPushNotifications = async () => {
+      try {
+        // Solicita permissão ao usuário
+        let permStatus = await PushNotifications.checkPermissions();
+        if (permStatus.receive === 'prompt') {
+          permStatus = await PushNotifications.requestPermissions();
+        }
+
+        if (permStatus.receive !== 'granted') {
+          console.warn('[FCM] Permissão de notificações push não foi concedida:', permStatus.receive);
+          return;
+        }
+
+        // Registra o dispositivo no Firebase Cloud Messaging
+        await PushNotifications.register();
+
+        // Adiciona listener para capturar o token de notificação
+        await PushNotifications.addListener('registration', async (token) => {
+          if (!isSubscribed) return;
+          console.log('[FCM] Token de registro recebido:', token.value);
+
+          // Obtém o ID do restaurante ativo (via currentUser.restauranteId ou restaurante.id)
+          const targetRestauranteId = currentUser?.restauranteId || restaurante?.id;
+
+          if (targetRestauranteId && token.value) {
+            console.log('[FCM] Salvando token para o restaurante:', targetRestauranteId);
+            await updateRestauranteFcmToken(targetRestauranteId, token.value);
+          } else {
+            console.warn('[FCM] Token recebido, porém restaurante ainda não identificado.');
+          }
+        });
+
+        // Listener para logar falha no registro se houver
+        await PushNotifications.addListener('registrationError', (error) => {
+          console.error('[FCM] Erro durante o registro push:', error);
+        });
+
+        // Listener opcional para notificação recebida com o app aberto
+        await PushNotifications.addListener('pushNotificationReceived', (notification) => {
+          console.log('[FCM] Notificação push recebida em foreground:', notification);
+        });
+      } catch (err) {
+        console.error('[FCM] Erro ao configurar PushNotifications:', err);
+      }
+    };
+
+    setupPushNotifications();
+
+    return () => {
+      isSubscribed = false;
+      try {
+        PushNotifications.removeAllListeners();
+      } catch (err) {
+        console.error('[FCM] Erro ao remover listeners:', err);
+      }
+    };
+  }, [currentUser?.restauranteId, restaurante?.id]);
 
   // 2. Inscrição Realtime no Supabase para novos pedidos e atualizações
   useEffect(() => {

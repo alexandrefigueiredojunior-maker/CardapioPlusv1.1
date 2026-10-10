@@ -62,6 +62,7 @@ export interface Restaurante {
   pontos_por_real?: number;
   pontos_boas_vindas?: number;
   regras_fidelidade?: string;
+  fcm_token?: string | null;
   created_at: string;
   updated_at: string;
 }

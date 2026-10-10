@@ -14,21 +14,6 @@ const __dirname = path.dirname(__filename);
 const app = express();
 const PORT = 3000;
 
-// Middleware de CORS para todas as requisições e pré-vôo OPTIONS
-app.use((req, res, next) => {
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, PATCH, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With, Accept, Origin');
-  res.setHeader('Access-Control-Max-Age', '86400');
-
-  if (req.method === 'OPTIONS') {
-    return res.status(200).end();
-  }
-  next();
-});
-
-app.use(express.json({ limit: '20mb' }));
-
 // Supabase backend client helper
 const supabaseUrl =
   process.env.VITE_SUPABASE_URL ||
@@ -39,6 +24,123 @@ const supabaseKey =
   process.env.VITE_SUPABASE_ANON_KEY ||
   process.env.SUPABASE_ANON_KEY ||
   '';
+
+// Middleware de CORS para todas as requisições e pré-vôo OPTIONS
+app.use((req, res, next) => {
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, PATCH, OPTIONS');
+  res.setHeader(
+    'Access-Control-Allow-Headers',
+    'Content-Type, Authorization, X-Requested-With, Accept, Origin, apikey, prefer, range, x-client-info'
+  );
+  res.setHeader('Access-Control-Max-Age', '86400');
+
+  if (req.method === 'OPTIONS') {
+    return res.status(200).end();
+  }
+  next();
+});
+
+// Proxy transparente para requisições ao Supabase (Auth, REST, Storage)
+// Evita bloqueios de CORS, adblockers e restrições de iframe em ambiente de navegador
+app.all('/api/supabase/*', async (req, res) => {
+  if (!supabaseUrl) {
+    return res.status(500).json({ error: 'VITE_SUPABASE_URL não configurada no servidor.' });
+  }
+
+  try {
+    const rawSubPath = req.originalUrl.replace(/^\/api\/supabase/, '');
+    const targetUrl = `${supabaseUrl}${rawSubPath}`;
+
+    const forwardHeaders: Record<string, string> = {};
+    for (const [key, val] of Object.entries(req.headers)) {
+      const lower = key.toLowerCase();
+      if (
+        lower !== 'host' &&
+        lower !== 'connection' &&
+        lower !== 'content-length' &&
+        typeof val === 'string'
+      ) {
+        forwardHeaders[lower] = val;
+      }
+    }
+
+    if (!forwardHeaders['apikey'] && supabaseKey) {
+      forwardHeaders['apikey'] = supabaseKey;
+    }
+
+    let bodyBuffer: Buffer | undefined = undefined;
+    if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method.toUpperCase())) {
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) {
+        chunks.push(typeof chunk === 'string' ? Buffer.from(chunk) : chunk);
+      }
+      if (chunks.length > 0) {
+        bodyBuffer = Buffer.concat(chunks);
+      }
+    }
+
+    const response = await fetch(targetUrl, {
+      method: req.method,
+      headers: forwardHeaders,
+      body: bodyBuffer,
+    });
+
+    res.status(response.status);
+    response.headers.forEach((val, name) => {
+      const lower = name.toLowerCase();
+      if (
+        lower !== 'content-length' &&
+        lower !== 'transfer-encoding' &&
+        lower !== 'content-encoding'
+      ) {
+        res.setHeader(name, val);
+      }
+    });
+
+    const data = await response.arrayBuffer();
+    res.send(Buffer.from(data));
+  } catch (err: any) {
+    console.error('[Proxy /api/supabase Error]:', err);
+    res.status(502).json({ error: 'Supabase Proxy Error', details: err?.message });
+  }
+});
+
+app.use(express.json({ limit: '20mb' }));
+
+// Rota de login dedicada para fallback caso chamadas no browser sejam barradas
+app.post('/api/auth/login', async (req, res) => {
+  try {
+    const { email, password } = req.body || {};
+    if (!email || !password) {
+      return res.status(400).json({ error: 'E-mail e senha são obrigatórios.' });
+    }
+
+    const targetUrl = `${supabaseUrl}/auth/v1/token?grant_type=password`;
+    const response = await fetch(targetUrl, {
+      method: 'POST',
+      headers: {
+        apikey: supabaseKey,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ email: String(email).trim(), password: String(password) }),
+    });
+
+    const data = await response.json();
+    if (!response.ok) {
+      let errorMsg = 'Credenciais inválidas.';
+      if (data?.error_description) errorMsg = data.error_description;
+      else if (data?.msg) errorMsg = data.msg;
+      else if (data?.message) errorMsg = data.message;
+      return res.status(response.status).json({ error: errorMsg, ...data });
+    }
+
+    return res.status(200).json(data);
+  } catch (err: any) {
+    console.error('[API /api/auth/login Error]:', err);
+    return res.status(500).json({ error: err?.message || 'Falha na autenticação.' });
+  }
+});
 
 function getBackendSupabase(authHeader?: string) {
   if (!supabaseUrl || !supabaseKey) {

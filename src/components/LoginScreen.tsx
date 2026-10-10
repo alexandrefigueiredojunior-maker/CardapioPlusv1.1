@@ -60,10 +60,16 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onLoginSuccess }) => {
     } catch (err: any) {
       console.error('Falha no login:', err);
       let userFriendlyError = 'Credenciais inválidas. Verifique seu e-mail e senha.';
-      if (err?.message?.includes('Invalid login credentials')) {
+      if (
+        err?.message?.includes('Invalid login credentials') ||
+        err?.message?.includes('invalid_credentials') ||
+        err?.error_description?.includes('Invalid login credentials')
+      ) {
         userFriendlyError = 'E-mail ou senha incorretos.';
       } else if (err?.message?.includes('Email not confirmed')) {
         userFriendlyError = 'E-mail ainda não confirmado no Supabase.';
+      } else if (err?.message?.includes('Failed to fetch') || err?.name === 'AuthRetryableFetchError') {
+        userFriendlyError = 'Instabilidade temporária de conexão com o Supabase. Tente novamente.';
       } else if (err?.message) {
         userFriendlyError = err.message;
       }
