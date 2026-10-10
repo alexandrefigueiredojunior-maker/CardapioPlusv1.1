@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect, useCallback } from 'react';
+import React, { useState, useMemo, useEffect, useCallback, useRef } from 'react';
 import { ActiveTab, Order, OrderStatus, OrderSubTab, RestaurantUser } from './types';
 import { LoginScreen } from './components/LoginScreen';
 import { Sidebar } from './components/Sidebar';
@@ -40,9 +40,18 @@ import {
   createDbOrder,
   updateRestauranteFcmToken,
 } from './lib/supabase';
-import { Capacitor } from '@capacitor/core';
-import { PushNotifications } from '@capacitor/push-notifications';
 import { orderSoundManager, isPendingAcceptance } from './utils/sound';
+
+declare global {
+  interface Window {
+    AndroidApp?: {
+      getFcmToken?: () => string | Promise<string>;
+    };
+    AndroidBridge?: {
+      getFcmToken?: () => string | Promise<string>;
+    };
+  }
+}
 
 const getPublicSlugFromUrl = (): string | null => {
   try {
@@ -145,71 +154,94 @@ function AppContent() {
     }
   }, [currentUser?.restauranteId, loadRestaurantOrders]);
 
-  // Integração Capacitor Push Notifications (FCM) para APK Android
+  // ============================================================================
+  // Opção 1: Chamada Direta via Objeto Nativo (window.AndroidApp / window.AndroidBridge)
+  // Conforme modelo gerado para o APK e painel do restaurante
+  // ============================================================================
+  const lastSavedFcmTokenRef = useRef<string | null>(null);
+  const pendingFcmTokenRef = useRef<string | null>(null);
+
   useEffect(() => {
-    // 1. Verifica se está rodando em plataforma nativa (ex: APK Android Capacitor)
-    // Se estiver no navegador comum, não faz nada para evitar erros
-    if (!Capacitor.isNativePlatform()) {
-      return;
-    }
+    let isCancelled = false;
+    let retryTimeoutId: any = null;
+    const targetRestauranteId = currentUser?.restauranteId || restaurante?.id;
 
-    let isSubscribed = true;
-
-    const setupPushNotifications = async () => {
-      try {
-        // Solicita permissão ao usuário
-        let permStatus = await PushNotifications.checkPermissions();
-        if (permStatus.receive === 'prompt') {
-          permStatus = await PushNotifications.requestPermissions();
-        }
-
-        if (permStatus.receive !== 'granted') {
-          console.warn('[FCM] Permissão de notificações push não foi concedida:', permStatus.receive);
-          return;
-        }
-
-        // Registra o dispositivo no Firebase Cloud Messaging
-        await PushNotifications.register();
-
-        // Adiciona listener para capturar o token de notificação
-        await PushNotifications.addListener('registration', async (token) => {
-          if (!isSubscribed) return;
-          console.log('[FCM] Token de registro recebido:', token.value);
-
-          // Obtém o ID do restaurante ativo (via currentUser.restauranteId ou restaurante.id)
-          const targetRestauranteId = currentUser?.restauranteId || restaurante?.id;
-
-          if (targetRestauranteId && token.value) {
-            console.log('[FCM] Salvando token para o restaurante:', targetRestauranteId);
-            await updateRestauranteFcmToken(targetRestauranteId, token.value);
-          } else {
-            console.warn('[FCM] Token recebido, porém restaurante ainda não identificado.');
+    // Se havia um token pendente aguardando a identificação do restaurante
+    if (targetRestauranteId && pendingFcmTokenRef.current) {
+      const pendingToken = pendingFcmTokenRef.current;
+      if (lastSavedFcmTokenRef.current !== pendingToken) {
+        console.log('[FCM] Sincronizando token pendente com a loja:', targetRestauranteId);
+        updateRestauranteFcmToken(targetRestauranteId, pendingToken).then((res) => {
+          if (res.success && !isCancelled) {
+            console.log('Token FCM sincronizado com a loja!');
+            lastSavedFcmTokenRef.current = pendingToken;
+            pendingFcmTokenRef.current = null;
           }
         });
+      }
+    }
 
-        // Listener para logar falha no registro se houver
-        await PushNotifications.addListener('registrationError', (error) => {
-          console.error('[FCM] Erro durante o registro push:', error);
-        });
+    const sincronizarTokenComBackend = async (token: string) => {
+      try {
+        const cleanToken = token.trim();
+        if (!cleanToken) return;
 
-        // Listener opcional para notificação recebida com o app aberto
-        await PushNotifications.addListener('pushNotificationReceived', (notification) => {
-          console.log('[FCM] Notificação push recebida em foreground:', notification);
-        });
+        if (targetRestauranteId) {
+          // Evita UPDATE duplicado se já foi salvo
+          if (lastSavedFcmTokenRef.current !== cleanToken) {
+            console.log('[FCM] Sincronizando token FCM com o banco de dados da loja:', targetRestauranteId);
+            const res = await updateRestauranteFcmToken(targetRestauranteId, cleanToken);
+            if (res.success && !isCancelled) {
+              console.log('✅ Token FCM sincronizado com a loja!');
+              lastSavedFcmTokenRef.current = cleanToken;
+              pendingFcmTokenRef.current = null;
+            }
+          }
+        } else {
+          // Token capturado antes de o restaurante carregar no estado
+          if (pendingFcmTokenRef.current !== cleanToken) {
+            console.log('⏳ Token FCM capturado, aguardando dados da loja para sincronizar...');
+            pendingFcmTokenRef.current = cleanToken;
+          }
+        }
       } catch (err) {
-        console.error('[FCM] Erro ao configurar PushNotifications:', err);
+        console.error('Erro ao salvar token:', err);
       }
     };
 
-    setupPushNotifications();
+    const obterToken = async () => {
+      if (isCancelled) return;
+
+      if (typeof window !== 'undefined' && (window.AndroidApp?.getFcmToken || window.AndroidBridge?.getFcmToken)) {
+        try {
+          const nativeBridge = window.AndroidApp?.getFcmToken ? window.AndroidApp : window.AndroidBridge;
+          const result = nativeBridge?.getFcmToken?.();
+          const fcmToken = result instanceof Promise ? await result : result;
+
+          if (fcmToken && typeof fcmToken === 'string' && fcmToken.trim().length > 0) {
+            console.log('✅ Token FCM capturado:', fcmToken);
+            await sincronizarTokenComBackend(fcmToken);
+          } else {
+            // Tenta novamente após 1s se o app ainda estava inicializando o token
+            console.log('⏳ Token ainda sendo gerado no app, tentando em 1 segundo...');
+            retryTimeoutId = setTimeout(obterToken, 1000);
+          }
+        } catch (err) {
+          console.error('Erro ao consultar token nativo:', err);
+          retryTimeoutId = setTimeout(obterToken, 2000);
+        }
+      } else {
+        // Site aberto fora do aplicativo (navegador comum)
+        // Não gera erro nem poluição desnecessária
+      }
+    };
+
+    // Executa captura ao montar o componente
+    obterToken();
 
     return () => {
-      isSubscribed = false;
-      try {
-        PushNotifications.removeAllListeners();
-      } catch (err) {
-        console.error('[FCM] Erro ao remover listeners:', err);
-      }
+      isCancelled = true;
+      if (retryTimeoutId) clearTimeout(retryTimeoutId);
     };
   }, [currentUser?.restauranteId, restaurante?.id]);
 
