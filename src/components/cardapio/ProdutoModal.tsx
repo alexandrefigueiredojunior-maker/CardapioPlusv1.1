@@ -11,6 +11,7 @@ interface ProdutoModalProps {
   restauranteId: string;
   categories: Categoria[];
   editingProduct?: Produto | null;
+  existingProducts?: Produto[];
   onSaved: () => void;
 }
 
@@ -21,6 +22,7 @@ export const ProdutoModal: React.FC<ProdutoModalProps> = ({
   restauranteId,
   categories,
   editingProduct,
+  existingProducts = [],
   onSaved,
 }) => {
   const [name, setName] = useState('');
@@ -71,19 +73,22 @@ export const ProdutoModal: React.FC<ProdutoModalProps> = ({
       setSelectedAdicionaisIds(
         Array.isArray(editingProduct.adicionais_ids) ? editingProduct.adicionais_ids : []
       );
-    } else {
+      const targetCatId = categories.length > 0 ? categories[0].id : '';
       setName('');
       setDescription('');
-      setCategoryId(categories.length > 0 ? categories[0].id : '');
+      setCategoryId(targetCatId);
       setPriceStr('');
       setPromoPriceStr('');
       setImageUrl('');
       setStatus('ativo');
-      setOrder(0);
+      // Próxima ordem dentro da categoria selecionada
+      const prodsInCat = existingProducts.filter((p) => p.categoria_id === targetCatId);
+      const maxOrd = prodsInCat.length > 0 ? Math.max(...prodsInCat.map((p) => p.ordem || 0)) : 0;
+      setOrder(prodsInCat.length > 0 ? maxOrd + 1 : 1);
       setSelectedAdicionaisIds([]);
     }
     setErrorMsg(null);
-  }, [editingProduct, categories, isOpen]);
+  }, [editingProduct, categories, isOpen, existingProducts]);
 
   if (!isOpen) return null;
 
@@ -238,7 +243,15 @@ export const ProdutoModal: React.FC<ProdutoModalProps> = ({
               </label>
               <select
                 value={categoryId}
-                onChange={(e) => setCategoryId(e.target.value)}
+                onChange={(e) => {
+                  const newCatId = e.target.value;
+                  setCategoryId(newCatId);
+                  if (!editingProduct) {
+                    const prodsInCat = existingProducts.filter((p) => p.categoria_id === newCatId);
+                    const maxOrd = prodsInCat.length > 0 ? Math.max(...prodsInCat.map((p) => p.ordem || 0)) : 0;
+                    setOrder(prodsInCat.length > 0 ? maxOrd + 1 : 1);
+                  }
+                }}
                 className="w-full px-3 py-2 text-xs sm:text-sm rounded-xl border border-stone-200 bg-stone-50 text-stone-900 focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500"
                 required
               >
@@ -448,15 +461,19 @@ export const ProdutoModal: React.FC<ProdutoModalProps> = ({
 
             <div>
               <label className="block text-xs font-semibold text-stone-700 uppercase tracking-wider mb-1">
-                Ordem no Cardápio
+                Ordem na Categoria
               </label>
               <input
                 type="number"
                 value={order}
                 onChange={(e) => setOrder(Number(e.target.value))}
                 min={0}
+                placeholder="1"
                 className="w-full px-3 py-2 text-xs sm:text-sm rounded-xl border border-stone-200 bg-stone-50 text-stone-900 focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500"
               />
+              <p className="text-[10px] text-stone-400 mt-1">
+                Posição do item dentro desta categoria (1, 2, 3...)
+              </p>
             </div>
           </div>
 
