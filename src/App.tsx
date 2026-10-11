@@ -161,15 +161,6 @@ function AppContent() {
     }
   }, [restaurante]);
 
-  const handleSelectPlan = (newPlan: PlanoAssinatura) => {
-    setCurrentPlan(newPlan);
-    try {
-      localStorage.setItem('cardapio_plus_plano', newPlan);
-    } catch {
-      // Ignora erro
-    }
-  };
-
   // Orders State
   const [orders, setOrders] = useState<Order[]>([]);
   const [isLoadingOrders, setIsLoadingOrders] = useState(false);
@@ -996,7 +987,6 @@ function AppContent() {
         ) : activeTab === 'planos' ? (
           <PlanosView
             currentPlan={currentPlan}
-            onSelectPlan={handleSelectPlan}
           />
         ) : null}
       </div>

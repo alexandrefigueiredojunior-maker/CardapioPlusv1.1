@@ -4,13 +4,11 @@ import { PlanoAssinatura } from '../types';
 
 interface PlanosViewProps {
   currentPlan?: PlanoAssinatura;
-  onSelectPlan?: (plano: PlanoAssinatura) => void;
   onGoToWhatsAppChangeRequest?: () => void;
 }
 
 export const PlanosView: React.FC<PlanosViewProps> = ({
   currentPlan = 'plus',
-  onSelectPlan,
   onGoToWhatsAppChangeRequest,
 }) => {
   const whatsappNumber = '5534998162286';
@@ -86,18 +84,10 @@ export const PlanosView: React.FC<PlanosViewProps> = ({
                     <p className="text-xs text-stone-500">Operação Essencial de Pedidos</p>
                   </div>
                 </div>
-                {currentPlan === 'basico' ? (
+                {currentPlan === 'basico' && (
                   <span className="px-2.5 py-1 rounded-full bg-stone-900 text-white text-[11px] font-bold">
                     Plano Atual
                   </span>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => onSelectPlan && onSelectPlan('basico')}
-                    className="text-[11px] text-stone-500 hover:text-stone-800 font-semibold underline cursor-pointer"
-                  >
-                    Simular este plano
-                  </button>
                 )}
               </div>
 
@@ -199,18 +189,10 @@ export const PlanosView: React.FC<PlanosViewProps> = ({
                     <p className="text-xs text-orange-600 font-semibold">Tudo Liberado no Sistema</p>
                   </div>
                 </div>
-                {currentPlan === 'plus' ? (
+                {currentPlan === 'plus' && (
                   <span className="px-2.5 py-1 rounded-full bg-orange-600 text-white text-[11px] font-bold">
                     Plano Atual
                   </span>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => onSelectPlan && onSelectPlan('plus')}
-                    className="text-[11px] text-orange-600 hover:text-orange-800 font-semibold underline cursor-pointer"
-                  >
-                    Simular este plano
-                  </button>
                 )}
               </div>
 
