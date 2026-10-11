@@ -420,6 +420,28 @@ function AppContent() {
     };
   }, [currentUser?.restauranteId, loadRestaurantOrders]);
 
+  // Recarrega pedidos automaticamente ao voltar para a aba ou alternar de aplicativo,
+  // mas SOMENTE quando o usuário estiver na aba "Pedidos" (activeTab === 'pedidos').
+  // As demais abas (cardapio, configuracoes, etc.) não sofrem recarga, preservando edições do operador.
+  useEffect(() => {
+    if (!currentUser?.restauranteId) return;
+
+    const handleVisibilityOrFocus = () => {
+      if (document.visibilityState === 'visible' && activeTab === 'pedidos') {
+        console.log('[Pedidos] Aba ativa e app focado: sincronizando pedidos mais recentes...');
+        loadRestaurantOrders(currentUser.restauranteId);
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+    window.addEventListener('focus', handleVisibilityOrFocus);
+
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+      window.removeEventListener('focus', handleVisibilityOrFocus);
+    };
+  }, [currentUser?.restauranteId, activeTab, loadRestaurantOrders]);
+
   // Contadores para as abas operacionais
   const activeOrdersCount = useMemo(() => {
     return orders.filter(

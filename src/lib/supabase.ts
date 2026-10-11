@@ -81,13 +81,30 @@ export const supabase = isSupabaseConfigured
   ? createClient(supabaseUrl, supabaseAnonKey, {
       auth: {
         persistSession: true,
-        autoRefreshToken: true,
+        autoRefreshToken: false, // Desabilitado para o teste solicitado
       },
       global: {
         fetch: resilientFetch,
       },
     })
   : null;
+
+// Desativação explícita do listener de visibilitychange do GoTrueClient para o teste
+if (supabase && typeof window !== 'undefined') {
+  try {
+    const authAny = (supabase.auth as any);
+    if (authAny && authAny.visibilityChangedCallback) {
+      window.removeEventListener('visibilitychange', authAny.visibilityChangedCallback);
+    }
+    // Sobrescreve _handleVisibilityChange e _onVisibilityChanged para evitar qualquer reação à troca de aba/app
+    if (authAny) {
+      authAny._handleVisibilityChange = () => false;
+      authAny._onVisibilityChanged = async () => {};
+    }
+  } catch (e) {
+    console.warn('Erro ao desabilitar visibilitychange do Supabase Auth:', e);
+  }
+}
 
 // ============================================================================
 // SERVIÇOS DE AUTENTICAÇÃO

@@ -8,7 +8,7 @@ interface RestaurantContextType {
   restaurante: Restaurante | null;
   isLoading: boolean;
   error: string | null;
-  refreshSession: () => Promise<void>;
+  refreshSession: (options?: { background?: boolean }) => Promise<void>;
   logout: () => Promise<void>;
   updateRestaurante: (updated: Restaurante) => void;
   setCurrentSession: (user: RestaurantUser, vinculo?: UsuarioEmpresa | null, restaurante?: Restaurante | null) => void;
@@ -26,7 +26,7 @@ export const RestaurantProvider: React.FC<{ children: ReactNode }> = ({ children
   // Referência para evitar múltiplas execuções simultâneas de fetchUserSessionData (anti-race condition)
   const inFlightPromiseRef = useRef<Promise<void> | null>(null);
 
-  const loadSession = useCallback(async (): Promise<void> => {
+  const loadSession = useCallback(async (options?: { background?: boolean }): Promise<void> => {
     if (!isSupabaseConfigured || !supabase) {
       setIsLoading(false);
       return;
@@ -37,24 +37,52 @@ export const RestaurantProvider: React.FC<{ children: ReactNode }> = ({ children
       return inFlightPromiseRef.current;
     }
 
+    const isBackground = options?.background ?? false;
+
     const sessionPromise = (async () => {
       try {
-        setIsLoading(true);
+        if (!isBackground) {
+          setIsLoading(true);
+        }
         setError(null);
         const sessionData = await fetchUserSessionData();
 
-        setCurrentUser(sessionData.currentUser);
-        setVinculo(sessionData.vinculo);
-        setRestaurante(sessionData.restaurante);
+        if (isBackground) {
+          // Em atualizações em segundo plano (ex: token refresh ao mudar de aba/app),
+          // só atualiza o estado se houver alteração real para evitar re-renderizações desnecessárias
+          setCurrentUser((prev) => {
+            if (!prev && !sessionData.currentUser) return prev;
+            if (JSON.stringify(prev) === JSON.stringify(sessionData.currentUser)) return prev;
+            return sessionData.currentUser;
+          });
+          setVinculo((prev) => {
+            if (!prev && !sessionData.vinculo) return prev;
+            if (JSON.stringify(prev) === JSON.stringify(sessionData.vinculo)) return prev;
+            return sessionData.vinculo;
+          });
+          setRestaurante((prev) => {
+            if (!prev && !sessionData.restaurante) return prev;
+            if (JSON.stringify(prev) === JSON.stringify(sessionData.restaurante)) return prev;
+            return sessionData.restaurante;
+          });
+        } else {
+          setCurrentUser(sessionData.currentUser);
+          setVinculo(sessionData.vinculo);
+          setRestaurante(sessionData.restaurante);
+        }
       } catch (err: any) {
         console.error('Erro ao carregar sessão e dados do restaurante:', err);
         setError(err?.message || 'Falha ao carregar perfil do restaurante.');
-        setCurrentUser(null);
-        setVinculo(null);
-        setRestaurante(null);
+        if (!isBackground) {
+          setCurrentUser(null);
+          setVinculo(null);
+          setRestaurante(null);
+        }
         throw err;
       } finally {
-        setIsLoading(false);
+        if (!isBackground) {
+          setIsLoading(false);
+        }
         inFlightPromiseRef.current = null;
       }
     })();
@@ -79,9 +107,12 @@ export const RestaurantProvider: React.FC<{ children: ReactNode }> = ({ children
         setRestaurante(null);
         setIsLoading(false);
         setError(null);
-      } else if (event === 'SIGNED_IN' || event === 'TOKEN_REFRESHED' || event === 'USER_UPDATED') {
+      } else if (event === 'TOKEN_REFRESHED' || event === 'USER_UPDATED') {
+        // [DESABILITADO PARA TESTE]: Ignorando TOKEN_REFRESHED para não recarregar nada ao mudar de aba
+        console.log('[Auth] Evento ' + event + ' ignorado durante o teste.');
+      } else if (event === 'SIGNED_IN') {
         loadSession().catch((err) => {
-          console.error('Erro ao recarregar sessão no onAuthStateChange:', err);
+          console.error('Erro ao recarregar sessão no SIGNED_IN:', err);
         });
       }
     });
