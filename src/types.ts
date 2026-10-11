@@ -63,6 +63,7 @@ export interface Restaurante {
   pontos_boas_vindas?: number;
   regras_fidelidade?: string;
   fcm_token?: string | null;
+  planos?: string | 'PLUS' | 'BASICO' | 'plus' | 'basico' | null;
   created_at: string;
   updated_at: string;
 }
@@ -227,6 +228,19 @@ export interface RestaurantUser {
 }
 
 export type PlanoAssinatura = 'basico' | 'plus';
+
+/**
+ * Normaliza o valor retornado da coluna 'Planos' ou 'planos' da tabela restaurantes.
+ * Trata valores como 'PLUS', 'plus', 'BASICO', 'basico', 'BÁSICO', etc.
+ */
+export function normalizePlano(raw?: string | null): PlanoAssinatura {
+  if (!raw) return 'plus'; // Padrão seguro caso não configurado
+  const cleaned = raw.toString().trim().toUpperCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  if (cleaned === 'BASICO') {
+    return 'basico';
+  }
+  return 'plus';
+}
 
 export type ActiveTab = 'pedidos' | 'cardapio' | 'clientes' | 'promocoes' | 'configuracoes' | 'whatsapp' | 'planos';
 

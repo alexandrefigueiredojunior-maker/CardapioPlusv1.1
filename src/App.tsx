@@ -1,5 +1,5 @@
 import React, { useState, useMemo, useEffect, useCallback, useRef } from 'react';
-import { ActiveTab, Order, OrderStatus, OrderSubTab, RestaurantUser, HorarioFuncionamento, PlanoAssinatura } from './types';
+import { ActiveTab, Order, OrderStatus, OrderSubTab, RestaurantUser, HorarioFuncionamento, PlanoAssinatura, normalizePlano } from './types';
 import { LoginScreen } from './components/LoginScreen';
 import { Sidebar } from './components/Sidebar';
 import { Header } from './components/Header';
@@ -112,6 +112,7 @@ function AppContent() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   // Plano de Assinatura ('plus' ou 'basico')
+  // Inicializa com o valor persistido no localStorage (caso exista) como fallback imediato
   const [currentPlan, setCurrentPlan] = useState<PlanoAssinatura>(() => {
     try {
       const savedPlan = localStorage.getItem('cardapio_plus_plano');
@@ -121,6 +122,25 @@ function AppContent() {
     }
     return 'plus';
   });
+
+  // Ao iniciar ou quando os dados do restaurante forem carregados do banco (tabela restaurantes),
+  // verifica a coluna "Planos" (ou "planos") e atualiza as permissões de acordo ('plus' ou 'basico').
+  useEffect(() => {
+    if (!restaurante) return;
+
+    // A coluna no banco pode ser 'Planos' ou 'planos'
+    const planoBanco = (restaurante as any).Planos ?? (restaurante as any).planos;
+    if (planoBanco !== undefined && planoBanco !== null) {
+      const resolvedPlan = normalizePlano(planoBanco);
+      console.log(`[Plano] Verificado plano na tabela restaurantes (coluna Planos/planos): "${planoBanco}" -> Definido: "${resolvedPlan}"`);
+      setCurrentPlan(resolvedPlan);
+      try {
+        localStorage.setItem('cardapio_plus_plano', resolvedPlan);
+      } catch {
+        // Ignora erro no localStorage
+      }
+    }
+  }, [restaurante]);
 
   const handleSelectPlan = (newPlan: PlanoAssinatura) => {
     setCurrentPlan(newPlan);
