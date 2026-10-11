@@ -1,5 +1,5 @@
 import React, { useState, useMemo, useEffect, useCallback, useRef } from 'react';
-import { ActiveTab, Order, OrderStatus, OrderSubTab, RestaurantUser } from './types';
+import { ActiveTab, Order, OrderStatus, OrderSubTab, RestaurantUser, HorarioFuncionamento } from './types';
 import { LoginScreen } from './components/LoginScreen';
 import { Sidebar } from './components/Sidebar';
 import { Header } from './components/Header';
@@ -39,7 +39,10 @@ import {
   cancelDbOrder,
   createDbOrder,
   updateRestauranteFcmToken,
+  fetchHorariosFuncionamento,
+  updateRestauranteDetails,
 } from './lib/supabase';
+import { calcularStatusLoja } from './utils/horariosUtils';
 import { orderSoundManager, isPendingAcceptance } from './utils/sound';
 
 declare global {
@@ -117,6 +120,70 @@ function AppContent() {
   const [selectedOrder, setSelectedOrder] = useState<Order | null>(null);
   const [cancelModalOrder, setCancelModalOrder] = useState<Order | null>(null);
   const [isNewOrderOpen, setIsNewOrderOpen] = useState(false);
+
+  // Controle de Horários e Abertura/Fechamento da Loja
+  const [horarios, setHorarios] = useState<HorarioFuncionamento[]>([]);
+  const [isTogglingStore, setIsTogglingStore] = useState(false);
+
+  useEffect(() => {
+    if (!restaurante?.id) return;
+    let isMounted = true;
+    fetchHorariosFuncionamento(restaurante.id)
+      .then((data) => {
+        if (isMounted) setHorarios(data || []);
+      })
+      .catch((err) => {
+        console.warn('Erro ao carregar horários para cálculo de status da loja:', err);
+      });
+    return () => {
+      isMounted = false;
+    };
+  }, [restaurante?.id]);
+
+  // Se aceita_pedidos for false, a loja foi fechada manualmente.
+  // Se aceita_pedidos for true, a loja aceita pedidos e segue os horários programados.
+  const isAcceptingOrders = restaurante ? restaurante.aceita_pedidos !== false : true;
+
+  const isRestaurantOpen = useMemo(() => {
+    if (!restaurante) return true;
+    if (restaurante.aceita_pedidos === false) {
+      return false;
+    }
+    // Quando aberta manualmente, respeita o horário programado
+    if (horarios && horarios.length > 0) {
+      return calcularStatusLoja(horarios, true).isOpen;
+    }
+    return true;
+  }, [restaurante, horarios]);
+
+  const handleToggleStoreStatus = useCallback(async () => {
+    if (!restaurante?.id) return;
+    const currentAccepting = restaurante.aceita_pedidos !== false;
+    const nextAccepting = !currentAccepting;
+
+    setIsTogglingStore(true);
+    try {
+      const updated = await updateRestauranteDetails(restaurante.id, {
+        aceita_pedidos: nextAccepting,
+      });
+      if (updated) {
+        updateRestaurante(updated);
+      } else {
+        updateRestaurante({
+          ...restaurante,
+          aceita_pedidos: nextAccepting,
+        });
+      }
+    } catch (err) {
+      console.error('Erro ao alternar status da loja:', err);
+      updateRestaurante({
+        ...restaurante,
+        aceita_pedidos: nextAccepting,
+      });
+    } finally {
+      setIsTogglingStore(false);
+    }
+  }, [restaurante, updateRestaurante]);
 
   // 1. Carregar pedidos vinculados exclusivamente ao restaurante atual
   const loadRestaurantOrders = useCallback(async (restauranteId: string) => {
@@ -618,7 +685,10 @@ function AppContent() {
           onSearchChange={setSearchTerm}
           onOpenNewOrder={() => setIsNewOrderOpen(true)}
           onToggleMobileMenu={() => setMobileMenuOpen(true)}
-          isRestaurantOpen={restaurante ? Boolean(restaurante.aceita_pedidos) : true}
+          isRestaurantOpen={isRestaurantOpen}
+          isAcceptingOrders={isAcceptingOrders}
+          onToggleStoreStatus={handleToggleStoreStatus}
+          isTogglingStore={isTogglingStore}
         />
 
         {/* Content View */}

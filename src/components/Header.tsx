@@ -1,5 +1,5 @@
 import React from 'react';
-import { Search, Plus, Menu } from 'lucide-react';
+import { Search, Plus, Menu, DoorClosed, DoorOpen, Loader2 } from 'lucide-react';
 
 interface HeaderProps {
   title?: string;
@@ -9,6 +9,9 @@ interface HeaderProps {
   onToggleMobileMenu?: () => void;
   isRestaurantOpen?: boolean;
   restaurantName?: string;
+  isAcceptingOrders?: boolean;
+  onToggleStoreStatus?: () => void;
+  isTogglingStore?: boolean;
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -19,6 +22,9 @@ export const Header: React.FC<HeaderProps> = ({
   onToggleMobileMenu,
   isRestaurantOpen = true,
   restaurantName,
+  isAcceptingOrders = true,
+  onToggleStoreStatus,
+  isTogglingStore = false,
 }) => {
   const [showMobileSearch, setShowMobileSearch] = React.useState(false);
 
@@ -43,7 +49,7 @@ export const Header: React.FC<HeaderProps> = ({
               {title}
             </h1>
             <div
-              className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full border text-[11px] font-semibold flex-shrink-0 ${
+              className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border text-[11px] font-semibold flex-shrink-0 transition-colors ${
                 isRestaurantOpen
                   ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
                   : 'bg-red-50 border-red-200 text-red-800'
@@ -67,7 +73,7 @@ export const Header: React.FC<HeaderProps> = ({
         </div>
       </div>
 
-      {/* Right: Search + New Order Button */}
+      {/* Right: Search + Fechar/Abrir Loja Button + New Order Button */}
       <div className="flex items-center gap-2 sm:gap-3 flex-1 justify-end max-w-xl">
         {/* Mobile Search Toggle Button */}
         <button
@@ -101,6 +107,34 @@ export const Header: React.FC<HeaderProps> = ({
             </button>
           )}
         </div>
+
+        {/* Botão Fechar Loja / Abrir Loja */}
+        {onToggleStoreStatus && (
+          <button
+            type="button"
+            onClick={onToggleStoreStatus}
+            disabled={isTogglingStore}
+            title={
+              isAcceptingOrders
+                ? 'Fechar loja manualmente (não receber novos pedidos)'
+                : 'Abrir loja (respeitar o horário programado)'
+            }
+            className={`inline-flex items-center gap-1.5 px-3 sm:px-3.5 py-2 rounded-xl text-xs sm:text-sm font-bold tracking-tight transition-all flex-shrink-0 cursor-pointer shadow-xs disabled:opacity-60 disabled:cursor-not-allowed active:scale-95 ${
+              isAcceptingOrders
+                ? 'bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200/90 hover:border-rose-300'
+                : 'bg-emerald-600 hover:bg-emerald-700 active:bg-emerald-800 text-white shadow-emerald-600/20'
+            }`}
+          >
+            {isTogglingStore ? (
+              <Loader2 className="w-3.5 h-3.5 sm:w-4 sm:h-4 animate-spin" />
+            ) : isAcceptingOrders ? (
+              <DoorClosed className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-rose-600" />
+            ) : (
+              <DoorOpen className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-white" />
+            )}
+            <span>{isAcceptingOrders ? 'Fechar Loja' : 'Abrir Loja'}</span>
+          </button>
+        )}
 
         {/* Novo Pedido Button */}
         <button
