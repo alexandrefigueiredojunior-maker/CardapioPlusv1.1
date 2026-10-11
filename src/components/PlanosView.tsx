@@ -151,6 +151,10 @@ export const PlanosView: React.FC<PlanosViewProps> = ({
                     <Lock className="w-3.5 h-3.5 text-stone-400 flex-shrink-0" />
                     <span>Aba WhatsApp (Disparos e Automações)</span>
                   </li>
+                  <li className="flex items-center gap-2.5 line-through decoration-stone-400">
+                    <Lock className="w-3.5 h-3.5 text-stone-400 flex-shrink-0" />
+                    <span>Funções "Retirar no local" e "Atendimento em Mesa"</span>
+                  </li>
                 </ul>
               </div>
             </div>
@@ -241,6 +245,10 @@ export const PlanosView: React.FC<PlanosViewProps> = ({
                   <li className="flex items-start gap-2.5 bg-orange-50/80 p-2 rounded-lg border border-orange-100">
                     <ShieldCheck className="w-4 h-4 text-orange-600 flex-shrink-0 mt-0.5" />
                     <span><strong>Aba WhatsApp:</strong> disparos, integração e mensagens automáticas</span>
+                  </li>
+                  <li className="flex items-start gap-2.5 bg-orange-50/80 p-2 rounded-lg border border-orange-100">
+                    <ShieldCheck className="w-4 h-4 text-orange-600 flex-shrink-0 mt-0.5" />
+                    <span><strong>Retirar no Local & Atendimento em Mesa:</strong> todas as modalidades liberadas nas configurações</span>
                   </li>
                 </ul>
               </div>

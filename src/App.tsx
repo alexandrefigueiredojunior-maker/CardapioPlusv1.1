@@ -981,6 +981,8 @@ function AppContent() {
           <ConfiguracoesView
             user={currentUser}
             onRestaurantUpdated={updateRestaurante}
+            currentPlan={currentPlan}
+            onNavigateToPlanos={() => setActiveTab('planos')}
           />
         ) : activeTab === 'whatsapp' && currentUser ? (
           currentPlan === 'basico' ? (

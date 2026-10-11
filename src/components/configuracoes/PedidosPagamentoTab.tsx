@@ -19,8 +19,10 @@ import {
   Store,
   ShoppingBag,
   UtensilsCrossed,
+  Lock,
+  Crown,
 } from 'lucide-react';
-import { Restaurante, FaixaEntrega } from '../../types';
+import { Restaurante, FaixaEntrega, PlanoAssinatura, normalizePlano } from '../../types';
 import { updateRestauranteDetails, fetchFaixasEntrega, saveFaixasEntrega } from '../../lib/supabase';
 import { useRestaurant } from '../../context/RestaurantContext';
 import { geocodeAddressDetailed } from '../../utils/distance';
@@ -29,6 +31,8 @@ interface PedidosPagamentoTabProps {
   restaurante: Restaurante | null;
   isLoading: boolean;
   onRefresh: () => void;
+  currentPlan?: PlanoAssinatura;
+  onNavigateToPlanos?: () => void;
 }
 
 interface LocalFaixa {
@@ -52,8 +56,15 @@ export const PedidosPagamentoTab: React.FC<PedidosPagamentoTabProps> = ({
   restaurante,
   isLoading,
   onRefresh,
+  currentPlan,
+  onNavigateToPlanos,
 }) => {
   const { updateRestaurante } = useRestaurant();
+
+  // Determinar se a conta está no Plano Básico
+  const isPlanoBasico =
+    currentPlan === 'basico' ||
+    (restaurante ? normalizePlano(restaurante.planos || (restaurante as any).Planos) === 'basico' : false);
 
   // Modalidades de Atendimento
   const [aceitaDelivery, setAceitaDelivery] = useState(true);
@@ -111,9 +122,16 @@ export const PedidosPagamentoTab: React.FC<PedidosPagamentoTabProps> = ({
       const cPix = restaurante.chave_pix || '';
       const tPix = restaurante.tipo_chave_pix || 'cnpj';
 
-      setAceitaDelivery(aDeliv);
-      setAceitaRetirada(aRetir);
-      setAceitaMesa(aMesa);
+      // No Plano Básico, Retirar no Local e Atendimento em Mesa ficam desativados
+      if (isPlanoBasico) {
+        setAceitaDelivery(true);
+        setAceitaRetirada(false);
+        setAceitaMesa(false);
+      } else {
+        setAceitaDelivery(aDeliv);
+        setAceitaRetirada(aRetir);
+        setAceitaMesa(aMesa);
+      }
 
       setUsarTaxaDistancia(Boolean(restaurante.usar_taxa_distancia));
       setTempoMin(minMinutos);
@@ -155,10 +173,25 @@ export const PedidosPagamentoTab: React.FC<PedidosPagamentoTabProps> = ({
           setLoadingFaixas(false);
         });
     }
-  }, [restaurante]);
+  }, [restaurante, isPlanoBasico]);
 
-  // Alternar modalidades com validação de pelo menos uma ativa
+  // Alternar modalidades com validação de pelo menos uma ativa e restrição por plano
   const handleToggleModality = (modalidade: 'delivery' | 'retirada' | 'mesa') => {
+    // Bloqueio rigoroso para contas no Plano Básico
+    if (isPlanoBasico) {
+      if (modalidade === 'retirada' || modalidade === 'mesa') {
+        const featureName = modalidade === 'retirada' ? 'Retirar no local' : 'Atendimento em Mesa';
+        setErrorMsg(
+          `A função "${featureName}" está bloqueada no Plano Básico. Ela é exclusiva para estabelecimentos no Plano PLUS.`
+        );
+        return;
+      }
+      if (modalidade === 'delivery' && aceitaDelivery) {
+        setErrorMsg('No Plano Básico, a modalidade Delivery é a única permitida e deve permanecer ativada.');
+        return;
+      }
+    }
+
     if (modalidade === 'delivery') {
       if (aceitaDelivery && !aceitaRetirada && !aceitaMesa) {
         setErrorMsg('Pelo menos uma modalidade de atendimento deve permanecer ativada.');
@@ -323,10 +356,11 @@ export const PedidosPagamentoTab: React.FC<PedidosPagamentoTabProps> = ({
       }
 
       // 2. Atualizar dados do restaurante e modalidades de atendimento
+      // No Plano Básico, protege para que retirada e atendimento em mesa não sejam ativados
       const payload: Partial<Restaurante> = {
-        aceita_delivery: aceitaDelivery,
-        aceita_retirada: aceitaRetirada,
-        aceita_mesa: aceitaMesa,
+        aceita_delivery: isPlanoBasico ? true : aceitaDelivery,
+        aceita_retirada: isPlanoBasico ? false : aceitaRetirada,
+        aceita_mesa: isPlanoBasico ? false : aceitaMesa,
         usar_taxa_distancia: usarTaxaDistancia,
         taxa_entrega_padrao: taxaEntregaNum,
         pedido_minimo: pedidoMinimoNum,
@@ -399,6 +433,49 @@ export const PedidosPagamentoTab: React.FC<PedidosPagamentoTabProps> = ({
           </div>
         </div>
 
+        {/* Alerta informativo quando a conta estiver no Plano Básico */}
+        {isPlanoBasico && (
+          <div className="p-3.5 sm:p-4 rounded-2xl bg-amber-50 border border-amber-200/80 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-amber-900">
+            <div className="flex items-start gap-2.5">
+              <div className="w-8 h-8 rounded-xl bg-amber-200/80 text-amber-800 flex items-center justify-center flex-shrink-0 mt-0.5 sm:mt-0">
+                <Lock className="w-4 h-4" />
+              </div>
+              <div>
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  <span className="font-bold text-xs text-amber-950">Plano Básico Ativo</span>
+                  <span className="px-1.5 py-0.5 rounded text-[10px] font-extrabold bg-amber-200/60 text-amber-900 uppercase">
+                    Delivery Exclusivo
+                  </span>
+                </div>
+                <p className="text-[11px] sm:text-xs text-amber-800/90 mt-0.5 leading-relaxed">
+                  As modalidades <strong>Retirar no local</strong> e <strong>Atendimento em Mesa</strong> são exclusivas do <strong>Plano PLUS</strong> e não podem ser ativadas no plano básico.
+                </p>
+              </div>
+            </div>
+
+            {onNavigateToPlanos ? (
+              <button
+                type="button"
+                onClick={onNavigateToPlanos}
+                className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-bold text-white bg-gradient-to-r from-amber-600 to-orange-600 hover:from-amber-700 hover:to-orange-700 rounded-xl shadow-xs transition-all cursor-pointer flex-shrink-0 self-start sm:self-auto"
+              >
+                <Crown className="w-3.5 h-3.5 text-amber-200" />
+                <span>Mudar para Plano PLUS</span>
+              </button>
+            ) : (
+              <a
+                href="https://wa.me/5534998162286?text=Ol%C3%A1,%20gostaria%20de%20estar%20mudando%20o%20plano%20do%20meu%20Cardapio%20Plus"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-bold text-white bg-gradient-to-r from-amber-600 to-orange-600 hover:from-amber-700 hover:to-orange-700 rounded-xl shadow-xs transition-all cursor-pointer flex-shrink-0 self-start sm:self-auto"
+              >
+                <Crown className="w-3.5 h-3.5 text-amber-200" />
+                <span>Mudar para Plano PLUS</span>
+              </a>
+            )}
+          </div>
+        )}
+
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
           {/* 1. Delivery */}
           <div
@@ -424,8 +501,9 @@ export const PedidosPagamentoTab: React.FC<PedidosPagamentoTabProps> = ({
                 <input
                   type="checkbox"
                   checked={aceitaDelivery}
+                  disabled={isPlanoBasico}
                   onChange={() => {}}
-                  className="w-4 h-4 text-orange-600 rounded cursor-pointer"
+                  className={`w-4 h-4 text-orange-600 rounded ${isPlanoBasico ? 'cursor-not-allowed opacity-80' : 'cursor-pointer'}`}
                 />
               </div>
               <p className="text-xs text-stone-600 mt-2.5 leading-relaxed">
@@ -447,43 +525,72 @@ export const PedidosPagamentoTab: React.FC<PedidosPagamentoTabProps> = ({
           {/* 2. Retirada no local */}
           <div
             onClick={() => handleToggleModality('retirada')}
-            className={`p-4 rounded-2xl border cursor-pointer transition-all flex flex-col justify-between select-none ${
-              aceitaRetirada
-                ? 'border-orange-300 bg-orange-50/40 shadow-xs ring-1 ring-orange-500/20'
-                : 'border-stone-200 bg-stone-50 opacity-60'
+            className={`p-4 rounded-2xl border transition-all flex flex-col justify-between select-none relative ${
+              isPlanoBasico
+                ? 'border-dashed border-stone-300 bg-stone-100/60 opacity-80 cursor-not-allowed hover:border-amber-400'
+                : aceitaRetirada
+                ? 'border-orange-300 bg-orange-50/40 shadow-xs ring-1 ring-orange-500/20 cursor-pointer'
+                : 'border-stone-200 bg-stone-50 opacity-60 cursor-pointer'
             }`}
           >
+            {isPlanoBasico && (
+              <div className="absolute top-3 right-3 flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-100/90 border border-amber-300/80 text-amber-900 text-[10px] font-extrabold shadow-2xs">
+                <Crown className="w-2.5 h-2.5 text-amber-700" />
+                <span>Plano PLUS</span>
+              </div>
+            )}
             <div>
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-2.5">
                   <div
                     className={`w-8 h-8 rounded-xl flex items-center justify-center ${
-                      aceitaRetirada ? 'bg-orange-600 text-white' : 'bg-stone-200 text-stone-600'
+                      isPlanoBasico
+                        ? 'bg-stone-200 text-stone-500'
+                        : aceitaRetirada
+                        ? 'bg-orange-600 text-white'
+                        : 'bg-stone-200 text-stone-600'
                     }`}
                   >
                     <ShoppingBag className="w-4 h-4" />
                   </div>
                   <span className="text-sm font-bold text-stone-900">Retirada no local</span>
                 </div>
-                <input
-                  type="checkbox"
-                  checked={aceitaRetirada}
-                  onChange={() => {}}
-                  className="w-4 h-4 text-orange-600 rounded cursor-pointer"
-                />
+                {!isPlanoBasico && (
+                  <input
+                    type="checkbox"
+                    checked={aceitaRetirada}
+                    onChange={() => {}}
+                    className="w-4 h-4 text-orange-600 rounded cursor-pointer"
+                  />
+                )}
               </div>
               <p className="text-xs text-stone-600 mt-2.5 leading-relaxed">
-                Cliente faz o pedido pelo cardápio e retira pessoalmente no balcão da loja.
+                {isPlanoBasico
+                  ? 'Bloqueado no Plano Básico. Permite que o cliente retire os pedidos diretamente no balcão da loja.'
+                  : 'Cliente faz o pedido pelo cardápio e retira pessoalmente no balcão da loja.'}
               </p>
             </div>
             <div className="mt-3 pt-2.5 border-t border-stone-200/60 flex items-center justify-between text-[11px]">
               <span className="text-stone-400 font-medium">Status</span>
               <span
-                className={`font-bold px-2 py-0.5 rounded-full ${
-                  aceitaRetirada ? 'bg-emerald-100 text-emerald-800' : 'bg-stone-200 text-stone-600'
+                className={`font-bold px-2 py-0.5 rounded-full flex items-center gap-1 ${
+                  isPlanoBasico
+                    ? 'bg-amber-100/80 text-amber-900 border border-amber-200/60'
+                    : aceitaRetirada
+                    ? 'bg-emerald-100 text-emerald-800'
+                    : 'bg-stone-200 text-stone-600'
                 }`}
               >
-                {aceitaRetirada ? 'Ativo' : 'Desativado'}
+                {isPlanoBasico ? (
+                  <>
+                    <Lock className="w-3 h-3 text-amber-700" />
+                    <span>Bloqueado</span>
+                  </>
+                ) : aceitaRetirada ? (
+                  'Ativo'
+                ) : (
+                  'Desativado'
+                )}
               </span>
             </div>
           </div>
@@ -491,43 +598,72 @@ export const PedidosPagamentoTab: React.FC<PedidosPagamentoTabProps> = ({
           {/* 3. Atendimento em mesa */}
           <div
             onClick={() => handleToggleModality('mesa')}
-            className={`p-4 rounded-2xl border cursor-pointer transition-all flex flex-col justify-between select-none ${
-              aceitaMesa
-                ? 'border-orange-300 bg-orange-50/40 shadow-xs ring-1 ring-orange-500/20'
-                : 'border-stone-200 bg-stone-50 opacity-60'
+            className={`p-4 rounded-2xl border transition-all flex flex-col justify-between select-none relative ${
+              isPlanoBasico
+                ? 'border-dashed border-stone-300 bg-stone-100/60 opacity-80 cursor-not-allowed hover:border-amber-400'
+                : aceitaMesa
+                ? 'border-orange-300 bg-orange-50/40 shadow-xs ring-1 ring-orange-500/20 cursor-pointer'
+                : 'border-stone-200 bg-stone-50 opacity-60 cursor-pointer'
             }`}
           >
+            {isPlanoBasico && (
+              <div className="absolute top-3 right-3 flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-100/90 border border-amber-300/80 text-amber-900 text-[10px] font-extrabold shadow-2xs">
+                <Crown className="w-2.5 h-2.5 text-amber-700" />
+                <span>Plano PLUS</span>
+              </div>
+            )}
             <div>
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-2.5">
                   <div
                     className={`w-8 h-8 rounded-xl flex items-center justify-center ${
-                      aceitaMesa ? 'bg-orange-600 text-white' : 'bg-stone-200 text-stone-600'
+                      isPlanoBasico
+                        ? 'bg-stone-200 text-stone-500'
+                        : aceitaMesa
+                        ? 'bg-orange-600 text-white'
+                        : 'bg-stone-200 text-stone-600'
                     }`}
                   >
                     <UtensilsCrossed className="w-4 h-4" />
                   </div>
                   <span className="text-sm font-bold text-stone-900">Atendimento em mesa</span>
                 </div>
-                <input
-                  type="checkbox"
-                  checked={aceitaMesa}
-                  onChange={() => {}}
-                  className="w-4 h-4 text-orange-600 rounded cursor-pointer"
-                />
+                {!isPlanoBasico && (
+                  <input
+                    type="checkbox"
+                    checked={aceitaMesa}
+                    onChange={() => {}}
+                    className="w-4 h-4 text-orange-600 rounded cursor-pointer"
+                  />
+                )}
               </div>
               <p className="text-xs text-stone-600 mt-2.5 leading-relaxed">
-                Pedidos realizados diretamente para consumo no local nas mesas do salão.
+                {isPlanoBasico
+                  ? 'Bloqueado no Plano Básico. Permite pedidos feitos diretamente para consumo no local nas mesas do salão.'
+                  : 'Pedidos realizados diretamente para consumo no local nas mesas do salão.'}
               </p>
             </div>
             <div className="mt-3 pt-2.5 border-t border-stone-200/60 flex items-center justify-between text-[11px]">
               <span className="text-stone-400 font-medium">Status</span>
               <span
-                className={`font-bold px-2 py-0.5 rounded-full ${
-                  aceitaMesa ? 'bg-emerald-100 text-emerald-800' : 'bg-stone-200 text-stone-600'
+                className={`font-bold px-2 py-0.5 rounded-full flex items-center gap-1 ${
+                  isPlanoBasico
+                    ? 'bg-amber-100/80 text-amber-900 border border-amber-200/60'
+                    : aceitaMesa
+                    ? 'bg-emerald-100 text-emerald-800'
+                    : 'bg-stone-200 text-stone-600'
                 }`}
               >
-                {aceitaMesa ? 'Ativo' : 'Desativado'}
+                {isPlanoBasico ? (
+                  <>
+                    <Lock className="w-3 h-3 text-amber-700" />
+                    <span>Bloqueado</span>
+                  </>
+                ) : aceitaMesa ? (
+                  'Ativo'
+                ) : (
+                  'Desativado'
+                )}
               </span>
             </div>
           </div>

@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { Store, Clock, CreditCard, RefreshCw, AlertCircle, ExternalLink, Globe, Copy, Check } from 'lucide-react';
-import { RestaurantUser, Restaurante } from '../../types';
+import { RestaurantUser, Restaurante, PlanoAssinatura } from '../../types';
 import { fetchRestauranteDetails } from '../../lib/supabase';
 import { useRestaurant } from '../../context/RestaurantContext';
 import { InformacoesLojaTab } from './InformacoesLojaTab';
@@ -11,6 +11,8 @@ interface ConfiguracoesViewProps {
   user: RestaurantUser;
   onRestaurantUpdated?: (updated: Restaurante) => void;
   onOpenPublicMenu?: () => void;
+  currentPlan?: PlanoAssinatura;
+  onNavigateToPlanos?: () => void;
 }
 
 type ConfigSubTab = 'loja' | 'funcionamento' | 'pagamento';
@@ -18,6 +20,8 @@ type ConfigSubTab = 'loja' | 'funcionamento' | 'pagamento';
 export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
   user,
   onOpenPublicMenu,
+  currentPlan,
+  onNavigateToPlanos,
 }) => {
   const { restaurante, updateRestaurante } = useRestaurant();
   const [activeSubTab, setActiveSubTab] = useState<ConfigSubTab>('loja');
@@ -231,6 +235,8 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
             restaurante={restaurante}
             isLoading={isLoading}
             onRefresh={loadData}
+            currentPlan={currentPlan}
+            onNavigateToPlanos={onNavigateToPlanos}
           />
         )}
       </main>

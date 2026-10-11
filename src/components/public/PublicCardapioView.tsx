@@ -57,6 +57,7 @@ import {
   Cupom,
   RecompensaFidelidade,
   PontosHistorico,
+  normalizePlano,
 } from '../../types';
 import {
   calcularStatusLoja,
@@ -391,10 +392,12 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
   // Modalidades de atendimento ativas e disponíveis configuradas pelo restaurante
   const availableDeliveryTypes = useMemo<DeliveryType[]>(() => {
     if (!restaurante) return ['delivery', 'retirada'];
+    const isBasico = normalizePlano(restaurante.planos || (restaurante as any)?.Planos) === 'basico';
     const types: DeliveryType[] = [];
     if (restaurante.aceita_delivery !== false) types.push('delivery');
-    if (restaurante.aceita_retirada !== false) types.push('retirada');
-    if (restaurante.aceita_mesa === true) types.push('mesa');
+    // No Plano Básico, retirada e mesa não são permitidas
+    if (!isBasico && restaurante.aceita_retirada !== false) types.push('retirada');
+    if (!isBasico && restaurante.aceita_mesa === true) types.push('mesa');
     return types.length > 0 ? types : ['delivery'];
   }, [restaurante]);
 
