@@ -226,7 +226,9 @@ export interface RestaurantUser {
   restaurantLogoUrl?: string;
 }
 
-export type ActiveTab = 'pedidos' | 'cardapio' | 'clientes' | 'promocoes' | 'configuracoes' | 'whatsapp';
+export type PlanoAssinatura = 'basico' | 'plus';
+
+export type ActiveTab = 'pedidos' | 'cardapio' | 'clientes' | 'promocoes' | 'configuracoes' | 'whatsapp' | 'planos';
 
 export type ClienteStatusCRM = 'novo' | 'frequente' | 'vip' | 'em_risco' | 'inativo';
 

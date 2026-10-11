@@ -1,6 +1,6 @@
 import React from 'react';
-import { UtensilsCrossed, Settings, LogOut, Clock, MessageCircle, ExternalLink, Globe, Gift, Users } from 'lucide-react';
-import { ActiveTab, RestaurantUser } from '../types';
+import { UtensilsCrossed, Settings, LogOut, Clock, MessageCircle, ExternalLink, Globe, Gift, Users, Crown, Lock } from 'lucide-react';
+import { ActiveTab, RestaurantUser, PlanoAssinatura } from '../types';
 
 interface SidebarProps {
   activeTab: ActiveTab;
@@ -10,6 +10,7 @@ interface SidebarProps {
   ordersCount: number;
   onOpenPublicMenu?: () => void;
   restaurantLogoUrl?: string;
+  currentPlan?: PlanoAssinatura;
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
@@ -20,6 +21,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   ordersCount,
   onOpenPublicMenu,
   restaurantLogoUrl,
+  currentPlan = 'plus',
 }) => {
   const [imageError, setImageError] = React.useState(false);
   const currentLogo = (!imageError && (restaurantLogoUrl || user.restaurantLogoUrl)) ? (restaurantLogoUrl || user.restaurantLogoUrl) : null;
@@ -110,6 +112,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <Users className={`w-4 h-4 ${activeTab === 'clientes' ? 'text-white' : 'text-stone-400'}`} />
             <span>Clientes</span>
           </div>
+          {currentPlan === 'basico' && (
+            <span title="Bloqueado no Plano Básico" className="p-1 rounded bg-stone-800 text-stone-400">
+              <Lock className="w-3 h-3 text-amber-500/80" />
+            </span>
+          )}
         </button>
 
         {/* 4. Promoções & Fidelidade */}
@@ -126,9 +133,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <Gift className={`w-4 h-4 ${activeTab === 'promocoes' ? 'text-white' : 'text-stone-400'}`} />
             <span>Promoções & Fidelidade</span>
           </div>
+          {currentPlan === 'basico' && (
+            <span title="Bloqueado no Plano Básico" className="p-1 rounded bg-stone-800 text-stone-400">
+              <Lock className="w-3 h-3 text-amber-500/80" />
+            </span>
+          )}
         </button>
 
-        {/* 4. Configurações */}
+        {/* 5. Configurações */}
         <button
           type="button"
           onClick={() => onTabChange('configuracoes')}
@@ -144,7 +156,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </div>
         </button>
 
-        {/* 4. WhatsApp */}
+        {/* 6. WhatsApp */}
         <button
           type="button"
           onClick={() => onTabChange('whatsapp')}
@@ -157,6 +169,38 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <div className="flex items-center gap-3">
             <MessageCircle className={`w-4 h-4 ${activeTab === 'whatsapp' ? 'text-white' : 'text-stone-400'}`} />
             <span>WhatsApp</span>
+          </div>
+          {currentPlan === 'basico' && (
+            <span title="Bloqueado no Plano Básico" className="p-1 rounded bg-stone-800 text-stone-400">
+              <Lock className="w-3 h-3 text-amber-500/80" />
+            </span>
+          )}
+        </button>
+
+        {/* 7. Planos (em baixo da aba WhatsApp) */}
+        <button
+          type="button"
+          onClick={() => onTabChange('planos')}
+          className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl text-sm font-medium transition-colors cursor-pointer ${
+            activeTab === 'planos'
+              ? 'bg-gradient-to-r from-orange-600 to-amber-600 text-white font-semibold shadow-sm shadow-orange-950/40'
+              : 'text-stone-300 hover:bg-stone-800/70 hover:text-white'
+          }`}
+        >
+          <div className="flex items-center gap-3">
+            <Crown className={`w-4 h-4 ${activeTab === 'planos' ? 'text-amber-300' : 'text-amber-400'}`} />
+            <span className="flex items-center gap-1.5">
+              <span>Planos</span>
+              {currentPlan === 'plus' ? (
+                <span className="text-[10px] uppercase font-bold tracking-wider px-1.5 py-0.2 rounded-md bg-amber-500/20 text-amber-400 border border-amber-500/30">
+                  Plus
+                </span>
+              ) : (
+                <span className="text-[10px] uppercase font-bold tracking-wider px-1.5 py-0.2 rounded-md bg-stone-800 text-stone-400 border border-stone-700">
+                  Básico
+                </span>
+              )}
+            </span>
           </div>
         </button>
 

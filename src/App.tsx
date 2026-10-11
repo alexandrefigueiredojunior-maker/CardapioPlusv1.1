@@ -1,5 +1,5 @@
 import React, { useState, useMemo, useEffect, useCallback, useRef } from 'react';
-import { ActiveTab, Order, OrderStatus, OrderSubTab, RestaurantUser, HorarioFuncionamento } from './types';
+import { ActiveTab, Order, OrderStatus, OrderSubTab, RestaurantUser, HorarioFuncionamento, PlanoAssinatura } from './types';
 import { LoginScreen } from './components/LoginScreen';
 import { Sidebar } from './components/Sidebar';
 import { Header } from './components/Header';
@@ -13,6 +13,8 @@ import { PromocoesFidelidadeView } from './components/promocoes/PromocoesFidelid
 import { ClientesView } from './components/clientes/ClientesView';
 import { FinalizadosView } from './components/pedidos/FinalizadosView';
 import { CanceladosView } from './components/pedidos/CanceladosView';
+import { PlanosView } from './components/PlanosView';
+import { PlanoBloqueadoView } from './components/PlanoBloqueadoView';
 import { CancelOrderModal } from './components/pedidos/CancelOrderModal';
 import { PublicCardapioView } from './components/public/PublicCardapioView';
 import { RestaurantProvider, useRestaurant } from './context/RestaurantContext';
@@ -108,6 +110,26 @@ function AppContent() {
   const [activeTab, setActiveTab] = useState<ActiveTab>('pedidos');
   const [orderSubTab, setOrderSubTab] = useState<OrderSubTab>('andamento');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+  // Plano de Assinatura ('plus' ou 'basico')
+  const [currentPlan, setCurrentPlan] = useState<PlanoAssinatura>(() => {
+    try {
+      const savedPlan = localStorage.getItem('cardapio_plus_plano');
+      if (savedPlan === 'basico' || savedPlan === 'plus') return savedPlan;
+    } catch {
+      // Ignora erro no localStorage
+    }
+    return 'plus';
+  });
+
+  const handleSelectPlan = (newPlan: PlanoAssinatura) => {
+    setCurrentPlan(newPlan);
+    try {
+      localStorage.setItem('cardapio_plus_plano', newPlan);
+    } catch {
+      // Ignora erro
+    }
+  };
 
   // Orders State
   const [orders, setOrders] = useState<Order[]>([]);
@@ -631,6 +653,7 @@ function AppContent() {
           ordersCount={activeOrdersCount}
           onOpenPublicMenu={() => setIsViewingPublicMenu(true)}
           restaurantLogoUrl={restaurante?.logo_url || currentUser.restaurantLogoUrl}
+          currentPlan={currentPlan}
         />
       </div>
 
@@ -652,6 +675,7 @@ function AppContent() {
               onLogout={handleLogout}
               ordersCount={activeOrdersCount}
               restaurantLogoUrl={restaurante?.logo_url || currentUser.restaurantLogoUrl}
+              currentPlan={currentPlan}
               onOpenPublicMenu={() => {
                 setIsViewingPublicMenu(true);
                 setMobileMenuOpen(false);
@@ -889,22 +913,48 @@ function AppContent() {
         ) : activeTab === 'cardapio' && currentUser ? (
           <CardapioView user={currentUser} />
         ) : activeTab === 'clientes' && currentUser ? (
-          <ClientesView
-            restaurante={restaurante}
-            onSelectOrder={(order) => setSelectedOrder(order)}
-          />
+          currentPlan === 'basico' ? (
+            <PlanoBloqueadoView
+              tabName="clientes"
+              onNavigateToPlanos={() => setActiveTab('planos')}
+            />
+          ) : (
+            <ClientesView
+              restaurante={restaurante}
+              onSelectOrder={(order) => setSelectedOrder(order)}
+            />
+          )
         ) : activeTab === 'promocoes' && currentUser ? (
-          <PromocoesFidelidadeView
-            restaurant={restaurante}
-            onRefreshRestaurant={refreshSession}
-          />
+          currentPlan === 'basico' ? (
+            <PlanoBloqueadoView
+              tabName="promocoes"
+              onNavigateToPlanos={() => setActiveTab('planos')}
+            />
+          ) : (
+            <PromocoesFidelidadeView
+              restaurant={restaurante}
+              onRefreshRestaurant={refreshSession}
+            />
+          )
         ) : activeTab === 'configuracoes' && currentUser ? (
           <ConfiguracoesView
             user={currentUser}
             onRestaurantUpdated={updateRestaurante}
           />
         ) : activeTab === 'whatsapp' && currentUser ? (
-          <WhatsAppView user={currentUser} />
+          currentPlan === 'basico' ? (
+            <PlanoBloqueadoView
+              tabName="whatsapp"
+              onNavigateToPlanos={() => setActiveTab('planos')}
+            />
+          ) : (
+            <WhatsAppView user={currentUser} />
+          )
+        ) : activeTab === 'planos' ? (
+          <PlanosView
+            currentPlan={currentPlan}
+            onSelectPlan={handleSelectPlan}
+          />
         ) : null}
       </div>
 
