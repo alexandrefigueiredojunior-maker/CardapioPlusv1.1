@@ -110,6 +110,25 @@ function AppContent() {
   const [activeTab, setActiveTab] = useState<ActiveTab>('pedidos');
   const [orderSubTab, setOrderSubTab] = useState<OrderSubTab>('andamento');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [isSidebarCollapsed, setIsSidebarCollapsed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('cardapio_sidebar_collapsed') === 'true';
+    } catch {
+      return false;
+    }
+  });
+
+  const handleToggleSidebar = () => {
+    setIsSidebarCollapsed((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('cardapio_sidebar_collapsed', String(next));
+      } catch {
+        // Ignora erro
+      }
+      return next;
+    });
+  };
 
   // Plano de Assinatura ('plus' ou 'basico')
   // Inicializa com o valor persistido no localStorage (caso exista) como fallback imediato
@@ -674,6 +693,8 @@ function AppContent() {
           onOpenPublicMenu={() => setIsViewingPublicMenu(true)}
           restaurantLogoUrl={restaurante?.logo_url || currentUser.restaurantLogoUrl}
           currentPlan={currentPlan}
+          isCollapsed={isSidebarCollapsed}
+          onToggleCollapse={handleToggleSidebar}
         />
       </div>
 
