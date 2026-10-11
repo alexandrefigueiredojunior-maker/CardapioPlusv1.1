@@ -563,6 +563,7 @@ function AppContent() {
           onLogout={handleLogout}
           ordersCount={activeOrdersCount}
           onOpenPublicMenu={() => setIsViewingPublicMenu(true)}
+          restaurantLogoUrl={restaurante?.logo_url || currentUser.restaurantLogoUrl}
         />
       </div>
 
@@ -583,6 +584,7 @@ function AppContent() {
               user={currentUser}
               onLogout={handleLogout}
               ordersCount={activeOrdersCount}
+              restaurantLogoUrl={restaurante?.logo_url || currentUser.restaurantLogoUrl}
               onOpenPublicMenu={() => {
                 setIsViewingPublicMenu(true);
                 setMobileMenuOpen(false);

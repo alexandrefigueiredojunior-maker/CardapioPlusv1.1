@@ -9,6 +9,7 @@ interface SidebarProps {
   onLogout: () => void;
   ordersCount: number;
   onOpenPublicMenu?: () => void;
+  restaurantLogoUrl?: string;
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
@@ -18,7 +19,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onLogout,
   ordersCount,
   onOpenPublicMenu,
+  restaurantLogoUrl,
 }) => {
+  const [imageError, setImageError] = React.useState(false);
+  const currentLogo = (!imageError && (restaurantLogoUrl || user.restaurantLogoUrl)) ? (restaurantLogoUrl || user.restaurantLogoUrl) : null;
+
+  // Reseta o erro se a URL mudar
+  React.useEffect(() => {
+    setImageError(false);
+  }, [restaurantLogoUrl, user.restaurantLogoUrl]);
   return (
     <aside className="w-64 bg-stone-900 text-stone-300 flex flex-col justify-between h-screen sticky top-0 border-r border-stone-800 select-none z-30">
       {/* Top Section: Brand Logo */}
@@ -173,9 +182,18 @@ export const Sidebar: React.FC<SidebarProps> = ({
       <div className="p-4 border-t border-stone-800 bg-stone-950/40">
         <div className="flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-9 h-9 rounded-full bg-stone-800 border border-stone-700 text-stone-200 font-semibold text-xs flex items-center justify-center flex-shrink-0">
-              {user.name.split(' ').map((n) => n[0]).slice(0, 2).join('')}
-            </div>
+            {currentLogo ? (
+              <img
+                src={currentLogo}
+                alt={user.restaurantName || 'Logo do Restaurante'}
+                onError={() => setImageError(true)}
+                className="w-9 h-9 rounded-full object-cover bg-stone-800 border border-stone-700 flex-shrink-0 shadow-xs"
+              />
+            ) : (
+              <div className="w-9 h-9 rounded-full bg-stone-800 border border-stone-700 text-stone-200 font-semibold text-xs flex items-center justify-center flex-shrink-0">
+                {user.name ? user.name.split(' ').map((n) => n[0]).slice(0, 2).join('') : user.restaurantName?.slice(0, 2).toUpperCase() || 'R'}
+              </div>
+            )}
             <div className="min-w-0">
               <div className="text-xs font-semibold text-stone-200 truncate">
                 {user.restaurantName}
