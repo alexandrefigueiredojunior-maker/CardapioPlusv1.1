@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { Tag, Sparkles, Award, Gift, Users, RefreshCw } from 'lucide-react';
+import { useRestaurant } from '../../context/RestaurantContext';
 import { Restaurante, Cupom, PromocaoAcumulo, PromocaoProgressoCliente, RecompensaFidelidade, ClienteResumoFidelidade } from '../../types';
 import {
   fetchAdminCupons,
@@ -30,7 +31,7 @@ import { ClientesFidelidadeTab } from './ClientesFidelidadeTab';
 
 interface PromocoesFidelidadeViewProps {
   restaurant: Restaurante | null;
-  onRefreshRestaurant?: () => void;
+  onRefreshRestaurant?: (options?: { background?: boolean }) => void;
 }
 
 type PromoSubTab = 'cupons' | 'promocoes' | 'fidelidade' | 'recompensas' | 'clientes';
@@ -39,6 +40,7 @@ export const PromocoesFidelidadeView: React.FC<PromocoesFidelidadeViewProps> = (
   restaurant,
   onRefreshRestaurant,
 }) => {
+  const { updateRestaurante } = useRestaurant();
   const [activeSubTab, setActiveSubTab] = useState<PromoSubTab>('cupons');
 
   // Dados
@@ -194,8 +196,17 @@ export const PromocoesFidelidadeView: React.FC<PromocoesFidelidadeViewProps> = (
     regras_fidelidade?: string;
   }) => {
     await updateRestauranteFidelidadeConfig(restauranteId, params);
+    if (restaurant) {
+      updateRestaurante({
+        ...restaurant,
+        fidelidade_ativa: params.fidelidade_ativa,
+        pontos_por_real: params.pontos_por_real,
+        pontos_boas_vindas: params.pontos_boas_vindas,
+        regras_fidelidade: params.regras_fidelidade,
+      });
+    }
     if (onRefreshRestaurant) {
-      onRefreshRestaurant();
+      onRefreshRestaurant({ background: true } as any);
     }
   };
 

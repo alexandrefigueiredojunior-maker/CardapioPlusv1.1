@@ -35,7 +35,13 @@ export const FidelidadeConfigTab: React.FC<FidelidadeConfigTabProps> = ({
           'A cada R$ 1,00 em compras finalizadas você acumula 1 ponto de fidelidade. Troque seus pontos por cupons e recompensas exclusivas!'
       );
     }
-  }, [restaurant]);
+  }, [
+    restaurant?.id,
+    restaurant?.fidelidade_ativa,
+    restaurant?.pontos_por_real,
+    restaurant?.pontos_boas_vindas,
+    restaurant?.regras_fidelidade,
+  ]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
