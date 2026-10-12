@@ -194,11 +194,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
           )}
         </button>
 
-        {/* 4. Promoções & Fidelidade */}
+        {/* 4. Cupons & Fidelidade */}
         <button
           type="button"
           onClick={() => onTabChange('promocoes')}
-          title={isCollapsed ? (currentPlan === 'basico' ? 'Promoções & Fidelidade (Bloqueado no Plano Básico)' : 'Promoções & Fidelidade') : undefined}
+          title={isCollapsed ? (currentPlan === 'basico' ? 'Cupons & Fidelidade (Bloqueado no Plano Básico)' : 'Cupons & Fidelidade') : undefined}
           className={`w-full flex items-center ${
             isCollapsed ? 'justify-center p-2.5' : 'justify-between px-3.5 py-2.5'
           } rounded-xl text-sm font-medium transition-colors cursor-pointer relative ${
@@ -209,7 +209,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         >
           <div className={`flex items-center ${isCollapsed ? 'justify-center' : 'gap-3'}`}>
             <Gift className={`w-5 h-5 flex-shrink-0 ${activeTab === 'promocoes' ? 'text-white' : 'text-stone-400'}`} />
-            {!isCollapsed && <span>Promoções & Fidelidade</span>}
+            {!isCollapsed && <span>Cupons & Fidelidade</span>}
           </div>
           {currentPlan === 'basico' && (
             <span

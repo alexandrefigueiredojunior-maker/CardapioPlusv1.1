@@ -753,7 +753,7 @@ function AppContent() {
               : activeTab === 'clientes'
               ? 'Clientes'
               : activeTab === 'promocoes'
-              ? 'Promoções'
+              ? 'Cupons & Fidelidade'
               : activeTab === 'whatsapp'
               ? 'WhatsApp'
               : 'Painel'

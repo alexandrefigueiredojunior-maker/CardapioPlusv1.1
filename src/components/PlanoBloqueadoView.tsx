@@ -14,7 +14,7 @@ const TAB_TITLES: Record<string, { title: string; desc: string }> = {
     desc: 'O cadastro de clientes, análise de ticket médio e histórico de compras estão disponíveis exclusivamente no Plano Plus.',
   },
   promocoes: {
-    title: 'Promoções & Fidelidade',
+    title: 'Cupons & Fidelidade',
     desc: 'O programa de pontos, cupons de desconto e campanhas promocionais estão disponíveis exclusivamente no Plano Plus.',
   },
   whatsapp: {
