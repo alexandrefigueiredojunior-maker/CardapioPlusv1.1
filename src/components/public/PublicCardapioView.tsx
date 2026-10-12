@@ -2967,64 +2967,66 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
                 )}
               </div>
 
-              {/* CARD DE FIDELIDADE & PONTOS */}
-              <div className="bg-gradient-to-br from-amber-500 via-orange-500 to-orange-600 rounded-2xl p-4 text-white shadow-md space-y-3 relative overflow-hidden">
-                <div className="absolute top-0 right-0 -mt-2 -mr-2 w-24 h-24 bg-white/10 rounded-full blur-lg" />
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <div className="w-9 h-9 rounded-xl bg-white/20 backdrop-blur-xs flex items-center justify-center">
-                      <Award className="w-5 h-5 text-white" />
+              {/* CARD DE FIDELIDADE & PONTOS (Visível apenas se o Programa de Pontos estiver ativado) */}
+              {Boolean(restaurante?.fidelidade_ativa) && (
+                <div className="bg-gradient-to-br from-amber-500 via-orange-500 to-orange-600 rounded-2xl p-4 text-white shadow-md space-y-3 relative overflow-hidden">
+                  <div className="absolute top-0 right-0 -mt-2 -mr-2 w-24 h-24 bg-white/10 rounded-full blur-lg" />
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      <div className="w-9 h-9 rounded-xl bg-white/20 backdrop-blur-xs flex items-center justify-center">
+                        <Award className="w-5 h-5 text-white" />
+                      </div>
+                      <div>
+                        <p className="text-[10px] font-semibold text-amber-100 uppercase tracking-wider">
+                          Clube de Vantagens
+                        </p>
+                        <h3 className="text-sm font-bold text-white">
+                          {customerProfile?.nome || customerName || 'Cliente Life Food'}
+                        </h3>
+                      </div>
                     </div>
+                    <span className="text-[11px] bg-white/20 px-2.5 py-0.5 rounded-full font-bold">
+                      {(customerProfile?.pontos_fidelidade || 0) >= 500
+                        ? 'Nível Ouro 👑'
+                        : (customerProfile?.pontos_fidelidade || 0) >= 200
+                        ? 'Nível Prata ⭐'
+                        : 'Nível Bronze 🥉'}
+                    </span>
+                  </div>
+
+                  <div className="bg-black/15 backdrop-blur-xs rounded-xl p-3 flex items-center justify-between">
                     <div>
-                      <p className="text-[10px] font-semibold text-amber-100 uppercase tracking-wider">
-                        Clube de Vantagens
+                      <p className="text-[11px] text-amber-100">Seu saldo de pontos</p>
+                      <p className="text-2xl font-black text-white tracking-tight">
+                        {customerProfile?.pontos_fidelidade ?? 0}{' '}
+                        <span className="text-xs font-normal text-amber-200">pontos</span>
                       </p>
-                      <h3 className="text-sm font-bold text-white">
-                        {customerProfile?.nome || customerName || 'Cliente Life Food'}
-                      </h3>
+                    </div>
+                    <div className="text-right text-[10px] text-amber-100 max-w-[130px] leading-tight">
+                      Ganhe 1 ponto a cada R$ 1,00 gasto neste restaurante
                     </div>
                   </div>
-                  <span className="text-[11px] bg-white/20 px-2.5 py-0.5 rounded-full font-bold">
-                    {(customerProfile?.pontos_fidelidade || 0) >= 500
-                      ? 'Nível Ouro 👑'
-                      : (customerProfile?.pontos_fidelidade || 0) >= 200
-                      ? 'Nível Prata ⭐'
-                      : 'Nível Bronze 🥉'}
-                  </span>
-                </div>
 
-                <div className="bg-black/15 backdrop-blur-xs rounded-xl p-3 flex items-center justify-between">
-                  <div>
-                    <p className="text-[11px] text-amber-100">Seu saldo de pontos</p>
-                    <p className="text-2xl font-black text-white tracking-tight">
-                      {customerProfile?.pontos_fidelidade ?? 0}{' '}
-                      <span className="text-xs font-normal text-amber-200">pontos</span>
-                    </p>
-                  </div>
-                  <div className="text-right text-[10px] text-amber-100 max-w-[130px] leading-tight">
-                    Ganhe 1 ponto a cada R$ 1,00 gasto neste restaurante
+                  <div className="grid grid-cols-2 gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => setIsRewardsModalOpen(true)}
+                      className="py-2 px-3 rounded-xl bg-white text-orange-700 font-bold text-xs flex items-center justify-center gap-1.5 shadow-xs hover:bg-amber-50 transition cursor-pointer"
+                    >
+                      <Gift className="w-3.5 h-3.5" />
+                      <span>Ver Recompensas</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setIsHistoryModalOpen(true)}
+                      className="py-2 px-3 rounded-xl bg-white/20 hover:bg-white/30 text-white font-bold text-xs flex items-center justify-center gap-1.5 transition cursor-pointer"
+                    >
+                      <Sparkles className="w-3.5 h-3.5" />
+                      <span>Extrato de Pontos</span>
+                    </button>
                   </div>
                 </div>
-
-                <div className="grid grid-cols-2 gap-2 pt-1">
-                  <button
-                    type="button"
-                    onClick={() => setIsRewardsModalOpen(true)}
-                    className="py-2 px-3 rounded-xl bg-white text-orange-700 font-bold text-xs flex items-center justify-center gap-1.5 shadow-xs hover:bg-amber-50 transition cursor-pointer"
-                  >
-                    <Gift className="w-3.5 h-3.5" />
-                    <span>Ver Recompensas</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setIsHistoryModalOpen(true)}
-                    className="py-2 px-3 rounded-xl bg-white/20 hover:bg-white/30 text-white font-bold text-xs flex items-center justify-center gap-1.5 transition cursor-pointer"
-                  >
-                    <Sparkles className="w-3.5 h-3.5" />
-                    <span>Extrato de Pontos</span>
-                  </button>
-                </div>
-              </div>
+              )}
 
               {/* CUPONS DE DESCONTO DISPONÍVEIS */}
               <div className="bg-white rounded-2xl p-4 border border-stone-200 shadow-xs space-y-3">
