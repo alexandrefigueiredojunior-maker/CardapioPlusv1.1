@@ -85,6 +85,7 @@ import {
   updateCustomerAddress,
   parseCustomerAddress,
   formatAddressObjectToString,
+  syncAndReconcileCustomerFidelidade,
 } from '../../lib/supabase';
 import {
   formatPhoneNumber,
@@ -756,6 +757,20 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
         telefone: validation.cleanPhone,
         nome: name || customerName || 'Cliente',
       });
+      // Reconciliar pontos retroativos de pedidos anteriores se a fidelidade estiver ativa
+      if (restaurante?.fidelidade_ativa && profile?.id && !profile.id.startsWith('local-')) {
+        try {
+          const recon = await syncAndReconcileCustomerFidelidade(restaurante.id, profile.id);
+          if (recon.addedPoints > 0 || recon.currentBalance !== profile.pontos_fidelidade) {
+            profile.pontos = recon.currentBalance;
+            profile.pontos_saldo = recon.currentBalance;
+            profile.pontos_fidelidade = recon.currentBalance;
+          }
+        } catch (rErr) {
+          console.warn('Aviso ao conciliar pontos de fidelidade:', rErr);
+        }
+      }
+
       lastSyncedKeyRef.current = syncKey;
       setCustomerProfile(profile);
       const profileAddr = parseCustomerAddress(profile.endereco_entrega || profile.enderecoEntrega);
@@ -822,7 +837,7 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
     }
     if (activeNavTab === 'perfil') {
       if (customerPhone) {
-        syncCustomerData(customerPhone, customerName);
+        syncCustomerData(customerPhone, customerName, true);
       }
       if (customerProfile?.id) {
         loadCustomerPontosHistory();
@@ -1631,6 +1646,7 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
       // Atualizar pedidos do cliente em background e recarregar saldo de pontos forçado
       loadCustomerOrdersList(phoneVal.cleanPhone);
       syncCustomerData(phoneVal.cleanPhone, nameVal.cleanName, true);
+      loadCustomerPontosHistory();
     } catch (err: any) {
       console.error('Erro ao enviar pedido:', err);
       setCheckoutError(err?.message || 'Falha ao processar o pedido. Tente novamente.');

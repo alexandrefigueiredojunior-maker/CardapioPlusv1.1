@@ -212,3 +212,199 @@ CREATE POLICY "Leitura pública de progresso de promoções" ON public.promocao_
 DROP POLICY IF EXISTS "Gestão de progresso de promoções por membros do restaurante" ON public.promocao_progresso_clientes;
 CREATE POLICY "Gestão de progresso de promoções por membros do restaurante" ON public.promocao_progresso_clientes FOR ALL TO authenticated USING (public.pode_acessar_restaurante(restaurante_id));
 `;
+
+/**
+ * Script SQL focado na atualização das RPCs de fidelidade e crédito retroativo de pontos no Supabase.
+ */
+export const FIDELIDADE_ATUALIZACAO_RPC_SQL = `-- ==============================================================================
+-- CORREÇÃO E ATIVAÇÃO COMPLETA DO PROGRAMA DE PONTOS DE FIDELIDADE (SUPABASE)
+-- Execute este script no SQL Editor do Supabase do seu projeto.
+-- ==============================================================================
+
+-- 1. Garantir colunas necessárias na tabela restaurantes
+ALTER TABLE public.restaurantes
+  ADD COLUMN IF NOT EXISTS fidelidade_ativa BOOLEAN NOT NULL DEFAULT FALSE,
+  ADD COLUMN IF NOT EXISTS pontos_por_real NUMERIC(10,2) NOT NULL DEFAULT 1.00,
+  ADD COLUMN IF NOT EXISTS pontos_boas_vindas INTEGER NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS regras_fidelidade TEXT;
+
+-- 2. Garantir colunas necessárias na tabela clientes
+ALTER TABLE public.clientes
+  ADD COLUMN IF NOT EXISTS pontos_saldo INTEGER NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS total_pedidos INTEGER NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS total_gasto NUMERIC(10,2) NOT NULL DEFAULT 0.00;
+
+-- 3. Garantir tabela de histórico de pontos
+CREATE TABLE IF NOT EXISTS public.pontos_historico (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  restaurante_id UUID NOT NULL REFERENCES public.restaurantes(id) ON DELETE CASCADE,
+  cliente_id UUID NOT NULL REFERENCES public.clientes(id) ON DELETE CASCADE,
+  pedido_id UUID REFERENCES public.pedidos(id) ON DELETE SET NULL,
+  pontos INTEGER NOT NULL,
+  tipo VARCHAR(30) NOT NULL DEFAULT 'ganho_pedido',
+  descricao TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_pontos_historico_cliente ON public.pontos_historico(restaurante_id, cliente_id);
+CREATE INDEX IF NOT EXISTS idx_pontos_historico_pedido ON public.pontos_historico(pedido_id);
+
+ALTER TABLE public.pontos_historico ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "Leitura de histórico de pontos" ON public.pontos_historico;
+CREATE POLICY "Leitura de histórico de pontos" ON public.pontos_historico FOR SELECT TO public USING (TRUE);
+
+DROP POLICY IF EXISTS "Inserção de pontos no fluxo de pedidos" ON public.pontos_historico;
+CREATE POLICY "Inserção de pontos no fluxo de pedidos" ON public.pontos_historico FOR INSERT TO public WITH CHECK (TRUE);
+
+-- 4. RPC atualizada: find_or_create_public_customer com busca resiliente por telefone
+CREATE OR REPLACE FUNCTION public.find_or_create_public_customer(
+  p_restaurante_id UUID,
+  p_empresa_id UUID DEFAULT NULL,
+  p_nome TEXT DEFAULT NULL,
+  p_telefone TEXT DEFAULT NULL
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+  v_empresa_id UUID := p_empresa_id;
+  v_clean_phone TEXT;
+  v_clean_name TEXT;
+  v_cliente RECORD;
+BEGIN
+  v_clean_phone := regexp_replace(COALESCE(p_telefone, ''), '\D', '', 'g');
+  IF LENGTH(v_clean_phone) < 10 OR LENGTH(v_clean_phone) > 13 THEN
+    RAISE EXCEPTION 'Telefone inválido. Informe DDD + número.';
+  END IF;
+
+  IF v_empresa_id IS NULL THEN
+    SELECT empresa_id INTO v_empresa_id
+    FROM public.restaurantes
+    WHERE id = p_restaurante_id;
+  END IF;
+
+  IF v_empresa_id IS NULL THEN
+    RAISE EXCEPTION 'Restaurante não encontrado ou inválido';
+  END IF;
+
+  v_clean_name := TRIM(COALESCE(p_nome, 'Cliente'));
+  IF v_clean_name = '' THEN
+    v_clean_name := 'Cliente';
+  END IF;
+
+  -- Buscar por telefone normalizado
+  SELECT * INTO v_cliente
+  FROM public.clientes
+  WHERE restaurante_id = p_restaurante_id
+    AND (
+      regexp_replace(COALESCE(telefone, ''), '\D', '', 'g') = v_clean_phone
+      OR telefone = v_clean_phone
+      OR telefone = p_telefone
+    )
+  ORDER BY created_at ASC
+  LIMIT 1;
+
+  IF v_cliente.id IS NOT NULL THEN
+    IF v_clean_name <> 'Cliente' AND LENGTH(v_clean_name) > LENGTH(COALESCE(v_cliente.nome, '')) THEN
+      UPDATE public.clientes
+      SET nome = v_clean_name, updated_at = NOW()
+      WHERE id = v_cliente.id;
+      v_cliente.nome := v_clean_name;
+    END IF;
+  ELSE
+    INSERT INTO public.clientes (
+      empresa_id,
+      restaurante_id,
+      nome,
+      telefone,
+      pontos_saldo,
+      total_pedidos,
+      total_gasto,
+      has_password
+    )
+    VALUES (
+      v_empresa_id,
+      p_restaurante_id,
+      v_clean_name,
+      v_clean_phone,
+      0,
+      0,
+      0.00,
+      FALSE
+    )
+    RETURNING * INTO v_cliente;
+  END IF;
+
+  RETURN jsonb_build_object(
+    'id', v_cliente.id,
+    'empresa_id', v_cliente.empresa_id,
+    'restaurante_id', v_cliente.restaurante_id,
+    'nome', v_cliente.nome,
+    'telefone', v_cliente.telefone,
+    'email', v_cliente.email,
+    'documento', v_cliente.documento,
+    'pontos_saldo', COALESCE(v_cliente.pontos_saldo, 0),
+    'total_pedidos', COALESCE(v_cliente.total_pedidos, 0),
+    'total_gasto', COALESCE(v_cliente.total_gasto, 0.00),
+    'has_password', COALESCE(v_cliente.has_password, FALSE),
+    'created_at', v_cliente.created_at
+  );
+END;
+$$;
+
+GRANT EXECUTE ON FUNCTION public.find_or_create_public_customer(UUID, UUID, TEXT, TEXT) TO anon, authenticated, service_role;
+
+-- 5. Atualizar retroativamente os pontos dos pedidos já realizados
+DO $$
+DECLARE
+  r_rest RECORD;
+  r_ped RECORD;
+  v_pts INTEGER;
+BEGIN
+  FOR r_rest IN 
+    SELECT id, COALESCE(pontos_por_real, 1.00) as p_real 
+    FROM public.restaurantes 
+    WHERE fidelidade_ativa = TRUE
+  LOOP
+    FOR r_ped IN
+      SELECT p.id, p.cliente_id, p.valor_subtotal, p.codigo_pedido
+      FROM public.pedidos p
+      WHERE p.restaurante_id = r_rest.id
+        AND p.cliente_id IS NOT NULL
+        AND p.status <> 'cancelado'
+        AND NOT EXISTS (
+          SELECT 1 FROM public.pontos_historico ph 
+          WHERE ph.pedido_id = p.id
+        )
+    LOOP
+      v_pts := FLOOR(COALESCE(r_ped.valor_subtotal, 0) * r_rest.p_real)::INTEGER;
+      IF v_pts > 0 THEN
+        INSERT INTO public.pontos_historico (
+          restaurante_id,
+          cliente_id,
+          pedido_id,
+          pontos,
+          tipo,
+          descricao
+        ) VALUES (
+          r_rest.id,
+          r_ped.cliente_id,
+          r_ped.id,
+          v_pts,
+          'ganho_pedido',
+          'Pontos retroativos do pedido #' || COALESCE(r_ped.codigo_pedido, '')
+        );
+
+        UPDATE public.clientes
+        SET pontos_saldo = COALESCE(pontos_saldo, 0) + v_pts,
+            updated_at = NOW()
+        WHERE id = r_ped.cliente_id;
+      END IF;
+    END LOOP;
+  END LOOP;
+END;
+$$;
+`;

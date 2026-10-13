@@ -2278,6 +2278,242 @@ export async function fetchRestaurantOriginData(restauranteId: string): Promise<
 }
 
 /**
+ * Garante que os pontos de fidelidade de um pedido público sejam calculados e creditados com segurança,
+ * de forma estritamente idempotente (não duplica caso a RPC do banco já tenha gravado o registro).
+ */
+export async function ensureOrderFidelityPoints(params: {
+  restauranteId: string;
+  pedidoId: string;
+  clienteId?: string | null;
+  clienteTelefone?: string | null;
+  clienteNome?: string | null;
+  subtotal: number;
+  codigoPedido?: string;
+}): Promise<number> {
+  if (!supabase || !params.restauranteId || !params.pedidoId || params.subtotal <= 0) {
+    return 0;
+  }
+
+  try {
+    // 1. Checar se fidelidade está ativa no restaurante
+    const { data: restFid, error: restErr } = await supabase
+      .from('restaurantes')
+      .select('fidelidade_ativa, pontos_por_real, pontos_boas_vindas')
+      .eq('id', params.restauranteId)
+      .maybeSingle();
+
+    if (restErr || !restFid || !restFid.fidelidade_ativa) {
+      return 0;
+    }
+
+    // 2. Verificar se este pedido já pontuou em pontos_historico (idempotência)
+    const { data: existingHist } = await supabase
+      .from('pontos_historico')
+      .select('id, pontos')
+      .eq('pedido_id', params.pedidoId)
+      .maybeSingle();
+
+    if (existingHist && existingHist.id) {
+      return Number(existingHist.pontos || 0);
+    }
+
+    // 3. Resolver clienteId
+    let resolvedClienteId = params.clienteId;
+    const cleanPhone = (params.clienteTelefone || '').replace(/\D/g, '');
+
+    if (!resolvedClienteId && cleanPhone) {
+      const { data: cliRow } = await supabase
+        .from('clientes')
+        .select('id')
+        .eq('restaurante_id', params.restauranteId)
+        .or(`telefone.eq.${cleanPhone},telefone.eq.${params.clienteTelefone}`)
+        .limit(1)
+        .maybeSingle();
+
+      if (cliRow?.id) {
+        resolvedClienteId = cliRow.id;
+      }
+    }
+
+    if (!resolvedClienteId) {
+      return 0;
+    }
+
+    const pPorReal = Number(restFid.pontos_por_real != null ? restFid.pontos_por_real : 1);
+    const ptsGanhos = Math.floor(params.subtotal * pPorReal);
+
+    if (ptsGanhos <= 0) {
+      return 0;
+    }
+
+    const codStr = params.codigoPedido ? ` #${params.codigoPedido}` : '';
+
+    // 4. Inserir em pontos_historico
+    const { error: histErr } = await supabase.from('pontos_historico').insert({
+      restaurante_id: params.restauranteId,
+      cliente_id: resolvedClienteId,
+      pedido_id: params.pedidoId,
+      pontos: ptsGanhos,
+      tipo: 'ganho_pedido',
+      descricao: `Pontos ganhos com o pedido${codStr}`,
+    });
+
+    if (histErr) {
+      console.warn('Aviso ao inserir pontos_historico:', histErr);
+    }
+
+    // 5. Atualizar saldo em clientes
+    const { data: curCli } = await supabase
+      .from('clientes')
+      .select('pontos_saldo')
+      .eq('id', resolvedClienteId)
+      .maybeSingle();
+
+    const curBalance = Number(curCli?.pontos_saldo || 0);
+    const newBalance = curBalance + ptsGanhos;
+
+    await supabase
+      .from('clientes')
+      .update({
+        pontos_saldo: newBalance,
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', resolvedClienteId);
+
+    return ptsGanhos;
+  } catch (err) {
+    console.warn('Aviso ao garantir pontos de fidelidade do pedido:', err);
+    return 0;
+  }
+}
+
+/**
+ * Reconcilia e credita retroativamente pontos de pedidos anteriores de um cliente que não haviam sido pontuados
+ * devido a funções legadas no banco, restaurando o saldo correto e exibindo-o na tela.
+ */
+export async function syncAndReconcileCustomerFidelidade(
+  restauranteId: string,
+  clienteId: string
+): Promise<{ addedPoints: number; currentBalance: number }> {
+  if (!supabase || !restauranteId || !clienteId) {
+    return { addedPoints: 0, currentBalance: 0 };
+  }
+
+  try {
+    const { data: restFid } = await supabase
+      .from('restaurantes')
+      .select('fidelidade_ativa, pontos_por_real, pontos_boas_vindas')
+      .eq('id', restauranteId)
+      .maybeSingle();
+
+    if (!restFid || !restFid.fidelidade_ativa) {
+      const { data: curCli } = await supabase
+        .from('clientes')
+        .select('pontos_saldo')
+        .eq('id', clienteId)
+        .maybeSingle();
+      return { addedPoints: 0, currentBalance: Number(curCli?.pontos_saldo || 0) };
+    }
+
+    const pPorReal = Number(restFid.pontos_por_real != null ? restFid.pontos_por_real : 1);
+    const pontosBoasVindas = Number(restFid.pontos_boas_vindas || 0);
+
+    // Buscar histórico existente de pontos do cliente
+    const { data: existingHist } = await supabase
+      .from('pontos_historico')
+      .select('pedido_id, tipo, pontos')
+      .eq('restaurante_id', restauranteId)
+      .eq('cliente_id', clienteId);
+
+    const creditedOrderIds = new Set(
+      (existingHist || [])
+        .map((h) => h.pedido_id)
+        .filter((id): id is string => Boolean(id))
+    );
+
+    const hasWelcomeBonus = (existingHist || []).some((h) => h.tipo === 'bonus_boas_vindas');
+
+    // Buscar pedidos realizados pelo cliente neste restaurante que não foram cancelados
+    const { data: orders } = await supabase
+      .from('pedidos')
+      .select('id, codigo_pedido, valor_subtotal, status, created_at')
+      .eq('restaurante_id', restauranteId)
+      .eq('cliente_id', clienteId)
+      .neq('status', 'cancelado');
+
+    let totalPointsToAdd = 0;
+    const itemsToInsert: any[] = [];
+
+    // Checar bônus de boas-vindas se configurado e nunca concedido
+    if (pontosBoasVindas > 0 && !hasWelcomeBonus && orders && orders.length > 0) {
+      totalPointsToAdd += pontosBoasVindas;
+      itemsToInsert.push({
+        restaurante_id: restauranteId,
+        cliente_id: clienteId,
+        pedido_id: null,
+        pontos: pontosBoasVindas,
+        tipo: 'bonus_boas_vindas',
+        descricao: 'Bônus de boas-vindas pelo cadastro no programa',
+      });
+    }
+
+    // Processar pedidos que ainda não pontuaram
+    if (orders && orders.length > 0) {
+      for (const order of orders) {
+        if (!creditedOrderIds.has(order.id)) {
+          const subtotal = Number(order.valor_subtotal || 0);
+          const pts = Math.floor(subtotal * pPorReal);
+          if (pts > 0) {
+            totalPointsToAdd += pts;
+            itemsToInsert.push({
+              restaurante_id: restauranteId,
+              cliente_id: clienteId,
+              pedido_id: order.id,
+              pontos: pts,
+              tipo: 'ganho_pedido',
+              descricao: `Pontos ganhos com o pedido ${order.codigo_pedido ? `#${order.codigo_pedido}` : ''}`.trim(),
+            });
+          }
+        }
+      }
+    }
+
+    if (itemsToInsert.length > 0) {
+      await supabase.from('pontos_historico').insert(itemsToInsert);
+
+      const { data: curCli } = await supabase
+        .from('clientes')
+        .select('pontos_saldo')
+        .eq('id', clienteId)
+        .maybeSingle();
+
+      const newBalance = Number(curCli?.pontos_saldo || 0) + totalPointsToAdd;
+
+      await supabase
+        .from('clientes')
+        .update({
+          pontos_saldo: newBalance,
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', clienteId);
+
+      return { addedPoints: totalPointsToAdd, currentBalance: newBalance };
+    }
+
+    const { data: curCli } = await supabase
+      .from('clientes')
+      .select('pontos_saldo')
+      .eq('id', clienteId)
+      .maybeSingle();
+
+    return { addedPoints: 0, currentBalance: Number(curCli?.pontos_saldo || 0) };
+  } catch (err) {
+    console.warn('Aviso ao conciliar pontos de fidelidade do cliente:', err);
+    return { addedPoints: 0, currentBalance: 0 };
+  }
+}
+
+/**
  * Cria o pedido público do cliente final com cálculo seguro de subtotal, desconto e taxa de entrega,
  * garantindo que o cliente pertença estritamente ao restaurante do pedido.
  * Utiliza prioritariamente a RPC SECURITY DEFINER 'criar_pedido_publico' para permitir checkout 100% anônimo.
@@ -2297,6 +2533,7 @@ export async function createPublicOrder(params: CreatePublicOrderParams): Promis
   // 1. Tentar criação via RPC SECURITY DEFINER (Fluxo 100% autônomo, anônimo e atômico)
   const rpcPayload = {
     restaurante_id: params.restauranteId,
+    cliente_id: params.clienteId || null,
     cliente_nome: cleanName || params.customerName || 'Cliente',
     cliente_telefone: cleanPhone || params.customerPhone,
     tipo_entrega: params.deliveryType,
@@ -2343,7 +2580,7 @@ export async function createPublicOrder(params: CreatePublicOrderParams): Promis
     });
 
     if (!rpcErr && rpcResult && rpcResult.id) {
-      return mapDbOrderToAppOrder({
+      const createdOrder = mapDbOrderToAppOrder({
         ...rpcResult,
         pedido_itens: (rpcPayload.itens || []).map((i: any) => ({
           id: `item-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
@@ -2358,6 +2595,23 @@ export async function createPublicOrder(params: CreatePublicOrderParams): Promis
           })),
         })),
       });
+
+      // Garantir crédito imediato de pontos de fidelidade (garantia dupla mesmo se a RPC do banco for legada)
+      try {
+        await ensureOrderFidelityPoints({
+          restauranteId: params.restauranteId,
+          pedidoId: createdOrder.id,
+          clienteId: rpcResult.cliente_id || params.clienteId || null,
+          clienteTelefone: cleanPhone || params.customerPhone,
+          clienteNome: cleanName || params.customerName,
+          subtotal: createdOrder.subtotal,
+          codigoPedido: createdOrder.orderNumber,
+        });
+      } catch (fidErr) {
+        console.warn('Aviso ao garantir pontos após RPC de pedido:', fidErr);
+      }
+
+      return createdOrder;
     }
 
     if (rpcErr) {
@@ -2685,6 +2939,18 @@ export async function findOrCreateCustomerByPhone(params: {
     });
 
     if (!rpcErr && rpcCli && rpcCli.id) {
+      let pontosSaldo = Number(rpcCli.pontos_saldo || 0);
+      try {
+        const { data: dbCli } = await supabase
+          .from('clientes')
+          .select('pontos_saldo')
+          .eq('id', rpcCli.id)
+          .maybeSingle();
+        if (dbCli?.pontos_saldo != null) {
+          pontosSaldo = Number(dbCli.pontos_saldo);
+        }
+      } catch {}
+
       const parsedAddress = parseCustomerAddress(rpcCli.endereco_entrega || rpcCli.enderecoEntrega);
       return {
         id: rpcCli.id,
@@ -2694,9 +2960,9 @@ export async function findOrCreateCustomerByPhone(params: {
         telefone: rpcCli.telefone || cleanPhone,
         email: rpcCli.email || undefined,
         documento: rpcCli.documento || undefined,
-        pontos: Number(rpcCli.pontos_saldo || 0),
-        pontos_saldo: Number(rpcCli.pontos_saldo || 0),
-        pontos_fidelidade: Number(rpcCli.pontos_saldo || 0),
+        pontos: pontosSaldo,
+        pontos_saldo: pontosSaldo,
+        pontos_fidelidade: pontosSaldo,
         hasPassword: Boolean(rpcCli.has_password),
         has_password: Boolean(rpcCli.has_password),
         totalPedidos: Number(rpcCli.total_pedidos || 0),
@@ -2721,6 +2987,18 @@ export async function findOrCreateCustomerByPhone(params: {
     });
 
     if (!rpcErr2 && rpcCli2 && rpcCli2.id) {
+      let pontosSaldo = Number(rpcCli2.pontos_saldo || 0);
+      try {
+        const { data: dbCli } = await supabase
+          .from('clientes')
+          .select('pontos_saldo')
+          .eq('id', rpcCli2.id)
+          .maybeSingle();
+        if (dbCli?.pontos_saldo != null) {
+          pontosSaldo = Number(dbCli.pontos_saldo);
+        }
+      } catch {}
+
       const parsedAddress = parseCustomerAddress(rpcCli2.endereco_entrega || rpcCli2.enderecoEntrega);
       return {
         id: rpcCli2.id,
@@ -2730,9 +3008,9 @@ export async function findOrCreateCustomerByPhone(params: {
         telefone: rpcCli2.telefone || cleanPhone,
         email: rpcCli2.email || undefined,
         documento: rpcCli2.documento || undefined,
-        pontos: Number(rpcCli2.pontos_saldo || 0),
-        pontos_saldo: Number(rpcCli2.pontos_saldo || 0),
-        pontos_fidelidade: Number(rpcCli2.pontos_saldo || 0),
+        pontos: pontosSaldo,
+        pontos_saldo: pontosSaldo,
+        pontos_fidelidade: pontosSaldo,
         hasPassword: Boolean(rpcCli2.has_password),
         has_password: Boolean(rpcCli2.has_password),
         totalPedidos: Number(rpcCli2.total_pedidos || 0),
@@ -2748,7 +3026,46 @@ export async function findOrCreateCustomerByPhone(params: {
     console.warn('Aviso na RPC obter_ou_criar_cliente_publico:', rpcErr2);
   }
 
-  // 3. Fallback seguro sem executar queries diretas que violem RLS ou causem duplicações
+  // 3. Fallback de busca direta na tabela clientes pelo restaurante e telefone
+  try {
+    const { data: dbCli } = await supabase
+      .from('clientes')
+      .select('*')
+      .eq('restaurante_id', params.restauranteId)
+      .or(`telefone.eq.${cleanPhone},telefone.eq.${params.telefone}`)
+      .order('created_at', { ascending: false })
+      .limit(1)
+      .maybeSingle();
+
+    if (dbCli && dbCli.id) {
+      const parsedAddress = parseCustomerAddress(dbCli.endereco_entrega || dbCli.enderecoEntrega);
+      return {
+        id: dbCli.id,
+        empresaId: dbCli.empresa_id || params.empresaId,
+        restauranteId: dbCli.restaurante_id || params.restauranteId,
+        nome: dbCli.nome || cleanName || 'Cliente',
+        telefone: dbCli.telefone || cleanPhone,
+        email: dbCli.email || undefined,
+        documento: dbCli.documento || undefined,
+        pontos: Number(dbCli.pontos_saldo || 0),
+        pontos_saldo: Number(dbCli.pontos_saldo || 0),
+        pontos_fidelidade: Number(dbCli.pontos_saldo || 0),
+        hasPassword: Boolean(dbCli.has_password),
+        has_password: Boolean(dbCli.has_password),
+        totalPedidos: Number(dbCli.total_pedidos || 0),
+        total_pedidos: Number(dbCli.total_pedidos || 0),
+        totalGasto: Number(dbCli.total_gasto || 0),
+        total_gasto: Number(dbCli.total_gasto || 0),
+        endereco_entrega: parsedAddress,
+        enderecoEntrega: parsedAddress,
+        createdAt: dbCli.created_at || new Date().toISOString(),
+      };
+    }
+  } catch (cliLookupErr) {
+    console.warn('Aviso no fallback direto de clientes:', cliLookupErr);
+  }
+
+  // 4. Fallback final local
   return {
     id: `local-${params.restauranteId}-${cleanPhone}`,
     empresaId: params.empresaId,
