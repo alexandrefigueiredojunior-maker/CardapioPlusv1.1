@@ -2418,12 +2418,34 @@ export async function syncAndReconcileCustomerFidelidade(
     const pPorReal = Number(restFid.pontos_por_real != null ? restFid.pontos_por_real : 1);
     const pontosBoasVindas = Number(restFid.pontos_boas_vindas || 0);
 
-    // Buscar histórico existente de pontos do cliente
+    // Buscar cliente para verificar telefone e resolver possíveis cadastros duplicados com o mesmo número
+    const { data: curCliRow } = await supabase
+      .from('clientes')
+      .select('id, telefone, pontos_saldo')
+      .eq('id', clienteId)
+      .maybeSingle();
+
+    const cleanCliPhone = curCliRow?.telefone ? String(curCliRow.telefone).replace(/\D/g, '') : null;
+    let allMatchingClientIds: string[] = [clienteId];
+
+    if (cleanCliPhone && cleanCliPhone.length >= 10) {
+      const { data: dupClients } = await supabase
+        .from('clientes')
+        .select('id')
+        .eq('restaurante_id', restauranteId)
+        .or(`telefone.eq.${cleanCliPhone},telefone.eq.${curCliRow?.telefone}`);
+
+      if (dupClients && dupClients.length > 0) {
+        allMatchingClientIds = Array.from(new Set([clienteId, ...dupClients.map((c: any) => c.id)]));
+      }
+    }
+
+    // Buscar histórico existente de pontos do cliente em todos os IDs vinculados
     const { data: existingHist } = await supabase
       .from('pontos_historico')
       .select('pedido_id, tipo, pontos')
       .eq('restaurante_id', restauranteId)
-      .eq('cliente_id', clienteId);
+      .in('cliente_id', allMatchingClientIds);
 
     const creditedOrderIds = new Set(
       (existingHist || [])
@@ -2438,7 +2460,7 @@ export async function syncAndReconcileCustomerFidelidade(
       .from('pedidos')
       .select('id, codigo_pedido, valor_subtotal, status, created_at')
       .eq('restaurante_id', restauranteId)
-      .eq('cliente_id', clienteId)
+      .in('cliente_id', allMatchingClientIds)
       .neq('status', 'cancelado');
 
     let totalPointsToAdd = 0;
@@ -3753,29 +3775,51 @@ export async function fetchCustomerPontosHistorico(
   if (!supabase || !restauranteId || !clienteId) return [];
 
   try {
+    let rows: any[] = [];
     const { data, error } = await supabase
       .from('pontos_historico')
-      .select('id, restaurante_id, cliente_id, pedido_id, pontos, tipo, descricao, created_at, pedidos(codigo_pedido, numero_pedido)')
+      .select('id, restaurante_id, cliente_id, pedido_id, pontos, tipo, descricao, created_at, pedidos(codigo_pedido)')
       .eq('restaurante_id', restauranteId)
       .eq('cliente_id', clienteId)
       .order('created_at', { ascending: false });
 
     if (error) {
-      console.warn('Aviso ao consultar pontos_historico (tabela pode não ter sido criada ainda):', error.message);
-      return [];
+      // Fallback resiliente caso o join relacional com pedidos falhe ou a foreign key não esteja mapeada
+      const { data: fallbackData, error: fallbackError } = await supabase
+        .from('pontos_historico')
+        .select('id, restaurante_id, cliente_id, pedido_id, pontos, tipo, descricao, created_at')
+        .eq('restaurante_id', restauranteId)
+        .eq('cliente_id', clienteId)
+        .order('created_at', { ascending: false });
+
+      if (fallbackError) {
+        console.warn('Aviso ao consultar pontos_historico:', fallbackError.message);
+        return [];
+      }
+      rows = fallbackData || [];
+    } else {
+      rows = data || [];
     }
 
-    return (data || []).map((row: any) => ({
-      id: row.id,
-      restaurante_id: row.restaurante_id,
-      cliente_id: row.cliente_id,
-      pedido_id: row.pedido_id,
-      pontos: Number(row.pontos || 0),
-      tipo: row.tipo,
-      descricao: row.descricao,
-      created_at: row.created_at,
-      codigo_pedido: row.pedidos?.codigo_pedido || (row.pedidos?.numero_pedido ? `#${row.pedidos.numero_pedido}` : undefined),
-    }));
+    return rows.map((row: any) => {
+      let cod = row.pedidos?.codigo_pedido;
+      if (!cod && row.descricao) {
+        const match = String(row.descricao).match(/#([a-zA-Z0-9_-]+)/);
+        if (match) cod = `#${match[1]}`;
+      }
+
+      return {
+        id: row.id,
+        restaurante_id: row.restaurante_id,
+        cliente_id: row.cliente_id,
+        pedido_id: row.pedido_id,
+        pontos: Number(row.pontos || 0),
+        tipo: row.tipo,
+        descricao: row.descricao,
+        created_at: row.created_at,
+        codigo_pedido: cod || undefined,
+      };
+    });
   } catch (err: any) {
     console.warn('Aviso ao buscar extrato de pontos:', err?.message || err);
     return [];
