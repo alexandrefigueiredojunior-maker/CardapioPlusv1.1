@@ -1628,9 +1628,9 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
       setIsCheckoutModalOpen(false);
       setIsCartOpen(false);
 
-      // Atualizar pedidos do cliente em background
+      // Atualizar pedidos do cliente em background e recarregar saldo de pontos forçado
       loadCustomerOrdersList(phoneVal.cleanPhone);
-      syncCustomerData(phoneVal.cleanPhone, nameVal.cleanName);
+      syncCustomerData(phoneVal.cleanPhone, nameVal.cleanName, true);
     } catch (err: any) {
       console.error('Erro ao enviar pedido:', err);
       setCheckoutError(err?.message || 'Falha ao processar o pedido. Tente novamente.');
@@ -3002,10 +3002,29 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
                         <span className="text-xs font-normal text-amber-200">pontos</span>
                       </p>
                     </div>
-                    <div className="text-right text-[10px] text-amber-100 max-w-[130px] leading-tight">
-                      Ganhe 1 ponto a cada R$ 1,00 gasto neste restaurante
+                    <div className="text-right text-[10px] text-amber-100 max-w-[140px] leading-tight space-y-0.5">
+                      <p className="font-semibold">
+                        Ganhe {Number(restaurante?.pontos_por_real ?? 1)} {Number(restaurante?.pontos_por_real ?? 1) === 1 ? 'ponto' : 'pontos'} a cada R$ 1,00 gasto
+                      </p>
+                      {Number(restaurante?.pontos_boas_vindas ?? 0) > 0 && (
+                        <p className="text-[9px] text-amber-200 font-medium">
+                          +{restaurante?.pontos_boas_vindas} pts no 1º pedido
+                        </p>
+                      )}
                     </div>
                   </div>
+
+                  {restaurante?.regras_fidelidade && (
+                    <div className="bg-black/20 backdrop-blur-xs rounded-xl p-3 border border-white/10 text-[11px] text-amber-100 space-y-1">
+                      <div className="flex items-center gap-1.5 font-bold text-white text-xs">
+                        <Sparkles className="w-3.5 h-3.5 text-amber-300" />
+                        <span>Regras do Programa</span>
+                      </div>
+                      <p className="text-amber-100/90 leading-relaxed whitespace-pre-line text-[11px]">
+                        {restaurante.regras_fidelidade}
+                      </p>
+                    </div>
+                  )}
 
                   <div className="grid grid-cols-2 gap-2 pt-1">
                     <button
@@ -3930,6 +3949,16 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
                   </div>
                 </div>
 
+                {/* Destaque de pontos acumulados no pedido */}
+                {Boolean(restaurante?.fidelidade_ativa) && cartSubtotal > 0 && (
+                  <div className="flex items-center gap-2 p-2.5 rounded-xl bg-orange-50 border border-orange-200/80 text-orange-950 text-xs">
+                    <Award className="w-4 h-4 text-orange-600 flex-shrink-0" />
+                    <span>
+                      Você acumulará <strong>+{Math.floor(cartSubtotal * Number(restaurante?.pontos_por_real ?? 1))} pontos</strong> neste pedido!
+                    </span>
+                  </div>
+                )}
+
                 {/* Validação de Pedido Mínimo */}
                 {pedidoMinimo > 0 && !isMinOrderSatisfied && (
                   <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-800 text-xs">
@@ -4403,6 +4432,16 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
                     <span className="text-orange-600">R$ {cartTotal.toFixed(2)}</span>
                   </div>
                 </div>
+
+                {/* Pontos de fidelidade ganhos no checkout */}
+                {Boolean(restaurante?.fidelidade_ativa) && cartSubtotal > 0 && (
+                  <div className="flex items-center gap-2 p-2.5 rounded-xl bg-orange-50 border border-orange-200/80 text-orange-950 text-xs">
+                    <Sparkles className="w-4 h-4 text-orange-600 flex-shrink-0" />
+                    <span>
+                      Pontos neste pedido: <strong>+{Math.floor(cartSubtotal * Number(restaurante?.pontos_por_real ?? 1))} pontos</strong>
+                    </span>
+                  </div>
+                )}
 
                 {/* Botões de Ação */}
                 <div className="pt-1 flex gap-2">
@@ -5136,6 +5175,27 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
               </div>
             )}
 
+            {/* Regras e Taxa do Programa de Fidelidade */}
+            <div className="p-3 bg-amber-50/80 rounded-xl border border-amber-200 text-xs text-amber-950 space-y-1">
+              <div className="flex items-center justify-between font-bold">
+                <span className="text-amber-900">Regra de Acúmulo:</span>
+                <span className="text-orange-600">
+                  R$ 1,00 = {Number(restaurante?.pontos_por_real ?? 1)} {Number(restaurante?.pontos_por_real ?? 1) === 1 ? 'ponto' : 'pontos'}
+                </span>
+              </div>
+              {Number(restaurante?.pontos_boas_vindas ?? 0) > 0 && (
+                <div className="flex items-center justify-between text-[11px] text-amber-800">
+                  <span>Bônus no 1º Pedido:</span>
+                  <span className="font-semibold text-emerald-700">+{restaurante?.pontos_boas_vindas} pontos</span>
+                </div>
+              )}
+              {restaurante?.regras_fidelidade && (
+                <p className="text-[11px] text-stone-600 leading-relaxed whitespace-pre-line pt-1 border-t border-amber-200/60">
+                  {restaurante.regras_fidelidade}
+                </p>
+              )}
+            </div>
+
             <div className="flex-1 overflow-y-auto space-y-3 pr-1">
               {fidelidadeRecompensas.length === 0 ? (
                 <div className="text-center py-8 text-stone-500 text-xs">
@@ -5226,11 +5286,19 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
               </button>
             </div>
 
-            <div className="p-3 bg-gradient-to-r from-amber-50 to-orange-50 rounded-xl border border-amber-200 flex items-center justify-between">
-              <span className="text-xs font-semibold text-stone-700">Saldo Atual:</span>
-              <span className="text-base font-black text-orange-600">
-                {customerProfile?.pontos_fidelidade ?? 0} pontos
-              </span>
+            <div className="p-3 bg-gradient-to-r from-amber-50 to-orange-50 rounded-xl border border-amber-200 space-y-1.5">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold text-stone-700">Saldo Atual:</span>
+                <span className="text-base font-black text-orange-600">
+                  {customerProfile?.pontos_fidelidade ?? 0} pontos
+                </span>
+              </div>
+              <div className="text-[11px] text-stone-600 flex items-center justify-between pt-1 border-t border-amber-200/60">
+                <span>Regra de Acúmulo:</span>
+                <span className="font-bold text-orange-700">
+                  R$ 1,00 = {Number(restaurante?.pontos_por_real ?? 1)} {Number(restaurante?.pontos_por_real ?? 1) === 1 ? 'ponto' : 'pontos'}
+                </span>
+              </div>
             </div>
 
             <div className="flex-1 overflow-y-auto space-y-2.5 pr-1">

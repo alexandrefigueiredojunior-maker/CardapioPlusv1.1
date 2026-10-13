@@ -2081,6 +2081,10 @@ export async function fetchPublicMenuBySlug(
           : typeof configData?.aceita_mesa === 'boolean'
           ? configData.aceita_mesa
           : true,
+      fidelidade_ativa: Boolean(restaurante.fidelidade_ativa),
+      pontos_por_real: restaurante.pontos_por_real != null ? Number(restaurante.pontos_por_real) : 1,
+      pontos_boas_vindas: restaurante.pontos_boas_vindas != null ? Number(restaurante.pontos_boas_vindas) : 0,
+      regras_fidelidade: restaurante.regras_fidelidade || undefined,
     };
 
     const faixasEntrega: FaixaEntrega[] = (faixasRes?.data || []).map((f: any) => ({
@@ -2539,6 +2543,49 @@ export async function createPublicOrder(params: CreatePublicOrderParams): Promis
       }
     } catch (itemErr) {
       console.warn('Aviso ao registrar itens do pedido:', itemErr);
+    }
+  }
+
+  // Atribuição de pontos de fidelidade no fallback resiliente
+  if (clienteId && subtotal > 0) {
+    try {
+      const { data: restFid } = await supabase
+        .from('restaurantes')
+        .select('fidelidade_ativa, pontos_por_real, pontos_boas_vindas')
+        .eq('id', params.restauranteId)
+        .maybeSingle();
+
+      if (restFid?.fidelidade_ativa) {
+        const pPorReal = restFid.pontos_por_real != null ? Number(restFid.pontos_por_real) : 1;
+        const ptsGanhos = Math.floor(subtotal * pPorReal);
+        if (ptsGanhos > 0) {
+          await supabase.from('pontos_historico').insert({
+            restaurante_id: params.restauranteId,
+            cliente_id: clienteId,
+            pedido_id: generatedOrderId,
+            pontos: ptsGanhos,
+            tipo: 'ganho_pedido',
+            descricao: `Pontos ganhos com o pedido ${codigo}`,
+          });
+
+          const { data: curCli } = await supabase
+            .from('clientes')
+            .select('pontos_saldo')
+            .eq('id', clienteId)
+            .maybeSingle();
+          const curBalance = Number(curCli?.pontos_saldo || 0);
+
+          await supabase
+            .from('clientes')
+            .update({
+              pontos_saldo: curBalance + ptsGanhos,
+              updated_at: new Date().toISOString(),
+            })
+            .eq('id', clienteId);
+        }
+      }
+    } catch (ptsFallbackErr) {
+      console.warn('Aviso ao atribuir pontos no fallback do pedido:', ptsFallbackErr);
     }
   }
 
