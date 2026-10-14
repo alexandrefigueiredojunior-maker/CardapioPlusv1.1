@@ -221,6 +221,14 @@ export const FIDELIDADE_ATUALIZACAO_RPC_SQL = `-- ==============================
 -- Execute este script no SQL Editor do Supabase do seu projeto.
 -- ==============================================================================
 
+-- 0. Garantir colunas de identificação e numeração de pedidos na tabela pedidos e restaurantes
+ALTER TABLE public.restaurantes
+  ADD COLUMN IF NOT EXISTS ultimo_numero_pedido INTEGER NOT NULL DEFAULT 0;
+
+ALTER TABLE public.pedidos
+  ADD COLUMN IF NOT EXISTS numero_pedido INTEGER,
+  ADD COLUMN IF NOT EXISTS codigo_pedido VARCHAR(20);
+
 -- 1. Garantir colunas necessárias na tabela restaurantes
 ALTER TABLE public.restaurantes
   ADD COLUMN IF NOT EXISTS fidelidade_ativa BOOLEAN NOT NULL DEFAULT FALSE,
@@ -256,6 +264,9 @@ CREATE POLICY "Leitura de histórico de pontos" ON public.pontos_historico FOR S
 
 DROP POLICY IF EXISTS "Inserção de pontos no fluxo de pedidos" ON public.pontos_historico;
 CREATE POLICY "Inserção de pontos no fluxo de pedidos" ON public.pontos_historico FOR INSERT TO public WITH CHECK (TRUE);
+
+DROP POLICY IF EXISTS "Gestão de histórico de pontos por membros" ON public.pontos_historico;
+CREATE POLICY "Gestão de histórico de pontos por membros" ON public.pontos_historico FOR ALL TO authenticated USING (TRUE);
 
 -- 4. RPC atualizada: find_or_create_public_customer com busca resiliente por telefone
 CREATE OR REPLACE FUNCTION public.find_or_create_public_customer(
@@ -357,12 +368,13 @@ $$;
 
 GRANT EXECUTE ON FUNCTION public.find_or_create_public_customer(UUID, UUID, TEXT, TEXT) TO anon, authenticated, service_role;
 
--- 5. Atualizar retroativamente os pontos dos pedidos já realizados
+-- 5. Atualizar retroativamente os pontos dos pedidos já realizados (inclusive associando por telefone)
 DO $$
 DECLARE
   r_rest RECORD;
   r_ped RECORD;
   v_pts INTEGER;
+  v_cli_id UUID;
 BEGIN
   FOR r_rest IN 
     SELECT id, COALESCE(pontos_por_real, 1.00) as p_real 
@@ -370,38 +382,49 @@ BEGIN
     WHERE fidelidade_ativa = TRUE
   LOOP
     FOR r_ped IN
-      SELECT p.id, p.cliente_id, p.valor_subtotal, p.codigo_pedido
+      SELECT p.id, p.cliente_id, p.cliente_telefone, p.valor_subtotal, p.codigo_pedido
       FROM public.pedidos p
       WHERE p.restaurante_id = r_rest.id
-        AND p.cliente_id IS NOT NULL
         AND p.status <> 'cancelado'
         AND NOT EXISTS (
           SELECT 1 FROM public.pontos_historico ph 
           WHERE ph.pedido_id = p.id
         )
     LOOP
-      v_pts := FLOOR(COALESCE(r_ped.valor_subtotal, 0) * r_rest.p_real)::INTEGER;
-      IF v_pts > 0 THEN
-        INSERT INTO public.pontos_historico (
-          restaurante_id,
-          cliente_id,
-          pedido_id,
-          pontos,
-          tipo,
-          descricao
-        ) VALUES (
-          r_rest.id,
-          r_ped.cliente_id,
-          r_ped.id,
-          v_pts,
-          'ganho_pedido',
-          'Pontos retroativos do pedido #' || COALESCE(r_ped.codigo_pedido, '')
-        );
+      v_cli_id := r_ped.cliente_id;
+      
+      IF v_cli_id IS NULL AND r_ped.cliente_telefone IS NOT NULL THEN
+        SELECT id INTO v_cli_id
+        FROM public.clientes
+        WHERE restaurante_id = r_rest.id
+          AND regexp_replace(COALESCE(telefone, ''), '\D', '', 'g') = regexp_replace(r_ped.cliente_telefone, '\D', '', 'g')
+        LIMIT 1;
+      END IF;
 
-        UPDATE public.clientes
-        SET pontos_saldo = COALESCE(pontos_saldo, 0) + v_pts,
-            updated_at = NOW()
-        WHERE id = r_ped.cliente_id;
+      IF v_cli_id IS NOT NULL THEN
+        v_pts := FLOOR(COALESCE(r_ped.valor_subtotal, 0) * r_rest.p_real)::INTEGER;
+        IF v_pts > 0 THEN
+          INSERT INTO public.pontos_historico (
+            restaurante_id,
+            cliente_id,
+            pedido_id,
+            pontos,
+            tipo,
+            descricao
+          ) VALUES (
+            r_rest.id,
+            v_cli_id,
+            r_ped.id,
+            v_pts,
+            'ganho_pedido',
+            'Pontos retroativos do pedido ' || COALESCE(r_ped.codigo_pedido, '#' || r_ped.id::TEXT)
+          );
+
+          UPDATE public.clientes
+          SET pontos_saldo = COALESCE(pontos_saldo, 0) + v_pts,
+              updated_at = NOW()
+          WHERE id = v_cli_id;
+        END IF;
       END IF;
     END LOOP;
   END LOOP;

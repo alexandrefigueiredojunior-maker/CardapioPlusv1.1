@@ -2441,33 +2441,85 @@ export async function syncAndReconcileCustomerFidelidade(
     }
 
     // Buscar histórico existente de pontos do cliente em todos os IDs vinculados
-    const { data: existingHist } = await supabase
-      .from('pontos_historico')
-      .select('pedido_id, tipo, pontos')
-      .eq('restaurante_id', restauranteId)
-      .in('cliente_id', allMatchingClientIds);
+    let existingHist: any[] = [];
+    try {
+      const { data: histData } = await supabase
+        .from('pontos_historico')
+        .select('pedido_id, tipo, pontos')
+        .eq('restaurante_id', restauranteId)
+        .in('cliente_id', allMatchingClientIds);
+      existingHist = histData || [];
+    } catch (histErr) {
+      console.warn('Aviso ao consultar histórico existente:', histErr);
+    }
+
+    const histTotal = existingHist.reduce((acc: number, h: any) => acc + Number(h.pontos || 0), 0);
+    const curCliBalance = Number(curCliRow?.pontos_saldo || 0);
+    const baseBalance = Math.max(curCliBalance, histTotal);
+
+    // Se o extrato registrar mais pontos do que a coluna pontos_saldo, sincronizar a coluna
+    if (histTotal > curCliBalance) {
+      try {
+        await supabase
+          .from('clientes')
+          .update({ pontos_saldo: histTotal, updated_at: new Date().toISOString() })
+          .eq('id', clienteId);
+      } catch {}
+    }
 
     const creditedOrderIds = new Set(
-      (existingHist || [])
+      existingHist
         .map((h) => h.pedido_id)
         .filter((id): id is string => Boolean(id))
     );
 
-    const hasWelcomeBonus = (existingHist || []).some((h) => h.tipo === 'bonus_boas_vindas');
+    const hasWelcomeBonus = existingHist.some((h) => h.tipo === 'bonus_boas_vindas');
 
-    // Buscar pedidos realizados pelo cliente neste restaurante que não foram cancelados
-    const { data: orders } = await supabase
-      .from('pedidos')
-      .select('id, codigo_pedido, valor_subtotal, status, created_at')
-      .eq('restaurante_id', restauranteId)
-      .in('cliente_id', allMatchingClientIds)
-      .neq('status', 'cancelado');
+    // Buscar pedidos realizados pelo cliente neste restaurante via fetchCustomerOrders (que usa RPC SECURITY DEFINER e não é bloqueada pelo RLS)
+    let ordersList: { id: string; codigo_pedido?: string; valor_subtotal?: number }[] = [];
+    try {
+      const fetched = await fetchCustomerOrders({
+        restauranteId,
+        clienteId,
+        telefone: cleanCliPhone || undefined,
+      });
+      if (fetched && fetched.length > 0) {
+        ordersList = fetched
+          .filter((o) => o.status !== 'cancelado')
+          .map((o) => ({
+            id: o.id,
+            codigo_pedido: o.orderNumber,
+            valor_subtotal: o.subtotal,
+          }));
+      }
+    } catch (orderErr) {
+      console.warn('Aviso ao consultar pedidos na reconciliação:', orderErr);
+    }
+
+    // Fallback: se fetchCustomerOrders não retornar pedidos, tentar consulta direta à tabela
+    if (ordersList.length === 0) {
+      try {
+        const { data: directOrders } = await supabase
+          .from('pedidos')
+          .select('id, codigo_pedido, valor_subtotal, status')
+          .eq('restaurante_id', restauranteId)
+          .in('cliente_id', allMatchingClientIds)
+          .neq('status', 'cancelado');
+        if (directOrders && directOrders.length > 0) {
+          ordersList = directOrders.map((o: any) => ({
+            id: o.id,
+            codigo_pedido: o.codigo_pedido,
+            valor_subtotal: Number(o.valor_subtotal || 0),
+          }));
+        }
+      } catch {}
+    }
 
     let totalPointsToAdd = 0;
     const itemsToInsert: any[] = [];
 
     // Checar bônus de boas-vindas se configurado e nunca concedido
-    if (pontosBoasVindas > 0 && !hasWelcomeBonus && orders && orders.length > 0) {
+    if (pontosBoasVindas > 0 && !hasWelcomeBonus && ordersList && ordersList.length > 0) {
       totalPointsToAdd += pontosBoasVindas;
       itemsToInsert.push({
         restaurante_id: restauranteId,
@@ -2480,8 +2532,8 @@ export async function syncAndReconcileCustomerFidelidade(
     }
 
     // Processar pedidos que ainda não pontuaram
-    if (orders && orders.length > 0) {
-      for (const order of orders) {
+    if (ordersList && ordersList.length > 0) {
+      for (const order of ordersList) {
         if (!creditedOrderIds.has(order.id)) {
           const subtotal = Number(order.valor_subtotal || 0);
           const pts = Math.floor(subtotal * pPorReal);
@@ -2501,37 +2553,32 @@ export async function syncAndReconcileCustomerFidelidade(
     }
 
     if (itemsToInsert.length > 0) {
-      await supabase.from('pontos_historico').insert(itemsToInsert);
+      try {
+        await supabase.from('pontos_historico').insert(itemsToInsert);
+      } catch (insErr) {
+        console.warn('Aviso ao inserir pontos na reconciliação:', insErr);
+      }
 
-      const { data: curCli } = await supabase
-        .from('clientes')
-        .select('pontos_saldo')
-        .eq('id', clienteId)
-        .maybeSingle();
+      const newBalance = baseBalance + totalPointsToAdd;
 
-      const newBalance = Number(curCli?.pontos_saldo || 0) + totalPointsToAdd;
-
-      await supabase
-        .from('clientes')
-        .update({
-          pontos_saldo: newBalance,
-          updated_at: new Date().toISOString(),
-        })
-        .eq('id', clienteId);
+      try {
+        await supabase
+          .from('clientes')
+          .update({
+            pontos_saldo: newBalance,
+            updated_at: new Date().toISOString(),
+          })
+          .eq('id', clienteId);
+      } catch {}
 
       return { addedPoints: totalPointsToAdd, currentBalance: newBalance };
     }
 
-    const { data: curCli } = await supabase
-      .from('clientes')
-      .select('pontos_saldo')
-      .eq('id', clienteId)
-      .maybeSingle();
-
-    return { addedPoints: 0, currentBalance: Number(curCli?.pontos_saldo || 0) };
+    return { addedPoints: 0, currentBalance: baseBalance };
   } catch (err) {
     console.warn('Aviso ao conciliar pontos de fidelidade do cliente:', err);
-    return { addedPoints: 0, currentBalance: 0 };
+    // Preservar saldo existente em caso de erro de rede ou permissão temporária
+    return { addedPoints: 0, currentBalance: -1 };
   }
 }
 
@@ -2962,14 +3009,34 @@ export async function findOrCreateCustomerByPhone(params: {
 
     if (!rpcErr && rpcCli && rpcCli.id) {
       let pontosSaldo = Number(rpcCli.pontos_saldo || 0);
+      let allIds = [rpcCli.id];
+
       try {
-        const { data: dbCli } = await supabase
+        const { data: dupList } = await supabase
           .from('clientes')
-          .select('pontos_saldo')
-          .eq('id', rpcCli.id)
-          .maybeSingle();
-        if (dbCli?.pontos_saldo != null) {
-          pontosSaldo = Number(dbCli.pontos_saldo);
+          .select('id, pontos_saldo')
+          .eq('restaurante_id', params.restauranteId)
+          .or(`telefone.eq.${cleanPhone},telefone.eq.${params.telefone}`);
+        if (dupList && dupList.length > 0) {
+          allIds = Array.from(new Set([rpcCli.id, ...dupList.map((d: any) => d.id)]));
+          const maxSaldo = Math.max(...dupList.map((d: any) => Number(d.pontos_saldo || 0)));
+          if (maxSaldo > pontosSaldo) {
+            pontosSaldo = maxSaldo;
+          }
+        }
+      } catch {}
+
+      try {
+        const { data: histRows } = await supabase
+          .from('pontos_historico')
+          .select('pontos')
+          .eq('restaurante_id', params.restauranteId)
+          .in('cliente_id', allIds);
+        if (histRows && histRows.length > 0) {
+          const sumHist = histRows.reduce((acc: number, r: any) => acc + Number(r.pontos || 0), 0);
+          if (sumHist > pontosSaldo) {
+            pontosSaldo = sumHist;
+          }
         }
       } catch {}
 
@@ -3010,14 +3077,34 @@ export async function findOrCreateCustomerByPhone(params: {
 
     if (!rpcErr2 && rpcCli2 && rpcCli2.id) {
       let pontosSaldo = Number(rpcCli2.pontos_saldo || 0);
+      let allIds2 = [rpcCli2.id];
+
       try {
-        const { data: dbCli } = await supabase
+        const { data: dupList } = await supabase
           .from('clientes')
-          .select('pontos_saldo')
-          .eq('id', rpcCli2.id)
-          .maybeSingle();
-        if (dbCli?.pontos_saldo != null) {
-          pontosSaldo = Number(dbCli.pontos_saldo);
+          .select('id, pontos_saldo')
+          .eq('restaurante_id', params.restauranteId)
+          .or(`telefone.eq.${cleanPhone},telefone.eq.${params.telefone}`);
+        if (dupList && dupList.length > 0) {
+          allIds2 = Array.from(new Set([rpcCli2.id, ...dupList.map((d: any) => d.id)]));
+          const maxSaldo = Math.max(...dupList.map((d: any) => Number(d.pontos_saldo || 0)));
+          if (maxSaldo > pontosSaldo) {
+            pontosSaldo = maxSaldo;
+          }
+        }
+      } catch {}
+
+      try {
+        const { data: histRows } = await supabase
+          .from('pontos_historico')
+          .select('pontos')
+          .eq('restaurante_id', params.restauranteId)
+          .in('cliente_id', allIds2);
+        if (histRows && histRows.length > 0) {
+          const sumHist = histRows.reduce((acc: number, r: any) => acc + Number(r.pontos || 0), 0);
+          if (sumHist > pontosSaldo) {
+            pontosSaldo = sumHist;
+          }
         }
       } catch {}
 
@@ -3060,6 +3147,38 @@ export async function findOrCreateCustomerByPhone(params: {
       .maybeSingle();
 
     if (dbCli && dbCli.id) {
+      let pontosSaldo = Number(dbCli.pontos_saldo || 0);
+      let allIds3 = [dbCli.id];
+
+      try {
+        const { data: dupList } = await supabase
+          .from('clientes')
+          .select('id, pontos_saldo')
+          .eq('restaurante_id', params.restauranteId)
+          .or(`telefone.eq.${cleanPhone},telefone.eq.${params.telefone}`);
+        if (dupList && dupList.length > 0) {
+          allIds3 = Array.from(new Set([dbCli.id, ...dupList.map((d: any) => d.id)]));
+          const maxSaldo = Math.max(...dupList.map((d: any) => Number(d.pontos_saldo || 0)));
+          if (maxSaldo > pontosSaldo) {
+            pontosSaldo = maxSaldo;
+          }
+        }
+      } catch {}
+
+      try {
+        const { data: histRows } = await supabase
+          .from('pontos_historico')
+          .select('pontos')
+          .eq('restaurante_id', params.restauranteId)
+          .in('cliente_id', allIds3);
+        if (histRows && histRows.length > 0) {
+          const sumHist = histRows.reduce((acc: number, r: any) => acc + Number(r.pontos || 0), 0);
+          if (sumHist > pontosSaldo) {
+            pontosSaldo = sumHist;
+          }
+        }
+      } catch {}
+
       const parsedAddress = parseCustomerAddress(dbCli.endereco_entrega || dbCli.enderecoEntrega);
       return {
         id: dbCli.id,
@@ -3069,9 +3188,9 @@ export async function findOrCreateCustomerByPhone(params: {
         telefone: dbCli.telefone || cleanPhone,
         email: dbCli.email || undefined,
         documento: dbCli.documento || undefined,
-        pontos: Number(dbCli.pontos_saldo || 0),
-        pontos_saldo: Number(dbCli.pontos_saldo || 0),
-        pontos_fidelidade: Number(dbCli.pontos_saldo || 0),
+        pontos: pontosSaldo,
+        pontos_saldo: pontosSaldo,
+        pontos_fidelidade: pontosSaldo,
         hasPassword: Boolean(dbCli.has_password),
         has_password: Boolean(dbCli.has_password),
         totalPedidos: Number(dbCli.total_pedidos || 0),
@@ -3767,43 +3886,48 @@ export async function fetchFidelidadeRecompensas(restauranteId: string): Promise
 
 /**
  * Busca o extrato de pontos do cliente para o restaurante com ordenação e detalhes de pedidos.
+ * Realiza consulta direta para evitar erros de join relacional quando colunas de pedidos não estão mapeadas.
  */
 export async function fetchCustomerPontosHistorico(
   restauranteId: string,
-  clienteId: string
+  clienteId: string,
+  clienteTelefone?: string
 ): Promise<PontosHistorico[]> {
   if (!supabase || !restauranteId || !clienteId) return [];
 
   try {
-    let rows: any[] = [];
+    let clientIds = [clienteId];
+    const cleanPhone = clienteTelefone ? clienteTelefone.replace(/\D/g, '') : null;
+    if (cleanPhone && cleanPhone.length >= 10) {
+      try {
+        const { data: dupList } = await supabase
+          .from('clientes')
+          .select('id')
+          .eq('restaurante_id', restauranteId)
+          .or(`telefone.eq.${cleanPhone},telefone.eq.${clienteTelefone}`);
+        if (dupList && dupList.length > 0) {
+          clientIds = Array.from(new Set([clienteId, ...dupList.map((c: any) => c.id)]));
+        }
+      } catch {}
+    }
+
     const { data, error } = await supabase
       .from('pontos_historico')
-      .select('id, restaurante_id, cliente_id, pedido_id, pontos, tipo, descricao, created_at, pedidos(codigo_pedido)')
+      .select('id, restaurante_id, cliente_id, pedido_id, pontos, tipo, descricao, created_at')
       .eq('restaurante_id', restauranteId)
-      .eq('cliente_id', clienteId)
+      .in('cliente_id', clientIds)
       .order('created_at', { ascending: false });
 
     if (error) {
-      // Fallback resiliente caso o join relacional com pedidos falhe ou a foreign key não esteja mapeada
-      const { data: fallbackData, error: fallbackError } = await supabase
-        .from('pontos_historico')
-        .select('id, restaurante_id, cliente_id, pedido_id, pontos, tipo, descricao, created_at')
-        .eq('restaurante_id', restauranteId)
-        .eq('cliente_id', clienteId)
-        .order('created_at', { ascending: false });
-
-      if (fallbackError) {
-        console.warn('Aviso ao consultar pontos_historico:', fallbackError.message);
-        return [];
-      }
-      rows = fallbackData || [];
-    } else {
-      rows = data || [];
+      console.warn('Aviso ao consultar pontos_historico:', error.message);
+      return [];
     }
 
+    const rows = data || [];
+
     return rows.map((row: any) => {
-      let cod = row.pedidos?.codigo_pedido;
-      if (!cod && row.descricao) {
+      let cod: string | undefined = undefined;
+      if (row.descricao) {
         const match = String(row.descricao).match(/#([a-zA-Z0-9_-]+)/);
         if (match) cod = `#${match[1]}`;
       }

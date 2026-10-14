@@ -761,7 +761,11 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
       if (restaurante?.fidelidade_ativa && profile?.id && !profile.id.startsWith('local-')) {
         try {
           const recon = await syncAndReconcileCustomerFidelidade(restaurante.id, profile.id);
-          if (recon.addedPoints > 0 || recon.currentBalance !== profile.pontos_fidelidade) {
+          if (recon.addedPoints > 0) {
+            profile.pontos = recon.currentBalance;
+            profile.pontos_saldo = recon.currentBalance;
+            profile.pontos_fidelidade = recon.currentBalance;
+          } else if (recon.currentBalance > 0 && recon.currentBalance !== profile.pontos_fidelidade) {
             profile.pontos = recon.currentBalance;
             profile.pontos_saldo = recon.currentBalance;
             profile.pontos_fidelidade = recon.currentBalance;
@@ -797,14 +801,34 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
     if (!restaurante?.id || !customerProfile?.id) return;
     setIsLoadingPontosHistorico(true);
     try {
-      const history = await fetchCustomerPontosHistorico(restaurante.id, customerProfile.id);
+      const history = await fetchCustomerPontosHistorico(
+        restaurante.id,
+        customerProfile.id,
+        customerPhone || customerProfile.telefone
+      );
       setPontosHistorico(history);
+      const histTotal = history.reduce((sum, h) => sum + Number(h.pontos || 0), 0);
+      if (histTotal > 0 && histTotal > (customerProfile.pontos_fidelidade || 0)) {
+        setCustomerProfile((prev) => {
+          if (!prev) return prev;
+          const updated = {
+            ...prev,
+            pontos: histTotal,
+            pontos_saldo: histTotal,
+            pontos_fidelidade: histTotal,
+          };
+          try {
+            localStorage.setItem(`public_customer_profile_${restaurante.id}`, JSON.stringify(updated));
+          } catch {}
+          return updated;
+        });
+      }
     } catch (err) {
       console.warn('Erro ao buscar histórico de pontos:', err);
     } finally {
       setIsLoadingPontosHistorico(false);
     }
-  }, [restaurante?.id, customerProfile?.id]);
+  }, [restaurante?.id, customerProfile?.id, customerPhone, customerProfile?.telefone]);
 
   // Carregar pedidos do cliente ao acessar a aba 'pedidos'
   const loadCustomerOrdersList = useCallback(async (phoneToSearch?: string, explicitClienteId?: string | null) => {
@@ -1930,6 +1954,14 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
     );
   }
 
+  // Saldo de pontos seguro consolidando perfil, histórico e storage para nunca piscar ou zerar
+  const currentFidelidadePoints = Math.max(
+    customerProfile?.pontos_fidelidade ?? 0,
+    customerProfile?.pontos_saldo ?? 0,
+    customerProfile?.pontos ?? 0,
+    pontosHistorico.reduce((sum, h) => sum + Number(h.pontos || 0), 0)
+  );
+
   return (
     <div className="min-h-screen bg-stone-100 text-stone-900 pb-28 sm:pb-32 flex justify-center selection:bg-orange-500 selection:text-white">
       <div className="w-full max-w-xl bg-white shadow-xl min-h-screen flex flex-col relative overflow-x-hidden">
@@ -3002,9 +3034,9 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
                       </div>
                     </div>
                     <span className="text-[11px] bg-white/20 px-2.5 py-0.5 rounded-full font-bold">
-                      {(customerProfile?.pontos_fidelidade || 0) >= 500
+                      {currentFidelidadePoints >= 500
                         ? 'Nível Ouro 👑'
-                        : (customerProfile?.pontos_fidelidade || 0) >= 200
+                        : currentFidelidadePoints >= 200
                         ? 'Nível Prata ⭐'
                         : 'Nível Bronze 🥉'}
                     </span>
@@ -3014,7 +3046,7 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
                     <div>
                       <p className="text-[11px] text-amber-100">Seu saldo de pontos</p>
                       <p className="text-2xl font-black text-white tracking-tight">
-                        {customerProfile?.pontos_fidelidade ?? 0}{' '}
+                        {currentFidelidadePoints}{' '}
                         <span className="text-xs font-normal text-amber-200">pontos</span>
                       </p>
                     </div>
@@ -5161,7 +5193,7 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
                 <div>
                   <h3 className="font-bold text-base text-stone-900">Catálogo de Prêmios</h3>
                   <p className="text-[11px] text-stone-500">
-                    Seu saldo atual: <span className="font-bold text-orange-600">{customerProfile?.pontos_fidelidade ?? 0} pontos</span>
+                    Seu saldo atual: <span className="font-bold text-orange-600">{currentFidelidadePoints} pontos</span>
                   </p>
                 </div>
               </div>
@@ -5219,7 +5251,7 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
                 </div>
               ) : (
                 fidelidadeRecompensas.map((rec) => {
-                  const currentPoints = customerProfile?.pontos_fidelidade ?? 0;
+                  const currentPoints = currentFidelidadePoints;
                   const canRedeem = currentPoints >= rec.pontos_necessarios;
                   const pointsNeeded = rec.pontos_necessarios - currentPoints;
 
@@ -5306,7 +5338,7 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
               <div className="flex items-center justify-between">
                 <span className="text-xs font-semibold text-stone-700">Saldo Atual:</span>
                 <span className="text-base font-black text-orange-600">
-                  {customerProfile?.pontos_fidelidade ?? 0} pontos
+                  {currentFidelidadePoints} pontos
                 </span>
               </div>
               <div className="text-[11px] text-stone-600 flex items-center justify-between pt-1 border-t border-amber-200/60">
@@ -5324,7 +5356,7 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
                 </div>
               ) : (
                 pontosHistorico.map((h) => {
-                  const isCredit = h.tipo === 'credito_pedido' || h.tipo === 'bonus_manual';
+                  const isCredit = Number(h.pontos) > 0;
                   return (
                     <div
                       key={h.id}
@@ -5332,7 +5364,7 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
                     >
                       <div>
                         <p className="font-bold text-stone-800">
-                          {h.descricao || (isCredit ? 'Pontos por Pedido' : 'Resgate de Recompensa')}
+                          {h.descricao || (isCredit ? 'Crédito de Pontos' : 'Resgate de Recompensa')}
                         </p>
                         <p className="text-[10px] text-stone-400">
                           {new Date(h.created_at).toLocaleDateString('pt-BR', {
@@ -5349,7 +5381,7 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
                           isCredit ? 'text-emerald-600' : 'text-rose-600'
                         }`}
                       >
-                        {isCredit ? `+${h.pontos}` : `-${h.pontos}`}
+                        {isCredit ? `+${Math.abs(h.pontos)}` : `-${Math.abs(h.pontos)}`}
                       </span>
                     </div>
                   );
