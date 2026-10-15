@@ -1923,16 +1923,84 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
     }
   };
 
-  // Logout do Cliente no Restaurante
+  // Logout do Cliente no Restaurante - restaura o site para o estado inicial de primeira abertura
   const handleLogoutCustomer = async () => {
-    setIsCustomerAuthenticated(false);
+    // 1. Desconectar autenticação Supabase do cliente
     if (restaurante?.id) {
       try {
         await logoutCustomer(restaurante.id);
-        localStorage.removeItem(`public_customer_authenticated_${restaurante.id}`);
       } catch (e) {
         console.warn('Erro no logout do cliente:', e);
       }
+
+      try {
+        localStorage.removeItem(`public_customer_authenticated_${restaurante.id}`);
+        localStorage.removeItem(`public_customer_profile_${restaurante.id}`);
+        localStorage.removeItem(`public_delivery_customer_address_${restaurante.id}`);
+        localStorage.removeItem(`public_applied_reward_${restaurante.id}`);
+        localStorage.removeItem(`public_cart_${restaurante.id}`);
+        localStorage.removeItem(`sb-customer-${restaurante.id}`);
+      } catch {}
+    }
+
+    // 2. Limpar chaves globais e residuais de cliente do localStorage
+    try {
+      localStorage.removeItem('public_customer_name');
+      localStorage.removeItem('public_customer_phone');
+      localStorage.removeItem('public_customer_address');
+
+      const keysToRemove: string[] = [];
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (k && (k.startsWith('public_customer_') || (restaurante?.id && k.includes(restaurante.id)))) {
+          keysToRemove.push(k);
+        }
+      }
+      keysToRemove.forEach((k) => localStorage.removeItem(k));
+    } catch {}
+
+    // 3. Resetar todos os estados em memória para o estado limpo inicial
+    setIsCustomerAuthenticated(false);
+    setCustomerProfile(null);
+    setCustomerName('');
+    setCustomerPhone('');
+    setCustomerAddress(null);
+    setCustomerOrdersList([]);
+    setPontosHistorico([]);
+    setAppliedReward(null);
+    setAppliedCoupon(null);
+    setCouponInput('');
+    setCouponValidationMsg(null);
+    setCart([]);
+    setSearchOrdersPhone('');
+    setCompletedOrder(null);
+    setPhoneStepInput('');
+    setNameStepInput('');
+    setPasswordInput('');
+    setPasswordConfirmInput('');
+    setPasswordError(null);
+    setPasswordSuccess(null);
+    setEditProfileName('');
+    setEditProfileEmail('');
+    setEditProfileCpf('');
+    setEditProfileError(null);
+    setEditProfileSuccess(null);
+
+    // 4. Fechar todos os modais abertos
+    setIsEditProfileModalOpen(false);
+    setIsCreatePasswordModalOpen(false);
+    setIsLoginPasswordModalOpen(false);
+    setIsHistoryModalOpen(false);
+    setIsRewardsModalOpen(false);
+    setIsCartOpen(false);
+    setIsCheckoutModalOpen(false);
+    setIsConfirmAddressModalOpen(false);
+    setIsAddressModalOpen(false);
+
+    // 5. Retornar à aba inicial do cardápio e rolar ao topo
+    setActiveNavTab('inicio');
+    if (typeof window !== 'undefined') {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
     }
   };
 
@@ -3085,19 +3153,30 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
                     Conta exclusiva de <span className="font-semibold text-stone-700">{restaurante.nome}</span>
                   </p>
                 </div>
-                {customerPhone && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      loadCustomerOrdersList();
-                      loadCustomerFidelidade();
-                      loadRestaurantCoupons();
-                    }}
-                    className="p-1.5 rounded-lg text-stone-500 hover:text-stone-700 hover:bg-stone-100 transition"
-                    title="Atualizar dados"
-                  >
-                    <RefreshCw className="w-4 h-4" />
-                  </button>
+                {(customerPhone || customerProfile || isCustomerAuthenticated) && (
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        loadCustomerOrdersList();
+                        loadCustomerFidelidade();
+                        loadRestaurantCoupons();
+                      }}
+                      className="p-1.5 rounded-lg text-stone-500 hover:text-stone-700 hover:bg-stone-100 transition"
+                      title="Atualizar dados"
+                    >
+                      <RefreshCw className="w-4 h-4" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleLogoutCustomer}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold text-rose-600 hover:text-rose-700 hover:bg-rose-50 rounded-lg transition border border-rose-200/60 cursor-pointer"
+                      title="Sair da conta e limpar todos os dados"
+                    >
+                      <LogOut className="w-3.5 h-3.5" />
+                      <span>Sair</span>
+                    </button>
+                  </div>
                 )}
               </div>
 
@@ -3344,7 +3423,8 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
                     <button
                       type="button"
                       onClick={handleLogoutCustomer}
-                      className="text-xs text-rose-600 hover:text-rose-800 font-bold flex items-center gap-1 cursor-pointer"
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-600 hover:text-rose-700 text-xs font-bold border border-rose-200/80 transition shadow-2xs active:scale-95 cursor-pointer"
+                      title="Sair da conta e limpar todos os dados"
                     >
                       <LogOut className="w-3.5 h-3.5" />
                       <span>Sair</span>
