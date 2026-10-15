@@ -245,7 +245,31 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
   const [editProfileSuccess, setEditProfileSuccess] = useState<string | null>(null);
 
   // Checkout Step & State
-  // 'cart' -> 'phone' -> 'name' -> 'summary'
+  // 'items' -> 'delivery' -> 'coupons' -> 'payment'
+  export type CartStep = 'items' | 'delivery' | 'coupons' | 'payment';
+  const [cartStep, setCartStep] = useState<CartStep>('items');
+  const [isEditingCustomerInCheckout, setIsEditingCustomerInCheckout] = useState(false);
+
+  export interface CustomerRedeemedReward {
+    id: string;
+    recompensa: RecompensaFidelidade;
+    redeemedAt: string;
+    used?: boolean;
+  }
+  const [customerRedeemedRewards, setCustomerRedeemedRewards] = useState<CustomerRedeemedReward[]>(() => {
+    try {
+      const storageKey = `public_redeemed_rewards_${initialRestauranteId || 'default'}`;
+      const saved = localStorage.getItem(storageKey);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) {
+          return parsed.filter((r) => !r.used);
+        }
+      }
+    } catch {}
+    return [];
+  });
+
   const [checkoutStep, setCheckoutStep] = useState<'cart' | 'phone' | 'name' | 'summary'>('cart');
   const [isCheckoutModalOpen, setIsCheckoutModalOpen] = useState(false);
   const [deliveryType, setDeliveryType] = useState<DeliveryType>('delivery');
@@ -664,6 +688,20 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
         } catch {}
       }
 
+      // Carregar lista de recompensas resgatadas disponíveis para este restaurante
+      const redeemedKey = `public_redeemed_rewards_${restaurante.id}`;
+      const savedRedeemed = localStorage.getItem(redeemedKey);
+      let loadedRedeemed: CustomerRedeemedReward[] = [];
+      if (savedRedeemed) {
+        try {
+          const parsedRed = JSON.parse(savedRedeemed);
+          if (Array.isArray(parsedRed)) {
+            loadedRedeemed = parsedRed.filter((r) => !r.used);
+            setCustomerRedeemedRewards(loadedRedeemed);
+          }
+        } catch {}
+      }
+
       // Carregar recompensa resgatada ativa para este restaurante
       const rewardStorageKey = `public_applied_reward_${restaurante.id}`;
       const savedReward = localStorage.getItem(rewardStorageKey);
@@ -672,6 +710,16 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
           const parsedRew = JSON.parse(savedReward);
           if (parsedRew && parsedRew.recompensa) {
             setAppliedReward(parsedRew);
+            // Garantir que a recompensa ativa também apareça na lista de resgatadas disponíveis
+            if (!loadedRedeemed.some((r) => r.recompensa.id === parsedRew.recompensa.id)) {
+              const syntheticItem: CustomerRedeemedReward = {
+                id: `${parsedRew.recompensa.id}_active`,
+                recompensa: parsedRew.recompensa,
+                redeemedAt: new Date().toISOString(),
+                used: false,
+              };
+              setCustomerRedeemedRewards((prev) => [syntheticItem, ...prev]);
+            }
           }
         } catch {}
       }
@@ -1164,6 +1212,21 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
         localStorage.setItem(`public_customer_profile_${restaurante.id}`, JSON.stringify(updatedProfile));
       } catch {}
 
+      // Salvar na lista de recompensas resgatadas disponíveis do cliente
+      const newRedeemedItem: CustomerRedeemedReward = {
+        id: `${recompensa.id}_${Date.now()}`,
+        recompensa,
+        redeemedAt: new Date().toISOString(),
+        used: false,
+      };
+      setCustomerRedeemedRewards((prev) => {
+        const updated = [newRedeemedItem, ...prev.filter((r) => !r.used && r.recompensa.id !== recompensa.id)];
+        try {
+          localStorage.setItem(`public_redeemed_rewards_${restaurante.id}`, JSON.stringify(updated));
+        } catch {}
+        return updated;
+      });
+
       // Aplicar recompensa de fidelidade ao pedido atual
       let disc = Number(recompensa.valor_desconto || 0);
       if (recompensa.tipo === 'desconto_porcentagem') {
@@ -1184,13 +1247,33 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
       loadCustomerPontosHistory();
       setRedeemRewardMessage({
         type: 'success',
-        text: `Parabéns! Recompensa "${recompensa.titulo}" resgatada! Desconto aplicado com sucesso ao seu pedido.`,
+        text: `Parabéns! Recompensa "${recompensa.titulo}" resgatada! Ela já está disponível no seu pedido ou salva na sua conta para quando quiser usar.`,
       });
     } catch (err: any) {
       setRedeemRewardMessage({ type: 'error', text: err?.message || 'Erro ao resgatar recompensa.' });
     } finally {
       setIsRedeemingReward(false);
     }
+  };
+
+  const handleApplyRedeemedReward = (recompensa: RecompensaFidelidade) => {
+    let disc = Number(recompensa.valor_desconto || 0);
+    if (recompensa.tipo === 'desconto_porcentagem') {
+      disc = cartSubtotal > 0 ? Math.round((cartSubtotal * (disc / 100)) * 100) / 100 : disc;
+    } else if (recompensa.tipo === 'frete_gratis') {
+      disc = cartDeliveryFee;
+    }
+
+    const rewardData = {
+      recompensa,
+      discountAmount: disc,
+    };
+    setAppliedReward(rewardData);
+    try {
+      if (restaurante?.id) {
+        localStorage.setItem(`public_applied_reward_${restaurante.id}`, JSON.stringify(rewardData));
+      }
+    } catch {}
   };
 
   const handleRemoveReward = () => {
@@ -1200,6 +1283,14 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
         localStorage.removeItem(`public_applied_reward_${restaurante.id}`);
       }
     } catch {}
+  };
+
+  const handleToggleReward = (item: CustomerRedeemedReward) => {
+    if (appliedReward?.recompensa.id === item.recompensa.id) {
+      handleRemoveReward();
+    } else {
+      handleApplyRedeemedReward(item.recompensa);
+    }
   };
 
   // Salvar Edição de Dados do Cliente no Restaurante
@@ -1743,6 +1834,18 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
       // Limpar carrinho, cupom, recompensa e fechar todos os modais
       setCart([]);
       setAppliedCoupon(null);
+      if (appliedReward) {
+        setCustomerRedeemedRewards((prev) => {
+          const remaining = prev.filter((r) => r.recompensa.id !== appliedReward.recompensa.id);
+          try {
+            if (restaurante?.id) {
+              localStorage.setItem(`public_redeemed_rewards_${restaurante.id}`, JSON.stringify(remaining));
+              localStorage.removeItem(`public_applied_reward_${restaurante.id}`);
+            }
+          } catch {}
+          return remaining;
+        });
+      }
       setAppliedReward(null);
       try {
         localStorage.removeItem(`public_applied_reward_${restaurante.id}`);
@@ -1752,6 +1855,7 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
       setIsConfirmAddressModalOpen(false);
       setIsCheckoutModalOpen(false);
       setIsCartOpen(false);
+      setCartStep('items');
 
       // Atualizar pedidos do cliente em background e recarregar saldo de pontos forçado
       loadCustomerOrdersList(phoneVal.cleanPhone);
