@@ -2648,6 +2648,7 @@ export async function createPublicOrder(params: CreatePublicOrderParams): Promis
     valor_desconto: totalDiscount,
     recompensa_id: params.appliedReward ? params.appliedReward.id : null,
     recompensa_titulo: params.appliedReward ? params.appliedReward.titulo : null,
+    recompensa_tipo: params.appliedReward ? params.appliedReward.tipo : null,
     itens: params.items.map((item) => ({
       produto_id: item.produtoId || null,
       nome_produto: item.nomeProduto,
@@ -2672,6 +2673,13 @@ export async function createPublicOrder(params: CreatePublicOrderParams): Promis
       if (totalDiscount > 0 && Number(rpcResult.desconto || 0) < totalDiscount) {
         const finalDisc = Math.min(Number(rpcResult.valor_subtotal || 0), totalDiscount);
         const finalTot = Math.max(0, Number(rpcResult.valor_subtotal || 0) - finalDisc + Number(rpcResult.taxa_entrega || 0));
+        try {
+          await supabase.rpc('aplicar_desconto_recompensa_pedido', {
+            p_pedido_id: rpcResult.id,
+            p_desconto: finalDisc,
+            p_recompensa_titulo: params.appliedReward?.titulo || null,
+          });
+        } catch {}
         try {
           await supabase
             .from('pedidos')
@@ -4732,6 +4740,7 @@ export async function updateCustomerProfile(params: {
   clienteId: string;
   restauranteId: string;
   nome?: string;
+  telefone?: string;
   email?: string;
   documento?: string;
 }): Promise<{ success: boolean; error?: string; profile?: PublicCustomerProfile }> {
@@ -4744,6 +4753,7 @@ export async function updateCustomerProfile(params: {
       updated_at: new Date().toISOString(),
     };
     if (params.nome !== undefined) updatePayload.nome = params.nome.trim();
+    if (params.telefone !== undefined) updatePayload.telefone = params.telefone.replace(/\D/g, '');
     if (params.email !== undefined) updatePayload.email = params.email.trim() || null;
     if (params.documento !== undefined) updatePayload.documento = params.documento.trim() || null;
 

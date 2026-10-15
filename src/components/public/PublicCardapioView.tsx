@@ -331,6 +331,7 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
     orderNumber: string;
     total: number;
     subtotal: number;
+    discount?: number;
     deliveryFee: number;
     paymentMethod: string;
     customerName: string;
@@ -1215,6 +1216,7 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
         clienteId: customerProfile.id,
         restauranteId: restaurante.id,
         nome: editProfileName,
+        telefone: customerPhone,
         email: editProfileEmail,
         documento: editProfileCpf,
       });
@@ -1226,9 +1228,15 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
 
       setCustomerProfile(res.profile);
       setCustomerName(res.profile.nome);
+      if (res.profile.telefone) {
+        setCustomerPhone(formatPhoneNumber(res.profile.telefone));
+      }
       try {
         localStorage.setItem(`public_customer_profile_${restaurante.id}`, JSON.stringify(res.profile));
         localStorage.setItem('public_customer_name', res.profile.nome);
+        if (res.profile.telefone) {
+          localStorage.setItem('public_customer_phone', res.profile.telefone);
+        }
       } catch {}
 
       setEditProfileSuccess('Seus dados foram atualizados com sucesso!');
@@ -1711,6 +1719,7 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
         orderNumber: created.orderNumber,
         total: created.totalValue,
         subtotal: created.subtotal,
+        discount: totalDiscount,
         deliveryFee: created.deliveryFee,
         paymentMethod: created.paymentMethod,
         customerName: created.customerName,
@@ -1949,7 +1958,7 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
         ? 'Consumo na Mesa'
         : 'Retirada no Balcão';
 
-    const msg = `Olá, ${restaurante.nome}! Acabei de fazer o pedido *${completedOrder.orderNumber}* pelo cardápio online.\n\n*Cliente:* ${completedOrder.customerName}\n*Telefone:* ${completedOrder.customerPhone}\n*Modalidade:* ${tipoFormatado}\n*Endereço/Local:* ${completedOrder.deliveryAddress}\n\n*Itens:*\n${itemsText}\n\n*Subtotal:* R$ ${completedOrder.subtotal.toFixed(2)}\n*Taxa de Entrega:* R$ ${completedOrder.deliveryFee.toFixed(2)}\n*TOTAL:* R$ ${completedOrder.total.toFixed(2)}\n*Forma de Pagamento:* ${completedOrder.paymentMethod.toUpperCase()}`;
+    const msg = `Olá, ${restaurante.nome}! Acabei de fazer o pedido *${completedOrder.orderNumber}* pelo cardápio online.\n\n*Cliente:* ${completedOrder.customerName}\n*Telefone:* ${completedOrder.customerPhone}\n*Modalidade:* ${tipoFormatado}\n*Endereço/Local:* ${completedOrder.deliveryAddress}\n\n*Itens:*\n${itemsText}\n\n*Subtotal:* R$ ${completedOrder.subtotal.toFixed(2)}${completedOrder.discount && completedOrder.discount > 0 ? `\n*Desconto / Recompensa:* -R$ ${completedOrder.discount.toFixed(2)}` : ''}\n*Taxa de Entrega:* R$ ${completedOrder.deliveryFee.toFixed(2)}\n*TOTAL:* R$ ${completedOrder.total.toFixed(2)}\n*Forma de Pagamento:* ${completedOrder.paymentMethod.toUpperCase()}`;
 
     return `https://wa.me/55${phone}?text=${encodeURIComponent(msg)}`;
   };
@@ -4786,13 +4795,15 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
 
               <div>
                 <label className="block text-xs font-semibold text-stone-700 mb-1">
-                  Seu Telefone
+                  Seu Telefone / WhatsApp *
                 </label>
                 <input
-                  type="text"
-                  disabled
+                  type="tel"
+                  required
                   value={customerPhone}
-                  className="w-full p-2.5 bg-stone-100 border border-stone-200 rounded-xl text-xs font-bold text-stone-600 cursor-not-allowed"
+                  onChange={(e) => setCustomerPhone(formatPhoneNumber(e.target.value))}
+                  placeholder="(00) 00000-0000"
+                  className="w-full p-2.5 bg-stone-50 border border-stone-200 rounded-xl text-xs focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500 font-semibold"
                 />
               </div>
 
@@ -5568,15 +5579,16 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
 
               <div>
                 <label className="block text-xs font-semibold text-stone-700 mb-1">
-                  Telefone / WhatsApp
+                  Telefone / WhatsApp *
                 </label>
                 <input
-                  type="text"
-                  disabled
+                  type="tel"
+                  required
                   value={customerPhone}
-                  className="w-full p-2.5 bg-stone-100 border border-stone-200 rounded-xl text-xs font-bold text-stone-600 cursor-not-allowed"
+                  onChange={(e) => setCustomerPhone(formatPhoneNumber(e.target.value))}
+                  placeholder="(00) 00000-0000"
+                  className="w-full p-2.5 bg-stone-50 border border-stone-200 rounded-xl text-xs focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500 font-semibold"
                 />
-                <p className="text-[10px] text-stone-400 mt-1">O telefone é o identificador único da sua conta neste restaurante.</p>
               </div>
 
               <div>

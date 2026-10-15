@@ -631,13 +631,25 @@ BEGIN
       END IF;
     END IF;
 
-    -- Calcular desconto
+    -- Calcular desconto do cupom
     IF v_cupom.tipo_desconto = 'porcentagem' THEN
       v_desconto := ROUND((v_subtotal * (v_cupom.valor_desconto / 100.0)), 2);
     ELSE
       v_desconto := LEAST(v_cupom.valor_desconto, v_subtotal);
     END IF;
   END IF;
+
+  -- 7.1. Somar desconto de recompensa de fidelidade resgatada ou desconto direto enviado
+  IF (p_dados->>'valor_desconto') IS NOT NULL OR (p_dados->>'desconto') IS NOT NULL THEN
+    v_desconto := GREATEST(v_desconto, COALESCE((p_dados->>'valor_desconto')::NUMERIC, (p_dados->>'desconto')::NUMERIC, 0.00));
+  END IF;
+
+  -- Recompensa de frete grátis zera a taxa de entrega
+  IF (p_dados->>'recompensa_tipo') = 'frete_gratis' THEN
+    v_taxa_entrega := 0.00;
+  END IF;
+
+  v_desconto := LEAST(v_desconto, v_subtotal);
 
   -- 8. Calcular valor total final
   v_valor_total := GREATEST(0.00, v_subtotal - v_desconto + v_taxa_entrega);
@@ -881,3 +893,45 @@ END;
 $$;
 
 GRANT EXECUTE ON FUNCTION public.criar_pedido_publico(JSONB) TO anon, authenticated, service_role;
+
+-- 14. Função para garantir atualização atômica de desconto e total em caso de recompensa
+CREATE OR REPLACE FUNCTION public.aplicar_desconto_recompensa_pedido(
+  p_pedido_id UUID,
+  p_desconto NUMERIC(10,2),
+  p_recompensa_titulo TEXT DEFAULT NULL
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+  v_ped RECORD;
+  v_novo_tot NUMERIC(10,2);
+  v_obs TEXT;
+BEGIN
+  SELECT * INTO v_ped FROM public.pedidos WHERE id = p_pedido_id FOR UPDATE;
+  IF v_ped.id IS NULL THEN
+    RETURN jsonb_build_object('success', false, 'error', 'Pedido não encontrado');
+  END IF;
+
+  v_novo_tot := GREATEST(0.00, COALESCE(v_ped.valor_subtotal, 0.00) - p_desconto + COALESCE(v_ped.taxa_entrega, 0.00));
+  v_obs := COALESCE(v_ped.observacao, '');
+  IF p_recompensa_titulo IS NOT NULL AND v_obs NOT LIKE '%' || p_recompensa_titulo || '%' THEN
+    v_obs := TRIM('[Recompensa: ' || p_recompensa_titulo || ' (-R$ ' || p_desconto::TEXT || ')] ' || v_obs);
+  END IF;
+
+  UPDATE public.pedidos
+  SET 
+    desconto = p_desconto,
+    valor_desconto = p_desconto,
+    valor_total = v_novo_tot,
+    observacao = v_obs,
+    updated_at = NOW()
+  WHERE id = p_pedido_id;
+
+  RETURN jsonb_build_object('success', true, 'valor_total', v_novo_tot, 'valor_desconto', p_desconto);
+END;
+$$;
+
+GRANT EXECUTE ON FUNCTION public.aplicar_desconto_recompensa_pedido(UUID, NUMERIC, TEXT) TO anon, authenticated, service_role;

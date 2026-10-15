@@ -430,4 +430,46 @@ BEGIN
   END LOOP;
 END;
 $$;
+
+-- 6. Garantir aplicação imediata do desconto de recompensa resgatada no pedido
+CREATE OR REPLACE FUNCTION public.aplicar_desconto_recompensa_pedido(
+  p_pedido_id UUID,
+  p_desconto NUMERIC(10,2),
+  p_recompensa_titulo TEXT DEFAULT NULL
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+  v_ped RECORD;
+  v_novo_tot NUMERIC(10,2);
+  v_obs TEXT;
+BEGIN
+  SELECT * INTO v_ped FROM public.pedidos WHERE id = p_pedido_id FOR UPDATE;
+  IF v_ped.id IS NULL THEN
+    RETURN jsonb_build_object('success', false, 'error', 'Pedido não encontrado');
+  END IF;
+
+  v_novo_tot := GREATEST(0.00, COALESCE(v_ped.valor_subtotal, 0.00) - p_desconto + COALESCE(v_ped.taxa_entrega, 0.00));
+  v_obs := COALESCE(v_ped.observacao, '');
+  IF p_recompensa_titulo IS NOT NULL AND v_obs NOT LIKE '%' || p_recompensa_titulo || '%' THEN
+    v_obs := TRIM('[Recompensa: ' || p_recompensa_titulo || ' (-R$ ' || p_desconto::TEXT || ')] ' || v_obs);
+  END IF;
+
+  UPDATE public.pedidos
+  SET 
+    desconto = p_desconto,
+    valor_desconto = p_desconto,
+    valor_total = v_novo_tot,
+    observacao = v_obs,
+    updated_at = NOW()
+  WHERE id = p_pedido_id;
+
+  RETURN jsonb_build_object('success', true, 'valor_total', v_novo_tot, 'valor_desconto', p_desconto);
+END;
+$$;
+
+GRANT EXECUTE ON FUNCTION public.aplicar_desconto_recompensa_pedido(UUID, NUMERIC, TEXT) TO anon, authenticated, service_role;
 `;
