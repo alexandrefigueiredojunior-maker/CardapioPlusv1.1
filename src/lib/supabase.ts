@@ -1942,6 +1942,13 @@ export interface CreatePublicOrderParams {
     codigo: string;
     valorDesconto: number;
   };
+  appliedReward?: {
+    id: string;
+    titulo: string;
+    tipo?: string;
+    valorDesconto: number;
+  };
+  discountAmount?: number;
   items: PublicOrderItemPayload[];
 }
 
@@ -2593,7 +2600,15 @@ export async function createPublicOrder(params: CreatePublicOrderParams): Promis
   const cleanPhone = params.customerPhone.replace(/\D/g, '');
   const cleanName = params.customerName.trim();
 
+  const couponDiscount = params.appliedCoupon ? Number(params.appliedCoupon.valorDesconto) || 0 : 0;
+  const rewardDiscount = params.appliedReward ? Number(params.appliedReward.valorDesconto) || 0 : (Number(params.discountAmount) || 0);
+  const totalDiscount = couponDiscount + rewardDiscount;
+
   let observacaoFinal = params.generalNotes?.trim() || '';
+  if (params.appliedReward) {
+    const rewardNote = `[Recompensa de Fidelidade: ${params.appliedReward.titulo} (-R$ ${rewardDiscount.toFixed(2)})]`;
+    observacaoFinal = observacaoFinal ? `${rewardNote} ${observacaoFinal}` : rewardNote;
+  }
   if (params.deliveryType === 'mesa' && params.tableNumber) {
     const mesaNote = `[Mesa ${params.tableNumber}]`;
     observacaoFinal = observacaoFinal ? `${mesaNote} ${observacaoFinal}` : mesaNote;
@@ -2629,6 +2644,10 @@ export async function createPublicOrder(params: CreatePublicOrderParams): Promis
     troco_para: params.changeFor ? Number(params.changeFor) : null,
     observacao: observacaoFinal || null,
     cupom_codigo: params.appliedCoupon ? params.appliedCoupon.codigo : null,
+    desconto: totalDiscount,
+    valor_desconto: totalDiscount,
+    recompensa_id: params.appliedReward ? params.appliedReward.id : null,
+    recompensa_titulo: params.appliedReward ? params.appliedReward.titulo : null,
     itens: params.items.map((item) => ({
       produto_id: item.produtoId || null,
       nome_produto: item.nomeProduto,
@@ -2649,8 +2668,30 @@ export async function createPublicOrder(params: CreatePublicOrderParams): Promis
     });
 
     if (!rpcErr && rpcResult && rpcResult.id) {
+      // Se a RPC no banco for versão legada e não tiver subtraído o desconto da recompensa, atualizar o registro
+      if (totalDiscount > 0 && Number(rpcResult.desconto || 0) < totalDiscount) {
+        const finalDisc = Math.min(Number(rpcResult.valor_subtotal || 0), totalDiscount);
+        const finalTot = Math.max(0, Number(rpcResult.valor_subtotal || 0) - finalDisc + Number(rpcResult.taxa_entrega || 0));
+        try {
+          await supabase
+            .from('pedidos')
+            .update({
+              desconto: finalDisc,
+              valor_desconto: finalDisc,
+              valor_total: finalTot,
+            })
+            .eq('id', rpcResult.id);
+        } catch {}
+        rpcResult.desconto = finalDisc;
+        rpcResult.valor_desconto = finalDisc;
+        rpcResult.valor_total = finalTot;
+      }
+
       const createdOrder = mapDbOrderToAppOrder({
         ...rpcResult,
+        desconto: Math.max(Number(rpcResult.desconto || 0), totalDiscount),
+        valor_desconto: Math.max(Number(rpcResult.valor_desconto || 0), totalDiscount),
+        valor_total: Math.max(0, Number(rpcResult.valor_subtotal || 0) - Math.max(Number(rpcResult.desconto || 0), totalDiscount) + Number(rpcResult.taxa_entrega || 0)),
         pedido_itens: (rpcPayload.itens || []).map((i: any) => ({
           id: `item-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
           nome_produto: i.nome_produto,
@@ -2794,7 +2835,7 @@ export async function createPublicOrder(params: CreatePublicOrderParams): Promis
     return acc + itemTotalUnit * item.quantidade;
   }, 0);
 
-  const discountAmount = params.appliedCoupon ? Number(params.appliedCoupon.valorDesconto) || 0 : 0;
+  const discountAmount = totalDiscount;
   const total = Math.max(0, subtotal - discountAmount + taxaEntrega);
 
   const generatedOrderId = crypto.randomUUID();

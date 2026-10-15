@@ -227,6 +227,10 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
   const [pontosHistorico, setPontosHistorico] = useState<PontosHistorico[]>([]);
   const [isLoadingPontosHistorico, setIsLoadingPontosHistorico] = useState(false);
   const [isRedeemingReward, setIsRedeemingReward] = useState(false);
+  const [appliedReward, setAppliedReward] = useState<{
+    recompensa: RecompensaFidelidade;
+    discountAmount: number;
+  } | null>(null);
   const [isRewardsModalOpen, setIsRewardsModalOpen] = useState(false);
   const [isHistoryModalOpen, setIsHistoryModalOpen] = useState(false);
   const [redeemRewardMessage, setRedeemRewardMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
@@ -659,6 +663,18 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
         } catch {}
       }
 
+      // Carregar recompensa resgatada ativa para este restaurante
+      const rewardStorageKey = `public_applied_reward_${restaurante.id}`;
+      const savedReward = localStorage.getItem(rewardStorageKey);
+      if (savedReward) {
+        try {
+          const parsedRew = JSON.parse(savedReward);
+          if (parsedRew && parsedRew.recompensa) {
+            setAppliedReward(parsedRew);
+          }
+        } catch {}
+      }
+
       // Verificar sessão real ativa do cliente no cliente Supabase isolado deste restaurante
       getCustomerCurrentSession(restaurante.id)
         .then((sessionProfile) => {
@@ -951,7 +967,7 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
     };
   }, [restaurante, deliveryType, customerAddress, menuData?.faixasEntrega]);
 
-  // Cálculos do Carrinho com Cupom de Desconto
+  // Cálculos do Carrinho com Cupom de Desconto e Recompensa de Fidelidade
   const cartSubtotal = useMemo(() => {
     return cart.reduce((acc, item) => acc + item.totalPrice, 0);
   }, [cart]);
@@ -969,10 +985,32 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
     return appliedCoupon.discountAmount || 0;
   }, [appliedCoupon]);
 
+  const rewardDiscount = useMemo(() => {
+    if (!appliedReward) return 0;
+    const { recompensa } = appliedReward;
+    if (recompensa.tipo === 'desconto_reais' || recompensa.tipo === 'produto_gratis') {
+      return Math.min(cartSubtotal, Number(recompensa.valor_desconto || 0));
+    }
+    if (recompensa.tipo === 'desconto_porcentagem') {
+      const pct = Number(recompensa.valor_desconto || 0);
+      return Math.round((cartSubtotal * (pct / 100)) * 100) / 100;
+    }
+    if (recompensa.tipo === 'frete_gratis') {
+      return cartDeliveryFee;
+    }
+    return Math.min(cartSubtotal, Number(recompensa.valor_desconto || 0));
+  }, [appliedReward, cartSubtotal, cartDeliveryFee]);
+
+  const totalDiscount = useMemo(() => {
+    return couponDiscount + rewardDiscount;
+  }, [couponDiscount, rewardDiscount]);
+
   const cartTotal = useMemo(() => {
-    const totalComDesconto = Math.max(0, cartSubtotal - couponDiscount);
-    return totalComDesconto + cartDeliveryFee;
-  }, [cartSubtotal, couponDiscount, cartDeliveryFee]);
+    const isFreeDelivery = appliedReward?.recompensa.tipo === 'frete_gratis';
+    const effectiveDeliveryFee = isFreeDelivery ? 0 : cartDeliveryFee;
+    const totalComDesconto = Math.max(0, cartSubtotal - totalDiscount);
+    return totalComDesconto + effectiveDeliveryFee;
+  }, [cartSubtotal, totalDiscount, cartDeliveryFee, appliedReward]);
 
   const pedidoMinimo = restaurante?.pedido_minimo ? Number(restaurante.pedido_minimo) : 0;
   const isMinOrderSatisfied = cartSubtotal >= pedidoMinimo;
@@ -1125,16 +1163,42 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
         localStorage.setItem(`public_customer_profile_${restaurante.id}`, JSON.stringify(updatedProfile));
       } catch {}
 
+      // Aplicar recompensa de fidelidade ao pedido atual
+      let disc = Number(recompensa.valor_desconto || 0);
+      if (recompensa.tipo === 'desconto_porcentagem') {
+        disc = cartSubtotal > 0 ? Math.round((cartSubtotal * (disc / 100)) * 100) / 100 : disc;
+      } else if (recompensa.tipo === 'frete_gratis') {
+        disc = cartDeliveryFee;
+      }
+
+      const rewardData = {
+        recompensa,
+        discountAmount: disc,
+      };
+      setAppliedReward(rewardData);
+      try {
+        localStorage.setItem(`public_applied_reward_${restaurante.id}`, JSON.stringify(rewardData));
+      } catch {}
+
       loadCustomerPontosHistory();
       setRedeemRewardMessage({
         type: 'success',
-        text: `Parabéns! Recompensa "${recompensa.titulo}" resgatada! Novo saldo: ${updatedProfile.pontos_fidelidade} pontos.`,
+        text: `Parabéns! Recompensa "${recompensa.titulo}" resgatada! Desconto aplicado com sucesso ao seu pedido.`,
       });
     } catch (err: any) {
       setRedeemRewardMessage({ type: 'error', text: err?.message || 'Erro ao resgatar recompensa.' });
     } finally {
       setIsRedeemingReward(false);
     }
+  };
+
+  const handleRemoveReward = () => {
+    setAppliedReward(null);
+    try {
+      if (restaurante?.id) {
+        localStorage.removeItem(`public_applied_reward_${restaurante.id}`);
+      }
+    } catch {}
   };
 
   // Salvar Edição de Dados do Cliente no Restaurante
@@ -1630,6 +1694,15 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
         }`.trim(),
         items: itemsPayload,
         appliedCoupon: appliedCoupon ? appliedCoupon.cupom : undefined,
+        appliedReward: appliedReward
+          ? {
+              id: appliedReward.recompensa.id,
+              titulo: appliedReward.recompensa.titulo,
+              tipo: appliedReward.recompensa.tipo,
+              valorDesconto: rewardDiscount,
+            }
+          : undefined,
+        discountAmount: totalDiscount,
       });
 
       // Sucesso
@@ -1658,9 +1731,13 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
         })),
       });
 
-      // Limpar carrinho, cupom e fechar todos os modais
+      // Limpar carrinho, cupom, recompensa e fechar todos os modais
       setCart([]);
       setAppliedCoupon(null);
+      setAppliedReward(null);
+      try {
+        localStorage.removeItem(`public_applied_reward_${restaurante.id}`);
+      } catch {}
       setCouponInput('');
       setCouponValidationMsg(null);
       setIsConfirmAddressModalOpen(false);
@@ -3865,6 +3942,34 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
                   </div>
                 )}
 
+                {/* Seção de Recompensa de Fidelidade Resgatada no Carrinho */}
+                {appliedReward && (
+                  <div className="p-3 bg-amber-50 rounded-xl border border-amber-200/90 space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] font-bold text-amber-950 flex items-center gap-1.5">
+                        <Award className="w-3.5 h-3.5 text-orange-600" />
+                        Recompensa de Fidelidade Ativa
+                      </span>
+                      <button
+                        type="button"
+                        onClick={handleRemoveReward}
+                        className="text-[10px] font-bold text-rose-600 hover:text-rose-700 cursor-pointer"
+                      >
+                        Remover
+                      </button>
+                    </div>
+                    <div className="p-2 rounded-lg bg-white border border-amber-200 flex items-center justify-between text-xs">
+                      <div className="flex items-center gap-1.5 text-stone-800 font-bold truncate max-w-[210px]">
+                        <Sparkles className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                        <span className="truncate">{appliedReward.recompensa.titulo}</span>
+                      </div>
+                      <span className="text-orange-600 font-black shrink-0">
+                        - R$ {rewardDiscount.toFixed(2)}
+                      </span>
+                    </div>
+                  </div>
+                )}
+
                 {/* Seção de Cupom de Desconto no Carrinho */}
                 <div className="p-3 bg-white rounded-xl border border-stone-200/90 space-y-2">
                   <div className="flex items-center justify-between">
@@ -3985,10 +4090,23 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
                       <span>- R$ {appliedCoupon.discountAmount.toFixed(2)}</span>
                     </div>
                   )}
+                  {appliedReward && rewardDiscount > 0 && (
+                    <div className="flex justify-between text-orange-600 font-semibold">
+                      <span className="flex items-center gap-1">
+                        <Award className="w-3.5 h-3.5" />
+                        Recompensa ({appliedReward.recompensa.titulo})
+                      </span>
+                      <span>- R$ {rewardDiscount.toFixed(2)}</span>
+                    </div>
+                  )}
                   <div className="flex justify-between">
                     <span>Taxa de entrega estimada</span>
                     <span className="font-semibold text-stone-800">
-                      {cartDeliveryFee > 0 ? `R$ ${cartDeliveryFee.toFixed(2)}` : 'Grátis'}
+                      {appliedReward?.recompensa.tipo === 'frete_gratis'
+                        ? 'Grátis (Recompensa Fidelidade)'
+                        : cartDeliveryFee > 0
+                        ? `R$ ${cartDeliveryFee.toFixed(2)}`
+                        : 'Grátis'}
                     </span>
                   </div>
                   <div className="flex justify-between text-sm font-bold text-stone-900 pt-2 border-t border-stone-200">
