@@ -3657,67 +3657,71 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
       {/* MODAL DE DETALHES DO PRODUTO (ADICIONAR AO CARRINHO) */}
       {selectedProduct && (
         <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
-          <div className="bg-white w-full sm:max-w-lg rounded-t-3xl sm:rounded-2xl max-h-[90vh] flex flex-col overflow-hidden shadow-2xl animate-in slide-in-from-bottom sm:zoom-in-95 duration-200">
-            {/* Header com foto ou imagem */}
-            <div className="relative">
-              {selectedProduct.imagem_url ? (
-                <div className="h-48 sm:h-56 w-full relative bg-stone-100 overflow-hidden">
-                  <img
-                    src={selectedProduct.imagem_url}
-                    alt={selectedProduct.nome}
-                    className="w-full h-full object-cover"
-                    referrerPolicy="no-referrer"
-                  />
-                  <div className="absolute inset-0 bg-gradient-to-t from-black/60 via-transparent to-transparent" />
-                </div>
-              ) : (
-                <div className="h-28 w-full bg-gradient-to-r from-stone-100 to-orange-50 flex items-center justify-center text-orange-400">
-                  <Store className="w-12 h-12" />
-                </div>
-              )}
+          <div className="bg-white w-full sm:max-w-lg rounded-t-3xl sm:rounded-2xl max-h-[90vh] flex flex-col overflow-hidden shadow-2xl animate-in slide-in-from-bottom sm:zoom-in-95 duration-200 relative">
+            {/* Botão de Fechar fixo no topo direito para nunca sumir */}
+            <button
+              type="button"
+              onClick={() => setSelectedProduct(null)}
+              className="absolute top-3 right-3 z-30 w-8 h-8 rounded-full bg-black/60 hover:bg-black/80 text-white flex items-center justify-center transition shadow-md cursor-pointer"
+              title="Fechar"
+            >
+              <X className="w-4 h-4" />
+            </button>
 
-              <button
-                type="button"
-                onClick={() => setSelectedProduct(null)}
-                className="absolute top-3 right-3 w-8 h-8 rounded-full bg-black/50 hover:bg-black/70 text-white flex items-center justify-center transition cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-
-              <div className="p-4 bg-white border-b border-stone-100">
-                <h3 className="text-lg font-bold text-stone-900">{selectedProduct.nome}</h3>
-                {selectedProduct.descricao && (
-                  <p className="text-xs text-stone-600 mt-1">{selectedProduct.descricao}</p>
+            {/* Conteúdo Completo Rolável (Foto, Título, Descrição, Preço, Adicionais e Observações) */}
+            <div className="flex-1 overflow-y-auto">
+              {/* Header com foto ou imagem */}
+              <div className="relative">
+                {selectedProduct.imagem_url ? (
+                  <div className="h-48 sm:h-56 w-full relative bg-stone-100 overflow-hidden">
+                    <img
+                      src={selectedProduct.imagem_url}
+                      alt={selectedProduct.nome}
+                      className="w-full h-full object-cover"
+                      referrerPolicy="no-referrer"
+                    />
+                    <div className="absolute inset-0 bg-gradient-to-t from-black/60 via-transparent to-transparent" />
+                  </div>
+                ) : (
+                  <div className="h-28 w-full bg-gradient-to-r from-stone-100 to-orange-50 flex items-center justify-center text-orange-400">
+                    <Store className="w-12 h-12" />
+                  </div>
                 )}
-                <div className="flex items-center gap-2 mt-2">
-                  {selectedProduct.preco_promocional &&
-                  selectedProduct.preco_promocional > 0 ? (
-                    <>
-                      <span className="text-base font-bold text-emerald-600">
-                        R$ {selectedProduct.preco_promocional.toFixed(2)}
-                      </span>
-                      <span className="text-xs text-stone-400 line-through">
+
+                <div className="p-4 bg-white border-b border-stone-100">
+                  <h3 className="text-lg font-bold text-stone-900">{selectedProduct.nome}</h3>
+                  {selectedProduct.descricao && (
+                    <p className="text-xs text-stone-600 mt-1">{selectedProduct.descricao}</p>
+                  )}
+                  <div className="flex items-center gap-2 mt-2">
+                    {selectedProduct.preco_promocional &&
+                    selectedProduct.preco_promocional > 0 ? (
+                      <>
+                        <span className="text-base font-bold text-emerald-600">
+                          R$ {selectedProduct.preco_promocional.toFixed(2)}
+                        </span>
+                        <span className="text-xs text-stone-400 line-through">
+                          R$ {selectedProduct.preco.toFixed(2)}
+                        </span>
+                      </>
+                    ) : (
+                      <span className="text-base font-bold text-stone-900">
                         R$ {selectedProduct.preco.toFixed(2)}
                       </span>
-                    </>
-                  ) : (
-                    <span className="text-base font-bold text-stone-900">
-                      R$ {selectedProduct.preco.toFixed(2)}
-                    </span>
-                  )}
+                    )}
+                  </div>
                 </div>
               </div>
-            </div>
 
-            {/* Conteúdo com Grupos de Adicionais e Observação */}
-            <div className="flex-1 overflow-y-auto p-4 space-y-5">
-              {/* Mensagem de Erro de Validação de Adicionais */}
-              {productModalError && (
-                <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs flex items-center gap-2">
-                  <AlertCircle className="w-4 h-4 text-red-600 flex-shrink-0" />
-                  <span>{productModalError}</span>
-                </div>
-              )}
+              {/* Conteúdo com Grupos de Adicionais e Observação */}
+              <div className="p-4 space-y-5">
+                {/* Mensagem de Erro de Validação de Adicionais */}
+                {productModalError && (
+                  <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs flex items-center gap-2">
+                    <AlertCircle className="w-4 h-4 text-red-600 flex-shrink-0" />
+                    <span>{productModalError}</span>
+                  </div>
+                )}
 
               {/* Lista de Grupos de Adicionais */}
               {productApplicableGrupos.length > 0 && (
@@ -3828,9 +3832,10 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
                 />
               </div>
             </div>
+          </div>
 
-            {/* Rodapé com Seletor de Quantidade e Botão Adicionar */}
-            <div className="p-4 border-t border-stone-100 bg-white flex items-center gap-3">
+          {/* Rodapé com Seletor de Quantidade e Botão Adicionar */}
+          <div className="p-4 border-t border-stone-100 bg-white flex items-center gap-3 shrink-0">
               <div className="flex items-center border border-stone-200 rounded-xl bg-stone-50 p-1">
                 <button
                   type="button"
