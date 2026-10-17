@@ -306,6 +306,7 @@ export const PromocoesFidelidadeView: React.FC<PromocoesFidelidadeViewProps> = (
               clientes={clientes}
               loading={loading}
               restauranteId={restauranteId}
+              onRefresh={() => loadAllData(true)}
             />
           )}
         </div>

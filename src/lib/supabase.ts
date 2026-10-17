@@ -4563,7 +4563,7 @@ export async function fetchAdminClientesFidelidade(restauranteId: string): Promi
   if (!supabase || !restauranteId) return [];
 
   try {
-    // Usamos select('*') para ser compatível independente de quais colunas existem no schema atual
+    // 1. Buscar todos os clientes do restaurante
     const { data, error } = await supabase
       .from('clientes')
       .select('*')
@@ -4574,20 +4574,91 @@ export async function fetchAdminClientesFidelidade(restauranteId: string): Promi
       return [];
     }
 
-    const list: ClienteResumoFidelidade[] = (data || []).map((c: any) => ({
-      id: c.id,
-      empresa_id: c.empresa_id,
-      restaurante_id: c.restaurante_id,
-      nome: c.nome || 'Cliente',
-      telefone: c.telefone || '',
-      cpf: c.documento || c.cpf || undefined,
-      email: c.email || undefined,
-      pontos_saldo: Number(c.pontos_saldo || 0),
-      total_pedidos: Number(c.total_pedidos || 0),
-      total_gasto: Number(c.total_gasto || 0),
-      created_at: c.created_at,
-      updated_at: c.updated_at,
-    }));
+    // 2. Buscar lançamentos do extrato de pontos (pontos_historico) para somar os pontos reais de cada cliente
+    const { data: histData } = await supabase
+      .from('pontos_historico')
+      .select('cliente_id, pontos')
+      .eq('restaurante_id', restauranteId);
+
+    const histTotalByClient: Record<string, number> = {};
+    if (histData && Array.isArray(histData)) {
+      histData.forEach((h: any) => {
+        if (h.cliente_id) {
+          histTotalByClient[h.cliente_id] = (histTotalByClient[h.cliente_id] || 0) + Number(h.pontos || 0);
+        }
+      });
+    }
+
+    // 3. Buscar pedidos do restaurante para consolidar total_pedidos e total_gasto caso as colunas estejam desatualizadas
+    const { data: pedidosData } = await supabase
+      .from('pedidos')
+      .select('cliente_id, cliente_telefone, total, subtotal, status')
+      .eq('restaurante_id', restauranteId);
+
+    const pedidosCountByCli: Record<string, number> = {};
+    const gastoByCli: Record<string, number> = {};
+    const pedidosCountByPhone: Record<string, number> = {};
+    const gastoByPhone: Record<string, number> = {};
+
+    if (pedidosData && Array.isArray(pedidosData)) {
+      pedidosData.forEach((p: any) => {
+        if (p.status !== 'cancelado') {
+          const val = Number(p.total || p.subtotal || 0);
+          if (p.cliente_id) {
+            pedidosCountByCli[p.cliente_id] = (pedidosCountByCli[p.cliente_id] || 0) + 1;
+            gastoByCli[p.cliente_id] = (gastoByCli[p.cliente_id] || 0) + val;
+          }
+          if (p.cliente_telefone) {
+            const cleanP = String(p.cliente_telefone).replace(/\D/g, '');
+            if (cleanP) {
+              pedidosCountByPhone[cleanP] = (pedidosCountByPhone[cleanP] || 0) + 1;
+              gastoByPhone[cleanP] = (gastoByPhone[cleanP] || 0) + val;
+            }
+          }
+        }
+      });
+    }
+
+    // 4. Mapear clientes consolidando os pontos de qualquer coluna legada e do extrato
+    const list: ClienteResumoFidelidade[] = (data || []).map((c: any) => {
+      const cleanPhone = c.telefone ? String(c.telefone).replace(/\D/g, '') : '';
+      const colSaldo = Number(c.pontos_saldo ?? c.pontos ?? c.pontos_fidelidade ?? 0);
+      const histSaldo = histTotalByClient[c.id] || 0;
+      const finalSaldo = Math.max(colSaldo, histSaldo);
+
+      const pedidosFromDb = Number(c.total_pedidos || 0);
+      const pedidosFromPed = (c.id && pedidosCountByCli[c.id]) || (cleanPhone && pedidosCountByPhone[cleanPhone]) || 0;
+      const finalPedidos = Math.max(pedidosFromDb, pedidosFromPed);
+
+      const gastoFromDb = Number(c.total_gasto || 0);
+      const gastoFromPed = (c.id && gastoByCli[c.id]) || (cleanPhone && gastoByPhone[cleanPhone]) || 0;
+      const finalGasto = Math.max(gastoFromDb, gastoFromPed);
+
+      // Auto-cura: se o saldo do extrato for maior que o registrado na coluna clientes, atualiza no banco
+      if (histSaldo > colSaldo) {
+        Promise.resolve(
+          supabase
+            .from('clientes')
+            .update({ pontos_saldo: finalSaldo, updated_at: new Date().toISOString() })
+            .eq('id', c.id)
+        ).catch(() => {});
+      }
+
+      return {
+        id: c.id,
+        empresa_id: c.empresa_id,
+        restaurante_id: c.restaurante_id,
+        nome: c.nome || 'Cliente',
+        telefone: c.telefone || '',
+        cpf: c.documento || c.cpf || undefined,
+        email: c.email || undefined,
+        pontos_saldo: finalSaldo,
+        total_pedidos: finalPedidos,
+        total_gasto: finalGasto,
+        created_at: c.created_at,
+        updated_at: c.updated_at,
+      };
+    });
 
     // Ordena por maior saldo de pontos de forma segura na memória
     list.sort((a, b) => b.pontos_saldo - a.pontos_saldo);
@@ -4596,6 +4667,121 @@ export async function fetchAdminClientesFidelidade(restauranteId: string): Promi
   } catch (err: any) {
     console.warn('Aviso em fetchAdminClientesFidelidade:', err?.message || err);
     return [];
+  }
+}
+
+/**
+ * Reconcilia e credita retroativamente pontos pendentes de todos os clientes do restaurante
+ */
+export async function reconcileAllClientsFidelity(restauranteId: string): Promise<{ reconciledClientsCount: number; totalPointsAdded: number }> {
+  if (!supabase || !restauranteId) return { reconciledClientsCount: 0, totalPointsAdded: 0 };
+
+  try {
+    const { data: restFid } = await supabase
+      .from('restaurantes')
+      .select('fidelidade_ativa, pontos_por_real, pontos_boas_vindas')
+      .eq('id', restauranteId)
+      .maybeSingle();
+
+    if (!restFid) return { reconciledClientsCount: 0, totalPointsAdded: 0 };
+
+    const pPorReal = Number(restFid.pontos_por_real != null ? restFid.pontos_por_real : 1);
+
+    const { data: clientes } = await supabase
+      .from('clientes')
+      .select('id, telefone, pontos_saldo, pontos, pontos_fidelidade')
+      .eq('restaurante_id', restauranteId);
+
+    if (!clientes || clientes.length === 0) return { reconciledClientsCount: 0, totalPointsAdded: 0 };
+
+    const { data: pedidos } = await supabase
+      .from('pedidos')
+      .select('id, cliente_id, cliente_telefone, subtotal, total, status, codigo_pedido, created_at')
+      .eq('restaurante_id', restauranteId)
+      .neq('status', 'cancelado');
+
+    const { data: histData } = await supabase
+      .from('pontos_historico')
+      .select('id, cliente_id, pedido_id, pontos, tipo')
+      .eq('restaurante_id', restauranteId);
+
+    const existingPedidoPoints = new Set<string>();
+    const histSumByClient: Record<string, number> = {};
+
+    if (histData && Array.isArray(histData)) {
+      histData.forEach((h: any) => {
+        if (h.pedido_id) existingPedidoPoints.add(h.pedido_id);
+        if (h.cliente_id) {
+          histSumByClient[h.cliente_id] = (histSumByClient[h.cliente_id] || 0) + Number(h.pontos || 0);
+        }
+      });
+    }
+
+    let totalPointsAdded = 0;
+    let reconciledCount = 0;
+    const itemsToInsert: any[] = [];
+
+    const clientByPhone: Record<string, any> = {};
+    clientes.forEach((c) => {
+      if (c.telefone) {
+        const clean = String(c.telefone).replace(/\D/g, '');
+        if (clean) clientByPhone[clean] = c;
+      }
+    });
+
+    if (pedidos && Array.isArray(pedidos)) {
+      pedidos.forEach((p) => {
+        if (!existingPedidoPoints.has(p.id)) {
+          let cli = clientes.find((c) => c.id === p.cliente_id);
+          if (!cli && p.cliente_telefone) {
+            const clean = String(p.cliente_telefone).replace(/\D/g, '');
+            cli = clientByPhone[clean];
+          }
+
+          if (cli) {
+            const sub = Number(p.subtotal || p.total || 0);
+            const pts = Math.floor(sub * pPorReal);
+            if (pts > 0) {
+              const cod = p.codigo_pedido ? ` #${p.codigo_pedido}` : '';
+              itemsToInsert.push({
+                restaurante_id: restauranteId,
+                cliente_id: cli.id,
+                pedido_id: p.id,
+                pontos: pts,
+                tipo: 'ganho_pedido',
+                descricao: `Pontos recuperados do pedido${cod}`,
+              });
+              histSumByClient[cli.id] = (histSumByClient[cli.id] || 0) + pts;
+              totalPointsAdded += pts;
+              existingPedidoPoints.add(p.id);
+            }
+          }
+        }
+      });
+    }
+
+    if (itemsToInsert.length > 0) {
+      await supabase.from('pontos_historico').insert(itemsToInsert);
+    }
+
+    for (const c of clientes) {
+      const curCol = Number(c.pontos_saldo ?? c.pontos ?? c.pontos_fidelidade ?? 0);
+      const curHist = histSumByClient[c.id] || 0;
+      const targetSaldo = Math.max(curCol, curHist);
+
+      if (targetSaldo !== Number(c.pontos_saldo || 0)) {
+        await supabase
+          .from('clientes')
+          .update({ pontos_saldo: targetSaldo, updated_at: new Date().toISOString() })
+          .eq('id', c.id);
+        reconciledCount++;
+      }
+    }
+
+    return { reconciledClientsCount: reconciledCount, totalPointsAdded };
+  } catch (err) {
+    console.warn('Erro ao reconciliar todos os pontos de clientes:', err);
+    return { reconciledClientsCount: 0, totalPointsAdded: 0 };
   }
 }
 

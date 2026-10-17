@@ -1,22 +1,49 @@
 import React, { useState } from 'react';
-import { Users, Search, Award, ShoppingBag, DollarSign, History, ArrowUpDown } from 'lucide-react';
+import { Users, Search, Award, ShoppingBag, DollarSign, History, ArrowUpDown, RefreshCw, Info, CheckCircle2, AlertCircle } from 'lucide-react';
 import { ClienteResumoFidelidade } from '../../types';
 import { ExtratoClienteModal } from './ExtratoClienteModal';
+import { reconcileAllClientsFidelity } from '../../lib/supabase';
 
 interface ClientesFidelidadeTabProps {
   clientes: ClienteResumoFidelidade[];
   loading: boolean;
   restauranteId: string;
+  onRefresh?: () => void;
 }
 
 export const ClientesFidelidadeTab: React.FC<ClientesFidelidadeTabProps> = ({
   clientes,
   loading,
   restauranteId,
+  onRefresh,
 }) => {
   const [searchTerm, setSearchTerm] = useState('');
   const [sortBy, setSortBy] = useState<'pontos' | 'pedidos' | 'gasto'>('pontos');
   const [selectedCliente, setSelectedCliente] = useState<ClienteResumoFidelidade | null>(null);
+  const [isReconciling, setIsReconciling] = useState(false);
+  const [reconcileFeedback, setReconcileFeedback] = useState<string | null>(null);
+  const [showInfoBanner, setShowInfoBanner] = useState(false);
+
+  const handleSyncAllPoints = async () => {
+    if (!restauranteId || isReconciling) return;
+    setIsReconciling(true);
+    setReconcileFeedback(null);
+    try {
+      const result = await reconcileAllClientsFidelity(restauranteId);
+      if (result.totalPointsAdded > 0 || result.reconciledClientsCount > 0) {
+        setReconcileFeedback(
+          `Sincronização concluída: +${result.totalPointsAdded} pontos recuperados para ${result.reconciledClientsCount} clientes!`
+        );
+      } else {
+        setReconcileFeedback('Todos os saldos de clientes já estão atualizados e sincronizados.');
+      }
+      if (onRefresh) onRefresh();
+    } catch (err: any) {
+      setReconcileFeedback('Erro ao sincronizar pontos: ' + (err?.message || 'Tente novamente.'));
+    } finally {
+      setIsReconciling(false);
+    }
+  };
 
   const filteredClientes = clientes
     .filter(
@@ -36,6 +63,52 @@ export const ClientesFidelidadeTab: React.FC<ClientesFidelidadeTabProps> = ({
 
   return (
     <div className="space-y-6">
+      {/* Informative Requirements Guide */}
+      <div className="p-4 rounded-2xl bg-stone-900 border border-stone-800 text-xs space-y-3">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2 text-stone-200 font-bold">
+            <Info className="w-4 h-4 text-orange-400" />
+            <span>Requisitos para os Pontos Aparecerem para o Cliente</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setShowInfoBanner(!showInfoBanner)}
+            className="text-[11px] font-semibold text-orange-400 hover:text-orange-300 cursor-pointer"
+          >
+            {showInfoBanner ? 'Ocultar Detalhes' : 'Ver Requisitos'}
+          </button>
+        </div>
+
+        {showInfoBanner && (
+          <div className="pt-2 border-t border-stone-800/80 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-stone-400">
+            <div className="bg-stone-950/60 p-3 rounded-xl border border-stone-800 space-y-1">
+              <span className="font-bold text-white text-xs block">1. Programa Ativo</span>
+              <p className="text-[11px] leading-relaxed">
+                Na aba <strong>Configurações</strong>, a opção <strong>"Ativar Programa de Pontos"</strong> precisa estar ligada.
+              </p>
+            </div>
+            <div className="bg-stone-950/60 p-3 rounded-xl border border-stone-800 space-y-1">
+              <span className="font-bold text-white text-xs block">2. WhatsApp no Pedido</span>
+              <p className="text-[11px] leading-relaxed">
+                O pedido deve conter o WhatsApp com DDD informado para vincular o saldo ao cliente.
+              </p>
+            </div>
+            <div className="bg-stone-950/60 p-3 rounded-xl border border-stone-800 space-y-1">
+              <span className="font-bold text-white text-xs block">3. Pedidos Válidos</span>
+              <p className="text-[11px] leading-relaxed">
+                Pontos são creditados a partir do subtotal (multiplicado por pontos por real). Pedidos cancelados são estornados.
+              </p>
+            </div>
+            <div className="bg-stone-950/60 p-3 rounded-xl border border-stone-800 space-y-1">
+              <span className="font-bold text-white text-xs block">4. Sincronização Automática</span>
+              <p className="text-[11px] leading-relaxed">
+                O sistema consolida tanto a coluna cadastral quanto o histórico real. Use o botão <strong>Sincronizar</strong> abaixo se houver pedidos anteriores não pontuados.
+              </p>
+            </div>
+          </div>
+        )}
+      </div>
+
       {/* Metrics */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
         <div className="p-4 rounded-2xl bg-stone-900 border border-stone-800 flex items-center justify-between">
@@ -71,7 +144,24 @@ export const ClientesFidelidadeTab: React.FC<ClientesFidelidadeTabProps> = ({
         </div>
       </div>
 
-      {/* Filter and Search Bar */}
+      {/* Feedback de Sincronização */}
+      {reconcileFeedback && (
+        <div className="p-3.5 rounded-xl bg-stone-900 border border-orange-500/40 text-stone-200 text-xs flex items-center justify-between gap-3 animate-in fade-in">
+          <div className="flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 text-emerald-400 flex-shrink-0" />
+            <span>{reconcileFeedback}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setReconcileFeedback(null)}
+            className="text-stone-400 hover:text-white text-xs"
+          >
+            Fechar
+          </button>
+        </div>
+      )}
+
+      {/* Filter, Search Bar and Sync Button */}
       <div className="flex flex-col sm:flex-row gap-3 sm:items-center sm:justify-between">
         <div className="relative flex-1 max-w-md">
           <Search className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-stone-400" />
@@ -84,18 +174,30 @@ export const ClientesFidelidadeTab: React.FC<ClientesFidelidadeTabProps> = ({
           />
         </div>
 
-        <div className="flex items-center gap-2">
-          <ArrowUpDown className="w-4 h-4 text-stone-400" />
-          <span className="text-xs text-stone-400 font-medium">Ordenar por:</span>
-          <select
-            value={sortBy}
-            onChange={(e: any) => setSortBy(e.target.value)}
-            className="px-3 py-2 bg-stone-900 border border-stone-800 rounded-xl text-xs text-stone-200 focus:outline-none focus:border-orange-500"
+        <div className="flex items-center gap-2 flex-wrap">
+          <button
+            type="button"
+            disabled={isReconciling}
+            onClick={handleSyncAllPoints}
+            className="px-3 py-2 rounded-xl bg-stone-800 hover:bg-stone-700 active:bg-stone-600 disabled:opacity-50 text-stone-200 hover:text-white text-xs font-bold transition flex items-center gap-1.5 cursor-pointer border border-stone-700/80 shadow-xs"
+            title="Recalcula e credita retroativamente pontos de pedidos anteriores de todos os clientes"
           >
-            <option value="pontos">Maior Saldo de Pontos</option>
-            <option value="pedidos">Mais Pedidos Feitos</option>
-            <option value="gasto">Maior Valor Total Gasto</option>
-          </select>
+            <RefreshCw className={`w-3.5 h-3.5 text-orange-400 ${isReconciling ? 'animate-spin' : ''}`} />
+            <span>{isReconciling ? 'Sincronizando...' : 'Sincronizar Pontos'}</span>
+          </button>
+
+          <div className="flex items-center gap-2">
+            <ArrowUpDown className="w-4 h-4 text-stone-400" />
+            <select
+              value={sortBy}
+              onChange={(e: any) => setSortBy(e.target.value)}
+              className="px-3 py-2 bg-stone-900 border border-stone-800 rounded-xl text-xs text-stone-200 focus:outline-none focus:border-orange-500"
+            >
+              <option value="pontos">Maior Saldo de Pontos</option>
+              <option value="pedidos">Mais Pedidos Feitos</option>
+              <option value="gasto">Maior Valor Total Gasto</option>
+            </select>
+          </div>
         </div>
       </div>
 
@@ -153,7 +255,14 @@ export const ClientesFidelidadeTab: React.FC<ClientesFidelidadeTabProps> = ({
                       R$ {cliente.total_gasto.toFixed(2).replace('.', ',')}
                     </td>
                     <td className="py-3 px-4 text-right">
-                      <span className="px-3 py-1 rounded-lg font-black text-xs bg-orange-500/10 text-orange-400 border border-orange-500/30">
+                      <span
+                        className={`px-3 py-1 rounded-lg font-black text-xs transition inline-block ${
+                          cliente.pontos_saldo > 0
+                            ? 'bg-orange-500/10 text-orange-400 border border-orange-500/30'
+                            : 'bg-stone-800/80 text-stone-500 border border-stone-700/60'
+                        }`}
+                        title={cliente.pontos_saldo > 0 ? `Saldo atual: ${cliente.pontos_saldo} pontos` : 'Sem pontos acumulados ou pendente de sincronização'}
+                      >
                         {cliente.pontos_saldo} pts
                       </span>
                     </td>
