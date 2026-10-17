@@ -182,7 +182,7 @@ BEGIN
     RAISE EXCEPTION 'Pedido % não encontrado', p_pedido_id;
   END IF;
 
-  IF v_pedido.status_operacional = 'cancelado' OR v_pedido.status = 'cancelado' THEN
+  IF v_pedido.status = 'cancelado' THEN
     RETURN jsonb_build_object(
       'success', true,
       'message', 'Pedido já estava cancelado',
@@ -194,7 +194,6 @@ BEGIN
   UPDATE public.pedidos
   SET 
     status = 'cancelado',
-    status_operacional = 'cancelado',
     motivo_cancelamento = COALESCE(NULLIF(TRIM(p_motivo), ''), 'Cancelado pelo estabelecimento'),
     updated_at = NOW()
   WHERE id = p_pedido_id;

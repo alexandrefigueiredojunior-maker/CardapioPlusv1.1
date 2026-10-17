@@ -117,8 +117,13 @@ export const CancelOrderModal: React.FC<CancelOrderModalProps> = ({
             />
           </div>
 
-          <div className="p-3 rounded-xl bg-stone-50 border border-stone-200 text-[11px] text-stone-500 leading-relaxed">
-            Ao confirmar, o status deste pedido será alterado para <strong className="text-stone-800 font-semibold">Cancelado</strong> e ele sairá do fluxo ativo da cozinha.
+          <div className="p-3 rounded-xl bg-amber-50/70 border border-amber-200/80 text-[11px] text-amber-900 leading-relaxed space-y-1">
+            <div>
+              Ao confirmar, o status deste pedido será alterado para <strong className="font-semibold text-stone-900">Cancelado</strong> e ele sairá do fluxo ativo da cozinha.
+            </div>
+            <div className="text-amber-800 font-medium">
+              ✨ <strong>Estorno automático:</strong> Os pontos de fidelidade ganhos pelo pedido serão estornados, recompensas resgatadas devolvidas e cupons de uso único liberados para o cliente.
+            </div>
           </div>
 
           {/* Modal Actions */}

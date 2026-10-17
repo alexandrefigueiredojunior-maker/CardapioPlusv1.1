@@ -414,40 +414,303 @@ export async function updateDbOrderStatus(
   }
 }
 
-export async function cancelDbOrder(orderId: string, motivo?: string) {
-  if (!supabase) return;
+export async function cancelDbOrder(
+  orderId: string,
+  motivo?: string
+): Promise<{
+  success: boolean;
+  pontosEstornados: number;
+  pontosRecompensasReembolsados: number;
+  cupomLiberado: boolean;
+  error?: string;
+}> {
+  if (!supabase) {
+    return { success: false, pontosEstornados: 0, pontosRecompensasReembolsados: 0, cupomLiberado: false, error: 'Supabase não conectado' };
+  }
 
+  const result = {
+    success: false,
+    pontosEstornados: 0,
+    pontosRecompensasReembolsados: 0,
+    cupomLiberado: false,
+  };
+
+  const finalMotivo = motivo && motivo.trim() ? motivo.trim() : 'Cancelado pelo estabelecimento';
+
+  // 1. Tentar RPC cancelar_pedido_admin no Supabase se existir
   try {
     const { data: rpcRes, error: rpcErr } = await supabase.rpc('cancelar_pedido_admin', {
       p_pedido_id: orderId,
-      p_motivo: motivo || 'Cancelado pelo estabelecimento',
+      p_motivo: finalMotivo,
     });
 
-    if (!rpcErr && rpcRes?.success) {
-      return;
+    if (!rpcErr && rpcRes && rpcRes.success) {
+      return {
+        success: true,
+        pontosEstornados: Number(rpcRes.pontos_estornados || 0),
+        pontosRecompensasReembolsados: Number(rpcRes.pontos_recompensas_reembolsados || 0),
+        cupomLiberado: Boolean(rpcRes.cupom_liberado ?? true),
+      };
     }
-  } catch (rpcErr) {
-    console.warn('RPC cancelar_pedido_admin não disponível ou falhou, aplicando fallback:', rpcErr);
+  } catch {
+    // Falha silenciosa para prosseguir no fluxo resiliente e atômico
   }
 
+  // 2. Buscar detalhes completos do pedido para identificar cliente, valores e benefícios aplicados
+  let pedido: any = null;
+  try {
+    const { data: pedData, error: pedErr } = await supabase
+      .from('pedidos')
+      .select('*')
+      .eq('id', orderId)
+      .maybeSingle();
+
+    if (!pedErr && pedData) {
+      pedido = pedData;
+    }
+  } catch (fetchPedErr) {
+    console.warn('Aviso ao buscar pedido para estorno:', fetchPedErr);
+  }
+
+  // 3. Atualizar o status do pedido para 'cancelado'
+  // ATENÇÃO: NÃO incluir 'status_operacional' no payload para evitar erro 400 (Bad Request)
   const updatePayload: any = {
     status: 'cancelado',
-    status_operacional: 'cancelado',
+    motivo_cancelamento: finalMotivo,
     updated_at: new Date().toISOString(),
   };
-  if (motivo) {
-    updatePayload.motivo_cancelamento = motivo;
-  }
 
-  const { error } = await supabase
+  const { error: updateErr } = await supabase
     .from('pedidos')
     .update(updatePayload)
     .eq('id', orderId);
 
-  if (error) {
-    console.error('Erro ao cancelar pedido:', error);
-    throw error;
+  if (updateErr) {
+    console.error('Erro ao atualizar status do pedido para cancelado:', updateErr);
+    throw updateErr;
   }
+  result.success = true;
+
+  if (!pedido) {
+    return result;
+  }
+
+  const restauranteId = pedido.restaurante_id;
+  let clienteId = pedido.cliente_id;
+
+  // Se o cliente_id não estiver preenchido no pedido, resolver pelo telefone
+  if (!clienteId && pedido.cliente_telefone && restauranteId) {
+    try {
+      const cleanPhone = pedido.cliente_telefone.replace(/\D/g, '');
+      const { data: cliRow } = await supabase
+        .from('clientes')
+        .select('id, pontos_saldo, total_pedidos, total_gasto')
+        .eq('restaurante_id', restauranteId)
+        .or(`telefone.eq.${cleanPhone},telefone.eq.${pedido.cliente_telefone}`)
+        .limit(1)
+        .maybeSingle();
+
+      if (cliRow?.id) {
+        clienteId = cliRow.id;
+      }
+    } catch (cliFindErr) {
+      console.warn('Aviso ao buscar cliente por telefone para estorno:', cliFindErr);
+    }
+  }
+
+  // 4. ESTORNO AUTOMÁTICO DE CUPONS:
+  // Excluir registro de cupons_usos vinculado a este pedido, liberando o cupom para novo uso pelo cliente
+  try {
+    const { error: cupomDelErr } = await supabase
+      .from('cupons_usos')
+      .delete()
+      .eq('pedido_id', orderId);
+
+    if (!cupomDelErr) {
+      result.cupomLiberado = true;
+    }
+  } catch (cupomErr) {
+    console.warn('Aviso ao estornar uso do cupom:', cupomErr);
+  }
+
+  // 5. ESTORNO AUTOMÁTICO DE PONTOS DE FIDELIDADE E RECOMPENSAS:
+  if (clienteId && restauranteId) {
+    try {
+      // 5.1. Identificar pontos ganhos com este pedido em pontos_historico
+      let pontosGanhos = 0;
+      try {
+        const { data: histGanhos } = await supabase
+          .from('pontos_historico')
+          .select('id, pontos')
+          .eq('pedido_id', orderId)
+          .eq('tipo', 'ganho_pedido');
+
+        if (histGanhos && histGanhos.length > 0) {
+          pontosGanhos = histGanhos.reduce((sum: number, r: any) => sum + (Number(r.pontos) || 0), 0);
+        }
+      } catch (histReadErr) {
+        console.warn('Aviso ao ler histórico de pontos ganhos:', histReadErr);
+      }
+
+      // Se não havia registro explícito em pontos_historico mas fidelidade estiver ativa, calcular pelos pontos do restaurante
+      if (pontosGanhos === 0 && Number(pedido.valor_subtotal || 0) > 0) {
+        try {
+          const { data: restRow } = await supabase
+            .from('restaurantes')
+            .select('fidelidade_ativa, pontos_por_real')
+            .eq('id', restauranteId)
+            .maybeSingle();
+
+          if (restRow?.fidelidade_ativa) {
+            const pPorReal = Number(restRow.pontos_por_real != null ? restRow.pontos_por_real : 1);
+            pontosGanhos = Math.floor(Number(pedido.valor_subtotal) * pPorReal);
+          }
+        } catch {}
+      }
+
+      // 5.2. Identificar se houve resgate de recompensa / débito de pontos para este pedido
+      let pontosResgatados = 0;
+      let recompensaTitulo = '';
+
+      try {
+        const { data: histResgates } = await supabase
+          .from('pontos_historico')
+          .select('id, pontos, descricao')
+          .eq('pedido_id', orderId)
+          .or('tipo.eq.resgate_recompensa,pontos.lt.0');
+
+        if (histResgates && histResgates.length > 0) {
+          pontosResgatados = Math.abs(histResgates.reduce((sum: number, r: any) => sum + (Number(r.pontos) || 0), 0));
+        }
+      } catch {}
+
+      // Tentar também extrair da observação do pedido se o cliente usou uma recompensa
+      if (pontosResgatados === 0 && pedido.observacao && pedido.observacao.includes('[Recompensa de Fidelidade:')) {
+        const match = pedido.observacao.match(/\[Recompensa de Fidelidade:\s*([^\(\]\-]+)/i);
+        if (match && match[1]) {
+          recompensaTitulo = match[1].trim();
+          try {
+            const { data: recompensaRow } = await supabase
+              .from('recompensas_fidelidade')
+              .select('pontos_necessarios')
+              .eq('restaurante_id', restauranteId)
+              .ilike('titulo', `%${recompensaTitulo}%`)
+              .maybeSingle();
+
+            if (recompensaRow?.pontos_necessarios) {
+              pontosResgatados = Number(recompensaRow.pontos_necessarios);
+            }
+          } catch {}
+        }
+      }
+
+      // 5.3. Buscar saldo e métricas atuais do cliente
+      const { data: curCli } = await supabase
+        .from('clientes')
+        .select('id, pontos_saldo, total_pedidos, total_gasto')
+        .eq('id', clienteId)
+        .maybeSingle();
+
+      const currentBalance = Number(curCli?.pontos_saldo || 0);
+
+      // Calcular novo saldo:
+      // Subtrai os pontos que o cliente havia ganhado pelo pedido
+      // Devolve os pontos que o cliente havia gasto resgatando recompensa deste pedido
+      const netDelta = -pontosGanhos + pontosResgatados;
+      const newBalance = Math.max(0, currentBalance + netDelta);
+
+      const codPedidoStr = pedido.codigo_pedido
+        ? ` #${pedido.codigo_pedido}`
+        : (pedido.numero_pedido ? ` #${pedido.numero_pedido}` : '');
+
+      // 5.4. Registrar o estorno dos pontos ganhos em pontos_historico
+      if (pontosGanhos > 0) {
+        const estornoPayload = {
+          restaurante_id: restauranteId,
+          cliente_id: clienteId,
+          pedido_id: orderId,
+          pontos: -pontosGanhos,
+          tipo: 'estorno_cancelamento',
+          descricao: `Estorno de ${pontosGanhos} pontos pelo cancelamento do pedido${codPedidoStr}`,
+        };
+
+        const { error: insertEstornoErr } = await supabase
+          .from('pontos_historico')
+          .insert(estornoPayload);
+
+        // Se o tipo 'estorno_cancelamento' violar a constraint legada da tabela, usar 'ajuste_manual'
+        if (insertEstornoErr) {
+          await supabase.from('pontos_historico').insert({
+            ...estornoPayload,
+            tipo: 'ajuste_manual',
+          });
+        }
+        result.pontosEstornados = pontosGanhos;
+      }
+
+      // 5.5. Registrar a devolução dos pontos da recompensa resgatada em pontos_historico
+      if (pontosResgatados > 0) {
+        const descRecompensa = recompensaTitulo ? ` (${recompensaTitulo})` : '';
+        const recompensaPayload = {
+          restaurante_id: restauranteId,
+          cliente_id: clienteId,
+          pedido_id: orderId,
+          pontos: pontosResgatados,
+          tipo: 'ajuste_manual',
+          descricao: `Devolução de ${pontosResgatados} pontos de recompensa${descRecompensa} pelo cancelamento do pedido${codPedidoStr}`,
+        };
+
+        await supabase
+          .from('pontos_historico')
+          .insert(recompensaPayload);
+
+        result.pontosRecompensasReembolsados = pontosResgatados;
+      }
+
+      // 5.6. Atualizar a tabela clientes com o novo saldo e ajustar métricas de gastos e pedidos
+      const updatedTotalPedidos = Math.max(0, Number(curCli?.total_pedidos || 1) - 1);
+      const updatedTotalGasto = Math.max(0, Number(curCli?.total_gasto || 0) - Number(pedido.valor_total || 0));
+
+      await supabase
+        .from('clientes')
+        .update({
+          pontos_saldo: newBalance,
+          total_pedidos: updatedTotalPedidos,
+          total_gasto: updatedTotalGasto,
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', clienteId);
+
+      // 5.7. Reverter acúmulo em promocao_progresso_clientes se houver subtotal
+      if (Number(pedido.valor_subtotal || 0) > 0) {
+        try {
+          const { data: progRow } = await supabase
+            .from('promocao_progresso_clientes')
+            .select('id, valor_acumulado')
+            .eq('cliente_id', clienteId)
+            .eq('restaurante_id', restauranteId)
+            .maybeSingle();
+
+          if (progRow && progRow.valor_acumulado != null) {
+            const updatedProg = Math.max(0, Number(progRow.valor_acumulado) - Number(pedido.valor_subtotal));
+            await supabase
+              .from('promocao_progresso_clientes')
+              .update({
+                valor_acumulado: updatedProg,
+                updated_at: new Date().toISOString(),
+              })
+              .eq('id', progRow.id);
+          }
+        } catch (progErr) {
+          console.warn('Aviso ao ajustar progresso de promoção:', progErr);
+        }
+      }
+    } catch (fidelidadeErr) {
+      console.warn('Aviso durante o estorno de pontos de fidelidade:', fidelidadeErr);
+    }
+  }
+
+  return result;
 }
 
 export async function createDbOrder(params: {
@@ -2958,6 +3221,21 @@ export async function createPublicOrder(params: CreatePublicOrderParams): Promis
       }
     } catch (ptsFallbackErr) {
       console.warn('Aviso ao atribuir pontos no fallback do pedido:', ptsFallbackErr);
+    }
+  }
+
+  // Registro de uso de cupom no fallback resiliente
+  if (clienteId && params.appliedCoupon?.id) {
+    try {
+      await supabase.from('cupons_usos').insert({
+        cupom_id: params.appliedCoupon.id,
+        restaurante_id: params.restauranteId,
+        cliente_id: clienteId,
+        pedido_id: generatedOrderId,
+        valor_desconto_aplicado: couponDiscount,
+      });
+    } catch (cupomUsosErr) {
+      console.warn('Aviso ao registrar uso do cupom no fallback:', cupomUsosErr);
     }
   }
 

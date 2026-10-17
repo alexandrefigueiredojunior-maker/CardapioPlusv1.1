@@ -604,6 +604,7 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
 
     setCart((prev) => [...prev, newItem]);
     setSelectedProduct(null);
+    setCartStep('items');
     setIsCartOpen(true);
   };
 
@@ -3374,6 +3375,11 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
                           onClick={() => {
                             setCouponInput(c.codigo);
                             handleApplyCoupon(c.codigo);
+                            if (cart.length > 0) {
+                              setCartStep('coupons');
+                            } else {
+                              setCartStep('items');
+                            }
                             setIsCartOpen(true);
                           }}
                           className="px-3 py-1.5 rounded-lg bg-orange-600 hover:bg-orange-700 text-white font-bold text-xs transition cursor-pointer flex-shrink-0"
@@ -3550,7 +3556,10 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
 
               <button
                 type="button"
-                onClick={() => setIsCartOpen(true)}
+                onClick={() => {
+                  setCartStep('items');
+                  setIsCartOpen(true);
+                }}
                 className="px-4 py-2.5 rounded-xl bg-white hover:bg-orange-50 text-orange-700 font-bold text-xs shadow-md transition cursor-pointer flex items-center gap-1.5"
               >
                 <span>Ver Pedido</span>
