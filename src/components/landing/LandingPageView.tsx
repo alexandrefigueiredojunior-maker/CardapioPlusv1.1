@@ -27,6 +27,17 @@ import {
   PhoneCall,
   Laptop,
   Check,
+  MapPin,
+  Search,
+  Plus,
+  Home,
+  Gift,
+  Receipt,
+  User,
+  DollarSign,
+  CreditCard,
+  Package,
+  Pencil,
 } from 'lucide-react';
 
 interface LandingPageViewProps {
@@ -408,88 +419,19 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({ onGoToLogin })
           <div className="max-w-5xl mx-auto rounded-3xl bg-stone-950 border border-stone-800 p-4 sm:p-8 shadow-2xl relative overflow-hidden">
             {activePreviewTab === 'cardapio' && (
               <div className="grid grid-cols-1 md:grid-cols-12 gap-8 items-center">
-                {/* Mobile Preview Frame */}
+                {/* Left Side: Arquivo cardapio_life_food da pasta public */}
                 <div className="md:col-span-5 flex justify-center">
-                  <div className="w-[300px] h-[580px] bg-stone-900 rounded-[40px] border-4 border-stone-700 shadow-2xl overflow-hidden flex flex-col relative">
-                    {/* Notch & Status */}
-                    <div className="bg-stone-950 px-6 py-2.5 flex items-center justify-between text-[11px] text-stone-400 border-b border-stone-800">
-                      <span>19:42</span>
-                      <div className="w-16 h-3 bg-stone-800 rounded-full" />
-                      <span>5G 98%</span>
-                    </div>
-
-                    {/* App Header */}
-                    <div className="bg-orange-600 p-4 text-white">
-                      <div className="flex items-center gap-2.5">
-                        <div className="w-9 h-9 rounded-full bg-white/20 flex items-center justify-center font-bold text-sm">
-                          🍔
-                        </div>
-                        <div>
-                          <div className="text-sm font-extrabold leading-tight">Burger Prime & Co.</div>
-                          <div className="text-[10px] text-orange-100 flex items-center gap-1">
-                            <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
-                            Aberto agora • 30-45 min
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* Products List simulated */}
-                    <div className="flex-1 overflow-y-auto p-3 space-y-2.5 bg-stone-900/95 text-stone-200">
-                      <div className="p-2.5 rounded-xl bg-stone-800/80 border border-stone-700/60 flex gap-2.5">
-                        <div className="w-16 h-16 rounded-lg bg-orange-950/60 flex items-center justify-center text-2xl flex-shrink-0">
-                          🍔
-                        </div>
-                        <div className="flex-1 min-w-0">
-                          <h4 className="text-xs font-bold text-white truncate">Grand Bacon Cheddar</h4>
-                          <p className="text-[10px] text-stone-400 line-clamp-2">Pão brioche, 180g blend angus, dobro de bacon crocante e cheddar cremoso.</p>
-                          <div className="mt-1 flex items-center justify-between">
-                            <span className="text-xs font-extrabold text-orange-400">R$ 38,90</span>
-                            <span className="text-[10px] bg-orange-500 text-white px-2 py-0.5 rounded-md font-bold">+ Adicionar</span>
-                          </div>
-                        </div>
-                      </div>
-
-                      <div className="p-2.5 rounded-xl bg-stone-800/80 border border-stone-700/60 flex gap-2.5">
-                        <div className="w-16 h-16 rounded-lg bg-amber-950/60 flex items-center justify-center text-2xl flex-shrink-0">
-                          🍟
-                        </div>
-                        <div className="flex-1 min-w-0">
-                          <h4 className="text-xs font-bold text-white truncate">Batata Rústica com Páprica</h4>
-                          <p className="text-[10px] text-stone-400 line-clamp-2">Porção individual com maionese da casa verde artesanal.</p>
-                          <div className="mt-1 flex items-center justify-between">
-                            <span className="text-xs font-extrabold text-orange-400">R$ 18,00</span>
-                            <span className="text-[10px] bg-orange-500 text-white px-2 py-0.5 rounded-md font-bold">+ Adicionar</span>
-                          </div>
-                        </div>
-                      </div>
-
-                      <div className="p-2.5 rounded-xl bg-stone-800/80 border border-stone-700/60 flex gap-2.5">
-                        <div className="w-16 h-16 rounded-lg bg-red-950/60 flex items-center justify-center text-2xl flex-shrink-0">
-                          🥤
-                        </div>
-                        <div className="flex-1 min-w-0">
-                          <h4 className="text-xs font-bold text-white truncate">Coca-Cola Lata 350ml</h4>
-                          <p className="text-[10px] text-stone-400">Gelada com opção de limão e gelo.</p>
-                          <div className="mt-1 flex items-center justify-between">
-                            <span className="text-xs font-extrabold text-orange-400">R$ 6,50</span>
-                            <span className="text-[10px] bg-orange-500 text-white px-2 py-0.5 rounded-md font-bold">+ Adicionar</span>
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* Bottom Checkout Bar */}
-                    <div className="p-3 bg-stone-950 border-t border-stone-800">
-                      <div className="p-2 rounded-xl bg-emerald-600 text-white flex items-center justify-between font-bold text-xs shadow-lg">
-                        <span>Ver Sacola (2 itens)</span>
-                        <span>R$ 56,90</span>
-                      </div>
-                    </div>
+                  <div className="relative group max-w-full">
+                    <img
+                      src="/cardapio_life_food.png"
+                      alt="Cardápio Digital Life Food"
+                      referrerPolicy="no-referrer"
+                      className="w-[280px] sm:w-[320px] max-h-[580px] h-auto object-contain rounded-3xl shadow-2xl border-4 border-stone-800/80 transition-transform duration-300 hover:scale-[1.01]"
+                    />
                   </div>
                 </div>
 
-                {/* Right Description */}
+                {/* Right Side: Text Description */}
                 <div className="md:col-span-7 space-y-4">
                   <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-orange-500/10 text-orange-400 text-xs font-bold">
                     <Smartphone className="w-3.5 h-3.5" /> Cardápio Próprio e Responsivo
