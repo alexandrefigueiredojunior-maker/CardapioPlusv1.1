@@ -67,7 +67,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               title="Expandir menu"
               className="w-9 h-9 rounded-xl bg-orange-600 hover:bg-orange-500 active:scale-95 flex items-center justify-center text-white font-black text-sm shadow-sm transition-all cursor-pointer group"
             >
-              <span className="group-hover:hidden">C+</span>
+              <span className="group-hover:hidden">MJ</span>
               <ChevronRight className="w-5 h-5 hidden group-hover:block" />
             </button>
           </div>
@@ -75,11 +75,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <>
             <div className="flex items-center gap-2.5 min-w-0">
               <div className="w-8 h-8 rounded-lg bg-orange-600 flex items-center justify-center text-white font-bold text-base shadow-sm flex-shrink-0">
-                C+
+                MJ
               </div>
               <div className="min-w-0">
                 <div className="text-base font-bold tracking-tight text-white flex items-center">
-                  Cardápio<span className="text-orange-500 font-extrabold ml-0.5">+</span>
+                  Menu<span className="text-orange-500 font-extrabold ml-0.5">Junior</span>
                 </div>
                 <p className="text-[10px] text-stone-400 font-medium tracking-wide truncate">
                   PAINEL DE PEDIDOS

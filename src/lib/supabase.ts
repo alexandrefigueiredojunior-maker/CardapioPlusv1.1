@@ -855,7 +855,7 @@ function normalizeOrderStatus(dbStatus: string): OrderStatus {
   }
 }
 
-// Converte o formato do banco de dados para a estrutura de renderização do Cardápio Plus
+// Converte o formato do banco de dados para a estrutura de renderização do MenuJunior
 /**
  * Converte de forma resiliente qualquer objeto ou string de endereço em uma string formatada para renderização no React
  */

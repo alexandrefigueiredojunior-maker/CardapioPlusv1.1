@@ -674,7 +674,7 @@ function AppContent() {
       <div className="min-h-screen w-full bg-stone-900 flex items-center justify-center text-stone-200">
         <div className="flex flex-col items-center gap-3">
           <div className="w-8 h-8 border-2 border-orange-500 border-t-transparent rounded-full animate-spin" />
-          <span className="text-sm font-medium text-stone-400">Carregando Cardápio Plus...</span>
+          <span className="text-sm font-medium text-stone-400">Carregando MenuJunior...</span>
         </div>
       </div>
     );

@@ -12,7 +12,7 @@ export const PlanosView: React.FC<PlanosViewProps> = ({
   onGoToWhatsAppChangeRequest,
 }) => {
   const whatsappNumber = '5534998162286';
-  const whatsappMessage = encodeURIComponent('Óla, gostaria de estar mudando o plano do meu Cardapio Plus');
+  const whatsappMessage = encodeURIComponent('Olá, gostaria de estar mudando o plano do meu MenuJunior');
   const whatsappUrl = `https://wa.me/${whatsappNumber}?text=${whatsappMessage}`;
 
   const handleMudarPlano = () => {
@@ -30,7 +30,7 @@ export const PlanosView: React.FC<PlanosViewProps> = ({
         <div className="text-center max-w-2xl mx-auto space-y-2">
           <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-orange-100 text-orange-700 text-xs font-bold tracking-wide uppercase">
             <Sparkles className="w-3.5 h-3.5 text-orange-600" />
-            <span>Assinaturas Cardápio+</span>
+            <span>Assinaturas MenuJunior</span>
           </div>
           <h1 className="text-2xl sm:text-3xl font-extrabold text-stone-900 tracking-tight">
             Escolha o plano ideal para a sua operação

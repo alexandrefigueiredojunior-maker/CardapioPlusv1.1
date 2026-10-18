@@ -1,6 +1,6 @@
 /**
  * Utilitário de Notificação Sonora e Gerenciamento da Campainha de Pedidos
- * Cardápio Plus - Painel do Restaurante
+ * MenuJunior - Painel do Restaurante
  */
 
 // Status que representam pedidos novos aguardando aceitação

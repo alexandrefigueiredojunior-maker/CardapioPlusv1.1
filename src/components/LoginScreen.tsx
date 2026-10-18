@@ -91,7 +91,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onLoginSuccess }) => {
         <div className="relative z-10">
           <div className="inline-flex items-center gap-2">
             <span className="text-2xl font-bold tracking-tight text-white font-sans">
-              Cardápio<span className="text-orange-500 font-extrabold ml-0.5">+</span>
+              Menu<span className="text-orange-500 font-extrabold ml-0.5">Junior</span>
             </span>
           </div>
           <p className="mt-2 text-xs uppercase tracking-widest text-stone-400 font-medium">
@@ -132,7 +132,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onLoginSuccess }) => {
 
         {/* Footer info */}
         <div className="relative z-10 pt-4 border-t border-stone-800/80 text-xs text-stone-500 flex items-center justify-between">
-          <span>Cardápio Plus v1.0</span>
+          <span>MenuJunior v1.0</span>
           <span className="flex items-center gap-1.5">
             <Database className="w-3.5 h-3.5 text-stone-400" />
             Supabase Backend

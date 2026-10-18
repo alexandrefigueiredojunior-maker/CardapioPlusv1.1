@@ -34,7 +34,7 @@ export const PlanoBloqueadoView: React.FC<PlanoBloqueadoViewProps> = ({
   };
 
   const whatsappNumber = '5534998162286';
-  const whatsappMessage = encodeURIComponent('Óla, gostaria de estar mudando o plano do meu Cardapio Plus');
+  const whatsappMessage = encodeURIComponent('Olá, gostaria de estar mudando o plano do meu MenuJunior');
   const whatsappUrl = `https://wa.me/${whatsappNumber}?text=${whatsappMessage}`;
 
   return (
