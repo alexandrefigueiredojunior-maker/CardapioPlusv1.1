@@ -1,6 +1,7 @@
 import React, { useState, useMemo, useEffect, useCallback, useRef } from 'react';
 import { ActiveTab, Order, OrderStatus, OrderSubTab, RestaurantUser, HorarioFuncionamento, PlanoAssinatura, normalizePlano } from './types';
 import { LoginScreen } from './components/LoginScreen';
+import { LandingPageView } from './components/landing/LandingPageView';
 import { Sidebar } from './components/Sidebar';
 import { Header } from './components/Header';
 import { KanbanBoard } from './components/KanbanBoard';
@@ -97,13 +98,43 @@ function AppContent() {
   const [publicSlug, setPublicSlug] = useState<string | null>(getPublicSlugFromUrl);
   const [isViewingPublicMenu, setIsViewingPublicMenu] = useState(false);
 
+  // Controle de exibição da tela de login vs Landing Page para visitantes não logados
+  const [showLoginScreen, setShowLoginScreen] = useState<boolean>(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      return (
+        params.get('login') === 'true' ||
+        params.get('acesso') === 'true' ||
+        window.location.hash === '#login' ||
+        window.location.pathname === '/login'
+      );
+    } catch {
+      return false;
+    }
+  });
+
   useEffect(() => {
     const handleLocationChange = () => {
       setPublicSlug(getPublicSlugFromUrl());
+      try {
+        const params = new URLSearchParams(window.location.search);
+        const shouldShowLogin =
+          params.get('login') === 'true' ||
+          params.get('acesso') === 'true' ||
+          window.location.hash === '#login' ||
+          window.location.pathname === '/login';
+        setShowLoginScreen(shouldShowLogin);
+      } catch {
+        // no-op
+      }
     };
 
     window.addEventListener('popstate', handleLocationChange);
-    return () => window.removeEventListener('popstate', handleLocationChange);
+    window.addEventListener('hashchange', handleLocationChange);
+    return () => {
+      window.removeEventListener('popstate', handleLocationChange);
+      window.removeEventListener('hashchange', handleLocationChange);
+    };
   }, []);
 
   // App Navigation State
@@ -680,12 +711,35 @@ function AppContent() {
     );
   }
 
-  // If user is not logged in, render the Login Screen
+  // Se o usuário não estiver logado: exibe a Landing Page inicial ou a Tela de Login
   if (!currentUser) {
+    if (showLoginScreen) {
+      return (
+        <LoginScreen
+          onLoginSuccess={() => {
+            refreshSession();
+          }}
+          onBackToHome={() => {
+            setShowLoginScreen(false);
+            try {
+              window.history.pushState({}, '', '/');
+            } catch {
+              // no-op
+            }
+          }}
+        />
+      );
+    }
+
     return (
-      <LoginScreen
-        onLoginSuccess={() => {
-          refreshSession();
+      <LandingPageView
+        onGoToLogin={() => {
+          setShowLoginScreen(true);
+          try {
+            window.history.pushState({}, '', '#login');
+          } catch {
+            // no-op
+          }
         }}
       />
     );

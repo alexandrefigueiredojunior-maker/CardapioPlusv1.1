@@ -1,13 +1,14 @@
 import React, { useState } from 'react';
-import { ArrowRight, Lock, Mail, AlertCircle, Sparkles, Database } from 'lucide-react';
+import { ArrowRight, ArrowLeft, Lock, Mail, AlertCircle, Sparkles, Database } from 'lucide-react';
 import { isSupabaseConfigured, loginWithEmailPassword } from '../lib/supabase';
 import { useRestaurant } from '../context/RestaurantContext';
 
 interface LoginScreenProps {
   onLoginSuccess?: () => void;
+  onBackToHome?: () => void;
 }
 
-export const LoginScreen: React.FC<LoginScreenProps> = ({ onLoginSuccess }) => {
+export const LoginScreen: React.FC<LoginScreenProps> = ({ onLoginSuccess, onBackToHome }) => {
   const { refreshSession, error: contextError } = useRestaurant();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -143,6 +144,17 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onLoginSuccess }) => {
       {/* Right side: Login Form */}
       <div className="w-full md:w-7/12 lg:w-1/2 flex items-center justify-center p-6 sm:p-10 lg:p-16">
         <div className="w-full max-w-md bg-white rounded-2xl border border-stone-200/90 shadow-sm p-8 sm:p-10">
+          {onBackToHome && (
+            <button
+              type="button"
+              onClick={onBackToHome}
+              className="inline-flex items-center gap-1.5 text-xs font-semibold text-stone-500 hover:text-orange-600 mb-6 transition-colors group cursor-pointer"
+            >
+              <ArrowLeft className="w-3.5 h-3.5 transition-transform group-hover:-translate-x-0.5" />
+              <span>Voltar para a página inicial</span>
+            </button>
+          )}
+
           <div className="mb-7">
             <h2 className="text-xl sm:text-2xl font-bold tracking-tight text-stone-900">
               Acessar restaurante
