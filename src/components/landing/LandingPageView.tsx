@@ -38,6 +38,8 @@ import {
   CreditCard,
   Package,
   Pencil,
+  Crown,
+  Lock,
 } from 'lucide-react';
 
 interface LandingPageViewProps {
@@ -304,32 +306,7 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({ onGoToLogin })
             Kanban em tempo real e nunca mais perca até 27% de comissão para aplicativos terceiros.
           </p>
 
-          {/* CTAs */}
-          <div className="mt-9 flex flex-col sm:flex-row items-center justify-center gap-4 max-w-md sm:max-w-none mx-auto">
-            <a
-              href={defaultTrialUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="w-full sm:w-auto inline-flex items-center justify-center gap-3 px-8 py-4 rounded-xl bg-gradient-to-r from-orange-500 to-amber-500 hover:from-orange-600 hover:to-amber-600 text-white font-bold text-base sm:text-lg shadow-xl shadow-orange-500/30 transition-all hover:scale-[1.02] active:scale-[0.98]"
-            >
-              <MessageCircle className="w-5 h-5 fill-white/20" />
-              <span>Testar 7 Dias Grátis</span>
-              <ChevronRight className="w-4 h-4" />
-            </a>
 
-            <button
-              onClick={onGoToLogin}
-              className="w-full sm:w-auto inline-flex items-center justify-center gap-2.5 px-7 py-4 rounded-xl bg-stone-900/90 hover:bg-stone-800 border border-stone-700 text-stone-200 font-bold text-base transition-all hover:border-stone-500 cursor-pointer"
-            >
-              <LogIn className="w-5 h-5 text-orange-400" />
-              <span>Já sou cliente / Entrar</span>
-            </button>
-          </div>
-
-          <p className="mt-3.5 text-xs text-stone-400 flex items-center justify-center gap-2">
-            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
-            <span>Sem necessidade de cartão • Ativação rápida no WhatsApp • Suporte dedicado</span>
-          </p>
 
           {/* Quick Stats Grid */}
           <div className="mt-16 grid grid-cols-2 md:grid-cols-4 gap-4 max-w-5xl mx-auto">
@@ -463,17 +440,6 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({ onGoToLogin })
                     </div>
                   </div>
 
-                  <div className="pt-4">
-                    <a
-                      href={defaultTrialUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-2 px-5 py-3 rounded-xl bg-orange-500 hover:bg-orange-600 text-white font-bold text-sm shadow-lg shadow-orange-500/25 transition-all"
-                    >
-                      <MessageCircle className="w-4 h-4" />
-                      <span>Quero meu cardápio grátis por 7 dias</span>
-                    </a>
-                  </div>
                 </div>
               </div>
             )}
@@ -899,156 +865,149 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({ onGoToLogin })
             </p>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-8 max-w-6xl mx-auto">
-            {/* Mensal */}
-            <div className="p-8 rounded-3xl bg-stone-900 border border-stone-800 flex flex-col justify-between">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-8 max-w-5xl mx-auto items-stretch">
+            {/* Card: Plano Básico */}
+            <div className="rounded-2xl border border-stone-200 p-6 sm:p-7 flex flex-col justify-between bg-white text-stone-900 shadow-sm transition-all hover:border-stone-300">
               <div>
-                <span className="text-xs font-bold text-stone-400 uppercase tracking-wider">Flexibilidade</span>
-                <h3 className="text-2xl font-bold text-white mt-1">Plano Mensal</h3>
-                <div className="mt-5 flex items-baseline gap-1">
-                  <span className="text-sm font-semibold text-stone-400">R$</span>
-                  <span className="text-4xl font-extrabold text-white">79,90</span>
-                  <span className="text-xs text-stone-400">/mês</span>
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2.5">
+                    <div className="w-10 h-10 rounded-xl bg-stone-100 text-stone-700 flex items-center justify-center font-bold">
+                      <Zap className="w-5 h-5 text-stone-600" />
+                    </div>
+                    <div>
+                      <h3 className="text-lg font-bold text-stone-900">Plano Básico</h3>
+                      <p className="text-xs text-stone-500">Operação Essencial de Pedidos</p>
+                    </div>
+                  </div>
                 </div>
-                <p className="text-xs text-stone-400 mt-2">Sem fidelidade, cancele quando quiser.</p>
 
-                <div className="mt-7 space-y-3 text-xs sm:text-sm text-stone-300">
-                  <div className="flex items-center gap-2.5">
-                    <Check className="w-4 h-4 text-emerald-400" />
-                    <span>Cardápio Digital Ilimitado</span>
+                <div className="mt-5 pb-5 border-b border-stone-100">
+                  <div className="flex items-baseline gap-1">
+                    <span className="text-2xl sm:text-3xl font-extrabold text-stone-900">Básico</span>
+                    <span className="text-xs text-stone-500">/ recursos fundamentais</span>
                   </div>
-                  <div className="flex items-center gap-2.5">
-                    <Check className="w-4 h-4 text-emerald-400" />
-                    <span>0% de taxa por pedido</span>
-                  </div>
-                  <div className="flex items-center gap-2.5">
-                    <Check className="w-4 h-4 text-emerald-400" />
-                    <span>Painel KDS em tempo real</span>
-                  </div>
-                  <div className="flex items-center gap-2.5">
-                    <Check className="w-4 h-4 text-emerald-400" />
-                    <span>Impressão térmica (80mm/58mm)</span>
-                  </div>
-                  <div className="flex items-center gap-2.5">
-                    <Check className="w-4 h-4 text-emerald-400" />
-                    <span>Suporte via WhatsApp</span>
-                  </div>
+                  <p className="text-xs text-stone-500 mt-1">
+                    Ideal para restaurantes focados em receber e despachar pedidos com cardápio online direto.
+                  </p>
+                </div>
+
+                {/* Lista de Recursos */}
+                <div className="mt-5 space-y-3">
+                  <p className="text-xs font-bold uppercase tracking-wider text-stone-500">
+                    O QUE ESTÁ INCLUSO:
+                  </p>
+                  <ul className="space-y-2.5 text-xs text-stone-700">
+                    <li className="flex items-start gap-2.5">
+                      <Check className="w-4 h-4 text-emerald-600 flex-shrink-0 mt-0.5" />
+                      <span><strong>Gestão de Pedidos (Kanban):</strong> fluxo completo de pedidos em andamento, finalizados e cancelados</span>
+                    </li>
+                    <li className="flex items-start gap-2.5">
+                      <Check className="w-4 h-4 text-emerald-600 flex-shrink-0 mt-0.5" />
+                      <span><strong>Cardápio Digital:</strong> produtos, fotos, categorias e opções adicionais</span>
+                    </li>
+                    <li className="flex items-start gap-2.5">
+                      <Check className="w-4 h-4 text-emerald-600 flex-shrink-0 mt-0.5" />
+                      <span><strong>Configurações da Loja:</strong> horários, taxas de entrega e controle de abertura/fechamento</span>
+                    </li>
+                    <li className="flex items-start gap-2.5">
+                      <Check className="w-4 h-4 text-emerald-600 flex-shrink-0 mt-0.5" />
+                      <span><strong>Link Público do Cardápio:</strong> acesso direto para clientes pedirem online</span>
+                    </li>
+                  </ul>
+
+                  <p className="text-xs font-bold uppercase tracking-wider text-stone-400 pt-3">
+                    BLOQUEADO NESTE PLANO:
+                  </p>
+                  <ul className="space-y-2 text-xs text-stone-500">
+                    <li className="flex items-center gap-2.5 line-through decoration-stone-400">
+                      <Lock className="w-3.5 h-3.5 text-stone-400 flex-shrink-0" />
+                      <span>Aba Clientes (CRM & Histórico)</span>
+                    </li>
+                    <li className="flex items-center gap-2.5 line-through decoration-stone-400">
+                      <Lock className="w-3.5 h-3.5 text-stone-400 flex-shrink-0" />
+                      <span>Aba Promoções & Fidelidade (Pontos e Campanhas)</span>
+                    </li>
+                    <li className="flex items-center gap-2.5 line-through decoration-stone-400">
+                      <Lock className="w-3.5 h-3.5 text-stone-400 flex-shrink-0" />
+                      <span>Aba WhatsApp (Disparos e Automações)</span>
+                    </li>
+                    <li className="flex items-center gap-2.5 line-through decoration-stone-400">
+                      <Lock className="w-3.5 h-3.5 text-stone-400 flex-shrink-0" />
+                      <span>Funções "Retirar no local" e "Atendimento em Mesa"</span>
+                    </li>
+                  </ul>
                 </div>
               </div>
 
-              <div className="mt-8">
-                <a
-                  href={createWhatsAppUrl('Olá! Gostaria de testar 7 dias grátis no Plano Mensal do MenuJunior.')}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="w-full inline-flex items-center justify-center gap-2 py-3 px-4 rounded-xl bg-stone-800 hover:bg-stone-700 text-stone-200 font-bold text-sm border border-stone-700 transition-colors"
-                >
-                  <MessageCircle className="w-4 h-4 text-orange-400" />
-                  <span>Testar 7 dias grátis</span>
-                </a>
-              </div>
             </div>
 
-            {/* Anual (Destaque) */}
-            <div className="p-8 rounded-3xl bg-gradient-to-b from-stone-900 via-stone-900 to-orange-950/40 border-2 border-orange-500 flex flex-col justify-between relative shadow-2xl shadow-orange-500/20">
-              <div className="absolute -top-3.5 left-1/2 -translate-x-1/2 bg-gradient-to-r from-orange-500 to-amber-500 text-white text-xs font-black uppercase tracking-wider px-4 py-1 rounded-full shadow-md">
-                Mais Popular • Melhor Economia
+            {/* Card: Plano Plus */}
+            <div className="rounded-2xl border-2 border-[#ea580c] p-6 sm:p-7 flex flex-col justify-between relative bg-white text-stone-900 shadow-lg shadow-orange-500/10">
+              {/* Tag Recomendado / Completo */}
+              <div className="absolute -top-3 right-6 bg-[#ea580c] text-white text-[11px] font-black uppercase tracking-wider px-3 py-0.5 rounded-full shadow-sm flex items-center gap-1">
+                <Crown className="w-3 h-3 fill-white" />
+                <span>ACESSO TOTAL</span>
               </div>
 
               <div>
-                <span className="text-xs font-bold text-orange-400 uppercase tracking-wider">Máxima Economia</span>
-                <h3 className="text-2xl font-bold text-white mt-1">Plano Anual</h3>
-                <div className="mt-5 flex items-baseline gap-1">
-                  <span className="text-sm font-semibold text-stone-400">R$</span>
-                  <span className="text-4xl font-extrabold text-orange-400">59,90</span>
-                  <span className="text-xs text-stone-400">/mês</span>
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2.5">
+                    <div className="w-10 h-10 rounded-xl bg-[#ea580c] text-white flex items-center justify-center font-bold shadow-xs">
+                      <Crown className="w-5 h-5 text-white" />
+                    </div>
+                    <div>
+                      <h3 className="text-lg font-bold text-stone-900 flex items-center gap-1.5">
+                        Plano Plus
+                        <Sparkles className="w-4 h-4 text-[#ea580c]" />
+                      </h3>
+                      <p className="text-xs text-[#ea580c] font-semibold">Tudo Liberado no Sistema</p>
+                    </div>
+                  </div>
+                  <span className="px-2.5 py-1 rounded-full bg-[#ea580c] text-white text-[11px] font-bold">
+                    Plano Atual
+                  </span>
                 </div>
-                <p className="text-xs text-emerald-400 mt-2 font-medium">Equivale a 2 meses grátis (economia de 25%)</p>
 
-                <div className="mt-7 space-y-3 text-xs sm:text-sm text-stone-200">
-                  <div className="flex items-center gap-2.5">
-                    <Check className="w-4 h-4 text-emerald-400" />
-                    <span><strong>Tudo do plano mensal</strong></span>
+                <div className="mt-5 pb-5 border-b border-stone-100">
+                  <div className="flex items-baseline gap-1">
+                    <span className="text-2xl sm:text-3xl font-extrabold text-stone-900">Plus</span>
+                    <span className="text-xs text-stone-500">/ 100% das áreas do site</span>
                   </div>
-                  <div className="flex items-center gap-2.5">
-                    <Check className="w-4 h-4 text-emerald-400" />
-                    <span>Programa de Fidelidade completo</span>
-                  </div>
-                  <div className="flex items-center gap-2.5">
-                    <Check className="w-4 h-4 text-emerald-400" />
-                    <span>Módulo de Cupons de Desconto</span>
-                  </div>
-                  <div className="flex items-center gap-2.5">
-                    <Check className="w-4 h-4 text-emerald-400" />
-                    <span>Auxílio na montagem do cardápio</span>
-                  </div>
-                  <div className="flex items-center gap-2.5">
-                    <Check className="w-4 h-4 text-emerald-400" />
-                    <span>Atendimento prioritário VIP</span>
-                  </div>
+                  <p className="text-xs text-stone-600 mt-1">
+                    A experiência completa para fidelizar clientes, criar campanhas e vender muito mais.
+                  </p>
                 </div>
-              </div>
 
-              <div className="mt-8">
-                <a
-                  href={createWhatsAppUrl('Olá! Gostaria de testar 7 dias grátis no Plano Anual do MenuJunior.')}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="w-full inline-flex items-center justify-center gap-2 py-3.5 px-4 rounded-xl bg-gradient-to-r from-orange-500 to-amber-500 hover:from-orange-600 hover:to-amber-600 text-white font-bold text-sm shadow-lg shadow-orange-500/30 transition-transform hover:scale-[1.02]"
-                >
-                  <MessageCircle className="w-4 h-4 fill-white/20" />
-                  <span>Testar 7 dias grátis</span>
-                </a>
-              </div>
-            </div>
-
-            {/* Semestral */}
-            <div className="p-8 rounded-3xl bg-stone-900 border border-stone-800 flex flex-col justify-between">
-              <div>
-                <span className="text-xs font-bold text-stone-400 uppercase tracking-wider">Custo-Benefício</span>
-                <h3 className="text-2xl font-bold text-white mt-1">Plano Semestral</h3>
-                <div className="mt-5 flex items-baseline gap-1">
-                  <span className="text-sm font-semibold text-stone-400">R$</span>
-                  <span className="text-4xl font-extrabold text-white">69,90</span>
-                  <span className="text-xs text-stone-400">/mês</span>
-                </div>
-                <p className="text-xs text-stone-400 mt-2">Pagamento a cada 6 meses com desconto.</p>
-
-                <div className="mt-7 space-y-3 text-xs sm:text-sm text-stone-300">
-                  <div className="flex items-center gap-2.5">
-                    <Check className="w-4 h-4 text-emerald-400" />
-                    <span>Cardápio Digital Ilimitado</span>
-                  </div>
-                  <div className="flex items-center gap-2.5">
-                    <Check className="w-4 h-4 text-emerald-400" />
-                    <span>0% de taxa por pedido</span>
-                  </div>
-                  <div className="flex items-center gap-2.5">
-                    <Check className="w-4 h-4 text-emerald-400" />
-                    <span>Painel KDS em tempo real</span>
-                  </div>
-                  <div className="flex items-center gap-2.5">
-                    <Check className="w-4 h-4 text-emerald-400" />
-                    <span>Impressão térmica e cupons</span>
-                  </div>
-                  <div className="flex items-center gap-2.5">
-                    <Check className="w-4 h-4 text-emerald-400" />
-                    <span>Suporte via WhatsApp</span>
-                  </div>
+                {/* Lista de Recursos */}
+                <div className="mt-5 space-y-3">
+                  <p className="text-xs font-bold uppercase tracking-wider text-orange-700">
+                    TODAS AS ÁREAS LIBERADAS:
+                  </p>
+                  <ul className="space-y-2.5 text-xs text-stone-800">
+                    <li className="flex items-start gap-2.5">
+                      <Check className="w-4 h-4 text-emerald-600 flex-shrink-0 mt-0.5" />
+                      <span><strong>Todas as funções do Plano Básico</strong> (Pedidos, Cardápio, Configurações e Link Público)</span>
+                    </li>
+                    <li className="flex items-start gap-2.5 bg-orange-50/70 p-2.5 rounded-xl border border-orange-100">
+                      <ShieldCheck className="w-4 h-4 text-orange-600 flex-shrink-0 mt-0.5" />
+                      <span><strong>Aba Clientes (CRM Completo):</strong> cadastro de clientes, histórico de compras, métricas e ticket médio</span>
+                    </li>
+                    <li className="flex items-start gap-2.5 bg-orange-50/70 p-2.5 rounded-xl border border-orange-100">
+                      <ShieldCheck className="w-4 h-4 text-orange-600 flex-shrink-0 mt-0.5" />
+                      <span><strong>Aba Promoções & Fidelidade:</strong> programa de cashback/pontos, campanhas promocionais e cupons</span>
+                    </li>
+                    <li className="flex items-start gap-2.5 bg-orange-50/70 p-2.5 rounded-xl border border-orange-100">
+                      <ShieldCheck className="w-4 h-4 text-orange-600 flex-shrink-0 mt-0.5" />
+                      <span><strong>Aba WhatsApp:</strong> disparos, integração e mensagens automáticas</span>
+                    </li>
+                    <li className="flex items-start gap-2.5 bg-orange-50/70 p-2.5 rounded-xl border border-orange-100">
+                      <ShieldCheck className="w-4 h-4 text-orange-600 flex-shrink-0 mt-0.5" />
+                      <span><strong>Retirar no Local & Atendimento em Mesa:</strong> todas as modalidades liberadas nas configurações</span>
+                    </li>
+                  </ul>
                 </div>
               </div>
 
-              <div className="mt-8">
-                <a
-                  href={createWhatsAppUrl('Olá! Gostaria de testar 7 dias grátis no Plano Semestral do MenuJunior.')}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="w-full inline-flex items-center justify-center gap-2 py-3 px-4 rounded-xl bg-stone-800 hover:bg-stone-700 text-stone-200 font-bold text-sm border border-stone-700 transition-colors"
-                >
-                  <MessageCircle className="w-4 h-4 text-orange-400" />
-                  <span>Testar 7 dias grátis</span>
-                </a>
-              </div>
             </div>
           </div>
         </div>
