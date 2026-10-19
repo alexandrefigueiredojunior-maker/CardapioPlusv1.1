@@ -47,6 +47,8 @@ import {
 } from './lib/supabase';
 import { calcularStatusLoja } from './utils/horariosUtils';
 import { orderSoundManager, isPendingAcceptance } from './utils/sound';
+import { PrinterProvider, usePrinter } from './context/PrinterContext';
+import { playPrinterBeep } from './utils/printer';
 
 declare global {
   interface Window {
@@ -198,6 +200,44 @@ function AppContent() {
   const [ordersError, setOrdersError] = useState<string | null>(null);
   const [searchTerm, setSearchTerm] = useState('');
   const [deliveryFilter, setDeliveryFilter] = useState<'all' | 'delivery' | 'retirada' | 'mesa'>('all');
+
+  // Impressora & Auto-impressão de Pedidos
+  const { config: printerConfig, print: printOrderFromContext } = usePrinter();
+  const autoPrintedOrderIdsRef = useRef<Set<string>>(new Set());
+
+  // Monitora novos pedidos que chegam e aciona impressão automática se ativada
+  useEffect(() => {
+    if (!orders || orders.length === 0) return;
+
+    if (!printerConfig.autoPrintNewOrders) {
+      // Se a auto-impressão estiver desativada, marca pedidos existentes para não imprimir todos de uma vez se for ativada depois
+      orders.forEach((o) => autoPrintedOrderIdsRef.current.add(o.id));
+      return;
+    }
+
+    const now = Date.now();
+    orders.forEach((order) => {
+      if (autoPrintedOrderIdsRef.current.has(order.id)) return;
+
+      const isPending =
+        order.status === 'pendente' ||
+        order.status === 'confirmado' ||
+        (order.status as any) === 'novo';
+      // Chegou nos últimos 10 minutos
+      const isRecent = now - order.createdTimestamp < 10 * 60 * 1000;
+
+      if (isPending && isRecent) {
+        autoPrintedOrderIdsRef.current.add(order.id);
+        console.log('🖨️ [Auto-Print] Enviando pedido automaticamente para impressora:', order.orderNumber);
+        if (printerConfig.beepOnAutoPrint) {
+          playPrinterBeep();
+        }
+        printOrderFromContext(order);
+      } else {
+        autoPrintedOrderIdsRef.current.add(order.id);
+      }
+    });
+  }, [orders, printerConfig, printOrderFromContext]);
 
   // Modals State
   const [selectedOrder, setSelectedOrder] = useState<Order | null>(null);
@@ -666,6 +706,11 @@ function AppContent() {
           // Marca como criado manualmente pelo próprio operador para não tocar campainha no Realtime INSERT
           orderSoundManager.registerManuallyCreatedOrder(created.id);
           setOrders((prev) => [created, ...prev]);
+          if (printerConfig.autoPrintNewOrders) {
+            autoPrintedOrderIdsRef.current.add(created.id);
+            if (printerConfig.beepOnAutoPrint) playPrinterBeep();
+            printOrderFromContext(created);
+          }
           return;
         }
       } catch (err) {
@@ -675,6 +720,11 @@ function AppContent() {
 
     // Local fallback
     setOrders((prev) => [newOrder, ...prev]);
+    if (printerConfig.autoPrintNewOrders) {
+      autoPrintedOrderIdsRef.current.add(newOrder.id);
+      if (printerConfig.beepOnAutoPrint) playPrinterBeep();
+      printOrderFromContext(newOrder);
+    }
   };
 
   // Se estiver acessando a rota pública com slug ou se o admin clicou para ver o cardápio
@@ -804,6 +854,8 @@ function AppContent() {
               ? 'Cardápio Digital'
               : activeTab === 'configuracoes'
               ? 'Restaurante'
+              : activeTab === 'impressora'
+              ? 'Configurações de Impressora'
               : activeTab === 'clientes'
               ? 'Clientes'
               : activeTab === 'promocoes'
@@ -821,6 +873,8 @@ function AppContent() {
           isAcceptingOrders={isAcceptingOrders}
           onToggleStoreStatus={handleToggleStoreStatus}
           isTogglingStore={isTogglingStore}
+          onOpenPrinterSettings={() => setActiveTab('impressora')}
+          autoPrintEnabled={printerConfig.autoPrintNewOrders}
         />
 
         {/* Content View */}
@@ -1044,12 +1098,13 @@ function AppContent() {
               onRefreshRestaurant={refreshSession}
             />
           )
-        ) : activeTab === 'configuracoes' && currentUser ? (
+        ) : (activeTab === 'configuracoes' || activeTab === 'impressora') && currentUser ? (
           <ConfiguracoesView
             user={currentUser}
             onRestaurantUpdated={updateRestaurante}
             currentPlan={currentPlan}
             onNavigateToPlanos={() => setActiveTab('planos')}
+            initialSubTab={activeTab === 'impressora' ? 'impressora' : undefined}
           />
         ) : activeTab === 'whatsapp' && currentUser ? (
           currentPlan === 'basico' ? (
@@ -1166,7 +1221,9 @@ function AppContent() {
 export default function App() {
   return (
     <RestaurantProvider>
-      <AppContent />
+      <PrinterProvider>
+        <AppContent />
+      </PrinterProvider>
     </RestaurantProvider>
   );
 }

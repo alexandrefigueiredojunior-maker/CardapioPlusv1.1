@@ -176,7 +176,11 @@ export interface OrderItem {
   price: number;
   notes?: string;
   adicionais?: {
-    id: string;
+    id?: string;
+    name: string;
+    price: number;
+  }[];
+  complements?: {
     name: string;
     price: number;
   }[];
@@ -242,7 +246,31 @@ export function normalizePlano(raw?: string | null): PlanoAssinatura {
   return 'plus';
 }
 
-export type ActiveTab = 'pedidos' | 'cardapio' | 'clientes' | 'promocoes' | 'configuracoes' | 'whatsapp' | 'planos';
+export type ActiveTab = 'pedidos' | 'cardapio' | 'clientes' | 'promocoes' | 'configuracoes' | 'whatsapp' | 'planos' | 'impressora';
+
+export type PaperWidthType = '80mm' | '58mm' | 'a4';
+export type FontSizeOption = 'small' | 'medium' | 'large' | 'extralarge';
+export type FontFamilyOption = 'monospace' | 'sans-serif';
+export type MarginOption = 'none' | 'narrow' | 'normal' | 'wide';
+
+export interface PrinterConfig {
+  autoPrintNewOrders: boolean;
+  paperWidth: PaperWidthType;
+  fontSize: FontSizeOption;
+  fontFamily: FontFamilyOption;
+  marginSize: MarginOption;
+  copies: number;
+  showRestaurantHeader: boolean;
+  showCustomerPhone: boolean;
+  showDeliveryAddress: boolean;
+  showItemNotes: boolean;
+  showOrderNotes: boolean;
+  showPaymentDetails: boolean;
+  showPixQrCode: boolean;
+  customFooterText: string;
+  beepOnAutoPrint: boolean;
+  cutPaperFeed: boolean;
+}
 
 export type ClienteStatusCRM = 'novo' | 'frequente' | 'vip' | 'em_risco' | 'inativo';
 

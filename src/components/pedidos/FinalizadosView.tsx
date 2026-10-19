@@ -15,8 +15,11 @@ import {
   CreditCard,
   Banknote,
   QrCode,
+  Printer,
 } from 'lucide-react';
 import { Order } from '../../types';
+import { OrderTimer } from '../common/OrderTimer';
+import { usePrinter } from '../../context/PrinterContext';
 
 interface FinalizadosViewProps {
   orders: Order[];
@@ -29,6 +32,7 @@ export const FinalizadosView: React.FC<FinalizadosViewProps> = ({
   orders,
   onSelectOrder,
 }) => {
+  const { print } = usePrinter();
   const [periodFilter, setPeriodFilter] = useState<PeriodFilter>('hoje');
   const [typeFilter, setTypeFilter] = useState<'all' | 'delivery' | 'retirada' | 'mesa'>('all');
   const [search, setSearch] = useState('');
@@ -357,6 +361,9 @@ export const FinalizadosView: React.FC<FinalizadosViewProps> = ({
                             <span>Entregue: {order.finishedTime}</span>
                           </div>
                         )}
+                        <div className="mt-1 pt-1 border-t border-stone-100">
+                          <OrderTimer order={order} variant="compact" />
+                        </div>
                       </td>
 
                       <td className="py-3.5 px-4 text-right font-extrabold text-stone-900">
@@ -364,17 +371,30 @@ export const FinalizadosView: React.FC<FinalizadosViewProps> = ({
                       </td>
 
                       <td className="py-3.5 px-4 text-center">
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onSelectOrder(order);
-                          }}
-                          className="p-1.5 rounded-lg text-stone-400 hover:text-stone-800 hover:bg-stone-100 transition-colors inline-flex items-center gap-1"
-                          title="Ver detalhes do pedido"
-                        >
-                          <Eye className="w-4 h-4" />
-                        </button>
+                        <div className="inline-flex items-center gap-1 justify-center">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              print(order);
+                            }}
+                            className="p-1.5 rounded-lg text-stone-400 hover:text-stone-800 hover:bg-stone-100 transition-colors"
+                            title="Reimprimir comanda do pedido"
+                          >
+                            <Printer className="w-4 h-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onSelectOrder(order);
+                            }}
+                            className="p-1.5 rounded-lg text-stone-400 hover:text-stone-800 hover:bg-stone-100 transition-colors"
+                            title="Ver detalhes do pedido"
+                          >
+                            <Eye className="w-4 h-4" />
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   );

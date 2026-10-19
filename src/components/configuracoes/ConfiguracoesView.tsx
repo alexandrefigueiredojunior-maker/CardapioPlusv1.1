@@ -1,11 +1,12 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { Store, Clock, CreditCard, RefreshCw, AlertCircle, ExternalLink, Globe, Copy, Check } from 'lucide-react';
+import { Store, Clock, CreditCard, RefreshCw, AlertCircle, ExternalLink, Globe, Copy, Check, Printer } from 'lucide-react';
 import { RestaurantUser, Restaurante, PlanoAssinatura } from '../../types';
 import { fetchRestauranteDetails } from '../../lib/supabase';
 import { useRestaurant } from '../../context/RestaurantContext';
 import { InformacoesLojaTab } from './InformacoesLojaTab';
 import { FuncionamentoTab } from './FuncionamentoTab';
 import { PedidosPagamentoTab } from './PedidosPagamentoTab';
+import { ImpressoraTab } from './ImpressoraTab';
 
 interface ConfiguracoesViewProps {
   user: RestaurantUser;
@@ -13,21 +14,29 @@ interface ConfiguracoesViewProps {
   onOpenPublicMenu?: () => void;
   currentPlan?: PlanoAssinatura;
   onNavigateToPlanos?: () => void;
+  initialSubTab?: ConfigSubTab;
 }
 
-type ConfigSubTab = 'loja' | 'funcionamento' | 'pagamento';
+export type ConfigSubTab = 'loja' | 'funcionamento' | 'pagamento' | 'impressora';
 
 export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
   user,
   onOpenPublicMenu,
   currentPlan,
   onNavigateToPlanos,
+  initialSubTab,
 }) => {
   const { restaurante, updateRestaurante } = useRestaurant();
-  const [activeSubTab, setActiveSubTab] = useState<ConfigSubTab>('loja');
+  const [activeSubTab, setActiveSubTab] = useState<ConfigSubTab>(initialSubTab || 'loja');
   const [isLoading, setIsLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [copiedLink, setCopiedLink] = useState(false);
+
+  useEffect(() => {
+    if (initialSubTab) {
+      setActiveSubTab(initialSubTab);
+    }
+  }, [initialSubTab]);
 
   const loadData = useCallback(async () => {
     if (!user.restauranteId) return;
@@ -197,6 +206,19 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
             <CreditCard className="w-3.5 h-3.5" />
             <span>Pedidos & Entrega</span>
           </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveSubTab('impressora')}
+            className={`flex items-center gap-2 px-3 sm:px-4 py-2 text-xs font-bold rounded-xl transition-all whitespace-nowrap flex-shrink-0 cursor-pointer ${
+              activeSubTab === 'impressora'
+                ? 'bg-orange-600 text-white shadow-xs shadow-orange-600/20'
+                : 'bg-stone-100 text-stone-600 hover:bg-stone-200/70 hover:text-stone-900'
+            }`}
+          >
+            <Printer className="w-3.5 h-3.5" />
+            <span>IMPRESSORA</span>
+          </button>
         </div>
       </header>
 
@@ -230,7 +252,7 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
             isLoading={isLoading}
             onRefresh={loadData}
           />
-        ) : (
+        ) : activeSubTab === 'pagamento' ? (
           <PedidosPagamentoTab
             restaurante={restaurante}
             isLoading={isLoading}
@@ -238,6 +260,8 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
             currentPlan={currentPlan}
             onNavigateToPlanos={onNavigateToPlanos}
           />
+        ) : (
+          <ImpressoraTab />
         )}
       </main>
     </div>

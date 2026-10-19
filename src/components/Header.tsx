@@ -1,5 +1,5 @@
 import React from 'react';
-import { Search, Plus, Menu, DoorClosed, DoorOpen, Loader2 } from 'lucide-react';
+import { Search, Plus, Menu, DoorClosed, DoorOpen, Loader2, Printer } from 'lucide-react';
 
 interface HeaderProps {
   title?: string;
@@ -12,6 +12,8 @@ interface HeaderProps {
   isAcceptingOrders?: boolean;
   onToggleStoreStatus?: () => void;
   isTogglingStore?: boolean;
+  onOpenPrinterSettings?: () => void;
+  autoPrintEnabled?: boolean;
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -25,6 +27,8 @@ export const Header: React.FC<HeaderProps> = ({
   isAcceptingOrders = true,
   onToggleStoreStatus,
   isTogglingStore = false,
+  onOpenPrinterSettings,
+  autoPrintEnabled = false,
 }) => {
   const [showMobileSearch, setShowMobileSearch] = React.useState(false);
 
@@ -133,6 +137,29 @@ export const Header: React.FC<HeaderProps> = ({
               <DoorOpen className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-white" />
             )}
             <span>{isAcceptingOrders ? 'Fechar Loja' : 'Abrir Loja'}</span>
+          </button>
+        )}
+
+        {/* Botão de Configurações da Impressora */}
+        {onOpenPrinterSettings && (
+          <button
+            type="button"
+            onClick={onOpenPrinterSettings}
+            title={
+              autoPrintEnabled
+                ? 'Impressora: Auto-impressão ATIVADA (clique para configurar)'
+                : 'Configurações de Impressora (IMPRESSORA)'
+            }
+            className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 rounded-xl text-xs sm:text-sm font-bold tracking-tight transition-all flex-shrink-0 cursor-pointer shadow-xs active:scale-95 border ${
+              autoPrintEnabled
+                ? 'bg-emerald-50 text-emerald-800 border-emerald-300 hover:bg-emerald-100'
+                : 'bg-stone-50 hover:bg-stone-100 text-stone-700 border-stone-200'
+            }`}
+          >
+            <Printer className={`w-3.5 h-3.5 sm:w-4 sm:h-4 ${autoPrintEnabled ? 'text-emerald-600' : 'text-stone-500'}`} />
+            <span className="hidden lg:inline">
+              {autoPrintEnabled ? 'Impressora Auto' : 'Impressora'}
+            </span>
           </button>
         )}
 

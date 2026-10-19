@@ -10,9 +10,12 @@ import {
   MapPin,
   Trash2,
   Navigation,
+  Printer,
 } from 'lucide-react';
 import { Order, OrderStatus } from '../types';
 import { formatAddressObjectToString } from '../lib/supabase';
+import { OrderTimer } from './common/OrderTimer';
+import { usePrinter } from '../context/PrinterContext';
 
 interface OrderCardProps {
   order: Order;
@@ -27,6 +30,19 @@ export const OrderCard: React.FC<OrderCardProps> = ({
   onRequestCancel,
   onSelectOrder,
 }) => {
+  const { print } = usePrinter();
+  const [isPrintingThis, setIsPrintingThis] = React.useState(false);
+
+  const handlePrint = async (e: React.MouseEvent) => {
+    e.stopPropagation();
+    setIsPrintingThis(true);
+    try {
+      await print(order);
+    } finally {
+      setTimeout(() => setIsPrintingThis(false), 600);
+    }
+  };
+
   // Format delivery badge
   const renderDeliveryBadge = () => {
     switch (order.deliveryType) {
@@ -126,16 +142,22 @@ export const OrderCard: React.FC<OrderCardProps> = ({
       {/* Top row: Order Number + Time + Delivery badge */}
       <div>
         <div className="flex items-center justify-between gap-2 mb-2">
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 flex-wrap">
             <span className="text-sm font-extrabold text-stone-900 tracking-tight">
               {order.orderNumber}
             </span>
             {renderDeliveryBadge()}
           </div>
 
-          <div className="flex items-center gap-1 text-xs text-stone-400 font-medium">
-            <Clock className="w-3 h-3" />
-            <span>{order.createdAt}</span>
+          <div className="flex items-center gap-1.5 flex-shrink-0">
+            <OrderTimer order={order} variant="badge" />
+            <div
+              className="flex items-center gap-0.5 text-[10px] text-stone-400 font-medium"
+              title={`Horário de chegada: ${order.createdAt}`}
+            >
+              <Clock className="w-2.5 h-2.5 text-stone-400" />
+              <span>{order.createdAt}</span>
+            </div>
           </div>
         </div>
 
@@ -211,6 +233,16 @@ export const OrderCard: React.FC<OrderCardProps> = ({
         </span>
 
         <div className="flex items-center gap-1.5">
+          {/* Botão de Imprimir / Reimprimir Pedido */}
+          <button
+            type="button"
+            onClick={handlePrint}
+            title="Imprimir comanda do pedido (reimprimir)"
+            className="p-1.5 rounded-lg text-stone-400 hover:text-stone-900 hover:bg-stone-100 transition-colors cursor-pointer"
+          >
+            <Printer className={`w-3.5 h-3.5 ${isPrintingThis ? 'animate-pulse text-orange-600' : ''}`} />
+          </button>
+
           {/* Botão de Cancelar nas colunas iniciais */}
           {isNewOrderColumn && onRequestCancel && (
             <button
