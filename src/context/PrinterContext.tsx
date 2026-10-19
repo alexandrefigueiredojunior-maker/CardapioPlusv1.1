@@ -14,8 +14,8 @@ interface PrinterContextType {
   config: PrinterConfig;
   updateConfig: (newConfig: Partial<PrinterConfig>) => void;
   saveConfig: (newConfig: PrinterConfig) => void;
-  print: (order: Order) => Promise<boolean>;
-  printTestTicket: () => Promise<boolean>;
+  print: (order: Order, overrideConfig?: PrinterConfig) => Promise<boolean>;
+  printTestTicket: (overrideConfig?: PrinterConfig) => Promise<boolean>;
   isPrinting: boolean;
   autoPrintEnabled: boolean;
   toggleAutoPrint: () => void;
@@ -77,10 +77,11 @@ export const PrinterProvider: React.FC<{ children: ReactNode }> = ({ children })
   }, [restaurante?.id]);
 
   const print = useCallback(
-    async (order: Order): Promise<boolean> => {
+    async (order: Order, overrideConfig?: PrinterConfig): Promise<boolean> => {
       setIsPrinting(true);
       try {
-        const success = await printOrder(order, config, restaurante);
+        const activeConfig = overrideConfig || config;
+        const success = await printOrder(order, activeConfig, restaurante);
         return success;
       } finally {
         setTimeout(() => setIsPrinting(false), 300);
@@ -89,16 +90,20 @@ export const PrinterProvider: React.FC<{ children: ReactNode }> = ({ children })
     [config, restaurante]
   );
 
-  const printTestTicket = useCallback(async (): Promise<boolean> => {
-    setIsPrinting(true);
-    try {
-      const sample = generateSampleOrder(restaurante);
-      const success = await printOrder(sample, config, restaurante);
-      return success;
-    } finally {
-      setTimeout(() => setIsPrinting(false), 300);
-    }
-  }, [config, restaurante]);
+  const printTestTicket = useCallback(
+    async (overrideConfig?: PrinterConfig): Promise<boolean> => {
+      setIsPrinting(true);
+      try {
+        const sample = generateSampleOrder(restaurante);
+        const activeConfig = overrideConfig || config;
+        const success = await printOrder(sample, activeConfig, restaurante);
+        return success;
+      } finally {
+        setTimeout(() => setIsPrinting(false), 300);
+      }
+    },
+    [config, restaurante]
+  );
 
   const playTestBeep = useCallback(() => {
     playPrinterBeep();

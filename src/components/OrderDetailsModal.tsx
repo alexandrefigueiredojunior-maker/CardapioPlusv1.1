@@ -321,16 +321,6 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
           <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={handlePrint}
-              title="Reimprimir comanda"
-              className="px-3.5 py-2 text-xs font-semibold text-stone-700 bg-stone-100 hover:bg-stone-200 border border-stone-200 rounded-xl transition-colors inline-flex items-center gap-1.5 cursor-pointer"
-            >
-              <Printer className={`w-3.5 h-3.5 text-stone-600 ${isPrintingThis ? 'animate-pulse text-orange-600' : ''}`} />
-              <span>{isPrintingThis ? 'Imprimindo...' : 'Reimprimir'}</span>
-            </button>
-
-            <button
-              type="button"
               onClick={onClose}
               className="px-4 py-2 text-xs font-semibold text-stone-700 bg-white border border-stone-200 hover:bg-stone-100 rounded-xl transition-colors"
             >

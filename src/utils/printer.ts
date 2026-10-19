@@ -138,71 +138,159 @@ export function generateSampleOrder(restaurant?: Restaurante | null): Order {
 /**
  * Retorna as regras de CSS com base na largura, fonte e margem configuradas
  */
-function getPrinterCssStyles(config: PrinterConfig): {
+export interface PrinterCssStyles {
   containerWidth: string;
+  previewWidthPx: number;
   bodyFontSize: string;
+  itemNameFontSize: string;
   titleFontSize: string;
   orderNumberFontSize: string;
   fontFamily: string;
   pageMargin: string;
+  wrapperPadding: string;
   lineHeight: string;
-} {
+}
+
+/**
+ * Retorna as regras de CSS com base na largura, fonte e margem configuradas
+ */
+export function getPrinterCssStyles(config: PrinterConfig): PrinterCssStyles {
   // Proporções de largura da bobina
   let containerWidth = '72mm'; // Padrão 80mm
+  let previewWidthPx = 350;
+
   if (config.paperWidth === '58mm') {
     containerWidth = '48mm';
+    previewWidthPx = 270;
   } else if (config.paperWidth === 'a4') {
     containerWidth = '100%';
+    previewWidthPx = 520;
   }
 
-  // Tamanho das letras
-  let bodyFontSize = '12px';
-  let titleFontSize = '15px';
-  let orderNumberFontSize = '20px';
-  let lineHeight = '1.35';
-
-  switch (config.fontSize) {
-    case 'small':
-      bodyFontSize = config.paperWidth === '58mm' ? '10px' : '11px';
-      titleFontSize = '13px';
-      orderNumberFontSize = '17px';
-      lineHeight = '1.25';
-      break;
-    case 'medium':
-      bodyFontSize = config.paperWidth === '58mm' ? '11px' : '12.5px';
-      titleFontSize = '15px';
-      orderNumberFontSize = '20px';
-      lineHeight = '1.35';
-      break;
-    case 'large':
-      bodyFontSize = config.paperWidth === '58mm' ? '12.5px' : '14px';
-      titleFontSize = '17px';
-      orderNumberFontSize = '23px';
-      lineHeight = '1.4';
-      break;
-    case 'extralarge':
-      bodyFontSize = config.paperWidth === '58mm' ? '14px' : '16px';
-      titleFontSize = '19px';
-      orderNumberFontSize = '26px';
-      lineHeight = '1.45';
-      break;
-  }
-
-  // Margem
+  // Margem física e padding efetivo no cupom
   let pageMargin = '2mm';
+  let wrapperPadding = '3mm 2.5mm';
+
   switch (config.marginSize) {
     case 'none':
       pageMargin = '0mm';
+      wrapperPadding = '1mm 0.5mm';
       break;
     case 'narrow':
       pageMargin = '2mm';
+      wrapperPadding = '3mm 2.5mm';
       break;
     case 'normal':
       pageMargin = '4mm';
+      wrapperPadding = '5mm 5mm';
       break;
     case 'wide':
       pageMargin = '7mm';
+      wrapperPadding = '8mm 8.5mm';
       break;
+  }
+
+  // Tamanho das letras bem nítido e calibrado
+  let bodyFontSize = '13px';
+  let itemNameFontSize = '14px';
+  let titleFontSize = '16.5px';
+  let orderNumberFontSize = '22px';
+  let lineHeight = '1.35';
+
+  if (config.paperWidth === '58mm') {
+    switch (config.fontSize) {
+      case 'small':
+        bodyFontSize = '9.5px';
+        itemNameFontSize = '10.5px';
+        titleFontSize = '12.5px';
+        orderNumberFontSize = '16px';
+        lineHeight = '1.2';
+        break;
+      case 'medium':
+        bodyFontSize = '11.5px';
+        itemNameFontSize = '12.5px';
+        titleFontSize = '14.5px';
+        orderNumberFontSize = '19px';
+        lineHeight = '1.3';
+        break;
+      case 'large':
+        bodyFontSize = '13.5px';
+        itemNameFontSize = '15px';
+        titleFontSize = '17px';
+        orderNumberFontSize = '22px';
+        lineHeight = '1.35';
+        break;
+      case 'extralarge':
+        bodyFontSize = '16px';
+        itemNameFontSize = '17.5px';
+        titleFontSize = '20px';
+        orderNumberFontSize = '26px';
+        lineHeight = '1.4';
+        break;
+    }
+  } else if (config.paperWidth === 'a4') {
+    switch (config.fontSize) {
+      case 'small':
+        bodyFontSize = '12px';
+        itemNameFontSize = '13px';
+        titleFontSize = '15px';
+        orderNumberFontSize = '20px';
+        lineHeight = '1.3';
+        break;
+      case 'medium':
+        bodyFontSize = '14px';
+        itemNameFontSize = '15.5px';
+        titleFontSize = '18px';
+        orderNumberFontSize = '24px';
+        lineHeight = '1.35';
+        break;
+      case 'large':
+        bodyFontSize = '17px';
+        itemNameFontSize = '19px';
+        titleFontSize = '22px';
+        orderNumberFontSize = '29px';
+        lineHeight = '1.4';
+        break;
+      case 'extralarge':
+        bodyFontSize = '21px';
+        itemNameFontSize = '23px';
+        titleFontSize = '27px';
+        orderNumberFontSize = '35px';
+        lineHeight = '1.45';
+        break;
+    }
+  } else {
+    // 80mm padrão
+    switch (config.fontSize) {
+      case 'small':
+        bodyFontSize = '11px';
+        itemNameFontSize = '12px';
+        titleFontSize = '14px';
+        orderNumberFontSize = '18px';
+        lineHeight = '1.25';
+        break;
+      case 'medium':
+        bodyFontSize = '13px';
+        itemNameFontSize = '14.5px';
+        titleFontSize = '17px';
+        orderNumberFontSize = '22px';
+        lineHeight = '1.35';
+        break;
+      case 'large':
+        bodyFontSize = '16px';
+        itemNameFontSize = '17.5px';
+        titleFontSize = '20px';
+        orderNumberFontSize = '27px';
+        lineHeight = '1.4';
+        break;
+      case 'extralarge':
+        bodyFontSize = '19px';
+        itemNameFontSize = '20.5px';
+        titleFontSize = '24px';
+        orderNumberFontSize = '32px';
+        lineHeight = '1.45';
+        break;
+    }
   }
 
   // Tipografia
@@ -213,11 +301,14 @@ function getPrinterCssStyles(config: PrinterConfig): {
 
   return {
     containerWidth,
+    previewWidthPx,
     bodyFontSize,
+    itemNameFontSize,
     titleFontSize,
     orderNumberFontSize,
     fontFamily,
     pageMargin,
+    wrapperPadding,
     lineHeight,
   };
 }
@@ -510,7 +601,11 @@ export function generateFullTicketHtml(
           width: ${styles.containerWidth};
           max-width: 100%;
           margin: 0 auto;
-          padding: 4px;
+          padding: ${styles.wrapperPadding};
+          font-family: ${styles.fontFamily};
+          font-size: ${styles.bodyFontSize};
+          line-height: ${styles.lineHeight};
+          background: #ffffff;
         }
 
         .text-center { text-align: center; }
@@ -533,7 +628,8 @@ export function generateFullTicketHtml(
           overflow: hidden;
           white-space: nowrap;
           margin: 4px 0;
-          font-size: calc(${styles.bodyFontSize} - 1px);
+          font-size: ${styles.bodyFontSize};
+          line-height: 1.1;
         }
 
         .divider-thin {
@@ -541,8 +637,9 @@ export function generateFullTicketHtml(
           overflow: hidden;
           white-space: nowrap;
           margin: 3px 0;
-          font-size: calc(${styles.bodyFontSize} - 2px);
+          font-size: calc(${styles.bodyFontSize} - 1px);
           opacity: 0.8;
+          line-height: 1.1;
         }
 
         .via-badge {
@@ -579,13 +676,15 @@ export function generateFullTicketHtml(
         }
 
         .customer-row {
-          margin: 1.5px 0;
+          margin: 2px 0;
+          font-size: ${styles.bodyFontSize};
         }
 
         .address-box {
           margin-top: 3px;
-          padding: 3px;
+          padding: 3px 5px;
           border-left: 2px solid #000;
+          font-size: ${styles.bodyFontSize};
         }
 
         .item-entry {
@@ -597,21 +696,26 @@ export function generateFullTicketHtml(
           justify-content: space-between;
           align-items: flex-start;
           font-weight: bold;
+          font-size: ${styles.itemNameFontSize};
+          line-height: 1.25;
         }
 
         .item-qty {
-          margin-right: 4px;
+          margin-right: 5px;
           font-weight: 900;
+          font-size: ${styles.itemNameFontSize};
         }
 
         .item-name {
           flex: 1;
+          font-size: ${styles.itemNameFontSize};
         }
 
         .item-price {
           text-align: right;
           margin-left: 6px;
           white-space: nowrap;
+          font-size: ${styles.itemNameFontSize};
         }
 
         .complements-list {
