@@ -27,7 +27,7 @@ export const CanceladosView: React.FC<CanceladosViewProps> = ({
   onSelectOrder,
 }) => {
   const { print } = usePrinter();
-  const [periodFilter, setPeriodFilter] = useState<PeriodFilter>('todos');
+  const [periodFilter, setPeriodFilter] = useState<PeriodFilter>('hoje');
   const [typeFilter, setTypeFilter] = useState<'all' | 'delivery' | 'retirada' | 'mesa'>('all');
   const [search, setSearch] = useState('');
 
@@ -135,10 +135,10 @@ export const CanceladosView: React.FC<CanceladosViewProps> = ({
             Período:
           </span>
           {[
-            { id: 'todos', label: 'Todos' },
             { id: 'hoje', label: 'Hoje' },
             { id: 'ontem', label: 'Ontem' },
             { id: '7dias', label: 'Últimos 7 dias' },
+            { id: 'todos', label: 'Todos' },
           ].map((tab) => (
             <button
               key={tab.id}

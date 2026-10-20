@@ -91,16 +91,6 @@ export const ImpressoraTab: React.FC = () => {
           <div className="flex items-center gap-2 self-end sm:self-auto flex-wrap">
             <button
               type="button"
-              onClick={() => printTestTicket(formData)}
-              disabled={isPrinting}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold text-stone-700 bg-stone-100 hover:bg-stone-200 border border-stone-300 transition-colors cursor-pointer disabled:opacity-60"
-            >
-              <Printer className="w-3.5 h-3.5 text-stone-600" />
-              <span>{isPrinting ? 'Enviando...' : 'Testar Impressão'}</span>
-            </button>
-
-            <button
-              type="button"
               onClick={handleManualSave}
               className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold text-white bg-orange-600 hover:bg-orange-700 shadow-sm shadow-orange-600/30 transition-all cursor-pointer"
             >
@@ -541,7 +531,7 @@ export const ImpressoraTab: React.FC = () => {
             <div className="flex items-center gap-2">
               <Eye className="w-4 h-4 text-orange-400" />
               <h3 className="text-sm font-bold tracking-tight">
-                Pré-visualização do Cupom
+                Pré-visualização
               </h3>
             </div>
             <div className="flex items-center gap-1.5 flex-wrap">

@@ -513,7 +513,52 @@ function AppContent() {
     };
   }, [currentUser?.restauranteId, activeTab, loadRestaurantOrders]);
 
-  // Contadores para as abas operacionais
+  // Início do dia atual (00:00:00.000)
+  const [startOfToday, setStartOfToday] = useState<number>(() => {
+    const now = new Date();
+    return new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0).getTime();
+  });
+
+  // Atualização automática à meia-noite (00:00) para zerar contagem diária em tempo real
+  useEffect(() => {
+    let timerId: ReturnType<typeof setTimeout>;
+
+    const scheduleMidnightUpdate = () => {
+      const now = new Date();
+      // Próxima meia-noite (00:00:01 do dia seguinte)
+      const nextMidnight = new Date(
+        now.getFullYear(),
+        now.getMonth(),
+        now.getDate() + 1,
+        0,
+        0,
+        1
+      );
+      const msUntilMidnight = Math.max(1000, nextMidnight.getTime() - now.getTime());
+
+      timerId = setTimeout(() => {
+        const d = new Date();
+        setStartOfToday(new Date(d.getFullYear(), d.getMonth(), d.getDate(), 0, 0, 0, 0).getTime());
+        scheduleMidnightUpdate();
+      }, msUntilMidnight);
+    };
+
+    scheduleMidnightUpdate();
+
+    // Verificação periódica a cada 60s para garantir sincronização mesmo se o dispositivo suspender/dormir
+    const intervalId = setInterval(() => {
+      const now = new Date();
+      const currentMidnight = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0).getTime();
+      setStartOfToday((prev) => (prev !== currentMidnight ? currentMidnight : prev));
+    }, 60000);
+
+    return () => {
+      if (timerId) clearTimeout(timerId);
+      clearInterval(intervalId);
+    };
+  }, []);
+
+  // Contadores para as abas operacionais (Finalizados e Cancelados mostram apenas pedidos do dia, zerando às 00:00)
   const activeOrdersCount = useMemo(() => {
     return orders.filter(
       (o) =>
@@ -524,14 +569,21 @@ function AppContent() {
   }, [orders]);
 
   const finishedOrdersCount = useMemo(() => {
-    return orders.filter(
-      (o) => o.status === 'entregue' || (o.status as any) === 'finalizado'
-    ).length;
-  }, [orders]);
+    return orders.filter((o) => {
+      const isFinished = o.status === 'entregue' || (o.status as any) === 'finalizado';
+      if (!isFinished) return false;
+      const orderTs = o.finishedTimestamp || o.createdTimestamp || o.updatedTimestamp || 0;
+      return orderTs >= startOfToday;
+    }).length;
+  }, [orders, startOfToday]);
 
   const canceledOrdersCount = useMemo(() => {
-    return orders.filter((o) => o.status === 'cancelado').length;
-  }, [orders]);
+    return orders.filter((o) => {
+      if (o.status !== 'cancelado') return false;
+      const orderTs = o.cancelledTimestamp || o.createdTimestamp || o.updatedTimestamp || 0;
+      return orderTs >= startOfToday;
+    }).length;
+  }, [orders, startOfToday]);
 
   // Filtered orders for Kanban Board (Em andamento)
   const filteredActiveOrders = useMemo(() => {
