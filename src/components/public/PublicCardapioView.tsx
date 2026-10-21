@@ -788,9 +788,8 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
     if (!force && lastSyncedKeyRef.current === syncKey) {
       return;
     }
-    if (isSyncingCustomerRef.current) return;
-
     isSyncingCustomerRef.current = true;
+    lastSyncedKeyRef.current = syncKey;
     try {
       const profile = await findOrCreateCustomerByPhone({
         empresaId: restaurante.empresa_id,

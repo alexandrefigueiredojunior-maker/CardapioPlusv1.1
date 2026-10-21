@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { X, Plus, Bike, Store, Utensils, AlertCircle } from 'lucide-react';
 import { DeliveryType, Order, OrderItem } from '../types';
+import { formatPhoneNumber, validateBrazilianPhone } from '../lib/phoneValidation';
 
 interface NewOrderModalProps {
   isOpen: boolean;
@@ -70,6 +71,20 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
       return;
     }
 
+    if (!customerPhone.trim()) {
+      setError('Por favor, informe o número de telefone do cliente.');
+      return;
+    }
+
+    const phoneValidation = validateBrazilianPhone(customerPhone);
+    if (!phoneValidation.isValid) {
+      setError(
+        phoneValidation.errorMessage ||
+        'Por favor, informe um número de telefone válido com DDD (ex: (11) 99999-0000).'
+      );
+      return;
+    }
+
     if (Object.keys(selectedItems).length === 0) {
       setError('Adicione ao menos um item ao pedido.');
       return;
@@ -97,7 +112,7 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
       restauranteId: '',
       orderNumber: `#${nextOrderNumber}`,
       customerName: customerName.trim(),
-      customerPhone: customerPhone.trim() || undefined,
+      customerPhone: formatPhoneNumber(phoneValidation.cleanPhone),
       deliveryType,
       deliveryAddress: deliveryType === 'delivery' ? (address.trim() || 'Endereço a confirmar') : undefined,
       tableNumber: deliveryType === 'mesa' ? tableNumber : undefined,
@@ -217,15 +232,33 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
             </div>
             <div>
               <label className="block text-xs font-semibold text-stone-700 uppercase tracking-wider mb-1">
-                Telefone (Opcional)
+                Telefone / WhatsApp *
               </label>
               <input
-                type="text"
+                type="tel"
+                required
                 value={customerPhone}
-                onChange={(e) => setCustomerPhone(e.target.value)}
+                onChange={(e) => {
+                  const formatted = formatPhoneNumber(e.target.value);
+                  setCustomerPhone(formatted);
+                  if (error && error.toLowerCase().includes('telefone')) {
+                    setError(null);
+                  }
+                }}
                 placeholder="(11) 99999-0000"
-                className="w-full px-3 py-2 text-xs sm:text-sm rounded-xl border border-stone-200 bg-stone-50 text-stone-900 focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500"
+                className={`w-full px-3 py-2 text-xs sm:text-sm rounded-xl border bg-stone-50 text-stone-900 focus:outline-none focus:ring-2 transition-all ${
+                  customerPhone && !validateBrazilianPhone(customerPhone).isValid
+                    ? 'border-amber-300 focus:border-amber-500 focus:ring-amber-500/20'
+                    : customerPhone && validateBrazilianPhone(customerPhone).isValid
+                    ? 'border-emerald-300 focus:border-emerald-500 focus:ring-emerald-500/20'
+                    : 'border-stone-200 focus:ring-orange-500/20 focus:border-orange-500'
+                }`}
               />
+              {customerPhone && !validateBrazilianPhone(customerPhone).isValid && (
+                <p className="text-[11px] text-amber-600 font-medium mt-1">
+                  {validateBrazilianPhone(customerPhone).errorMessage}
+                </p>
+              )}
             </div>
           </div>
 

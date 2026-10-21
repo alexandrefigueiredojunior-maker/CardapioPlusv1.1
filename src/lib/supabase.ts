@@ -3012,38 +3012,67 @@ export async function createPublicOrder(params: CreatePublicOrderParams): Promis
   const isValidUuid = typeof params.clienteId === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(params.clienteId);
   let clienteId: string | null = isValidUuid ? params.clienteId! : null;
   if (!clienteId && cleanPhone) {
-    let clienteEmpresaId = params.empresaId;
-    if (!clienteEmpresaId) {
-      try {
-        const { data: restRow } = await supabase
-          .from('restaurantes')
-          .select('empresa_id')
-          .eq('id', params.restauranteId)
-          .maybeSingle();
-        if (restRow?.empresa_id) {
-          clienteEmpresaId = restRow.empresa_id;
+    // 1. Tentar localizar cliente existente pelo telefone no restaurante
+    try {
+      const { data: existingCli } = await supabase
+        .from('clientes')
+        .select('id, nome')
+        .eq('restaurante_id', params.restauranteId)
+        .or(`telefone.eq.${cleanPhone},telefone.eq.${params.customerPhone}`)
+        .order('created_at', { ascending: true })
+        .limit(1)
+        .maybeSingle();
+
+      if (existingCli?.id) {
+        clienteId = existingCli.id;
+        if (cleanName && cleanName !== 'Cliente' && cleanName !== existingCli.nome) {
+          await supabase
+            .from('clientes')
+            .update({ nome: cleanName, updated_at: new Date().toISOString() })
+            .eq('id', clienteId);
         }
-      } catch {}
+      }
+    } catch (cliLookupErr) {
+      console.warn('Aviso ao buscar cliente existente no fallback:', cliLookupErr);
     }
 
-    const newGeneratedClientId = crypto.randomUUID();
-    const clientePayload = {
-      id: newGeneratedClientId,
-      empresa_id: clienteEmpresaId,
-      restaurante_id: params.restauranteId,
-      nome: cleanName || 'Cliente',
-      telefone: cleanPhone,
-    };
-
-    try {
-      const { error: insertCliErr } = await supabase
-        .from('clientes')
-        .insert(clientePayload);
-
-      if (!insertCliErr) {
-        clienteId = newGeneratedClientId;
+    // 2. Apenas se realmente não existir, cria um novo cliente
+    if (!clienteId) {
+      let clienteEmpresaId = params.empresaId;
+      if (!clienteEmpresaId) {
+        try {
+          const { data: restRow } = await supabase
+            .from('restaurantes')
+            .select('empresa_id')
+            .eq('id', params.restauranteId)
+            .maybeSingle();
+          if (restRow?.empresa_id) {
+            clienteEmpresaId = restRow.empresa_id;
+          }
+        } catch {}
       }
-    } catch {}
+
+      const newGeneratedClientId = crypto.randomUUID();
+      const clientePayload = {
+        id: newGeneratedClientId,
+        empresa_id: clienteEmpresaId,
+        restaurante_id: params.restauranteId,
+        nome: cleanName || 'Cliente',
+        telefone: cleanPhone,
+      };
+
+      try {
+        const { error: insertCliErr } = await supabase
+          .from('clientes')
+          .insert(clientePayload);
+
+        if (!insertCliErr) {
+          clienteId = newGeneratedClientId;
+        }
+      } catch (insertErr) {
+        console.warn('Aviso ao criar cliente no fallback:', insertErr);
+      }
+    }
   }
 
   if (clienteId && params.customerAddressDetails && params.deliveryType === 'delivery') {
@@ -3294,6 +3323,9 @@ export function parseCustomerAddress(addr: any): CustomerAddress | null {
   };
 }
 
+// Mapa de requisições em voo para evitar criação concorrente do mesmo cliente no mesmo restaurante
+const inFlightCustomerLookups = new Map<string, Promise<PublicCustomerProfile>>();
+
 /**
  * Localiza um cliente existente pelo restaurante e telefone, ou cria um novo cliente vinculado exclusivamente àquele restaurante.
  * Garante que cada restaurante tenha contas de clientes independentes.
@@ -3324,6 +3356,26 @@ export async function findOrCreateCustomerByPhone(params: {
       createdAt: new Date().toISOString(),
     };
   }
+
+  // Chave de desduplicação por restaurante e telefone limpo
+  const lookupKey = `${params.restauranteId}_${cleanPhone}`;
+  if (inFlightCustomerLookups.has(lookupKey)) {
+    try {
+      const inFlightResult = await inFlightCustomerLookups.get(lookupKey)!;
+      if (cleanName && cleanName !== 'Cliente' && inFlightResult && inFlightResult.nome === 'Cliente') {
+        inFlightResult.nome = cleanName;
+        Promise.resolve(
+          supabase
+            .from('clientes')
+            .update({ nome: cleanName, updated_at: new Date().toISOString() })
+            .eq('id', inFlightResult.id)
+        ).catch(() => {});
+      }
+      return inFlightResult;
+    } catch {}
+  }
+
+  const lookupPromise = (async (): Promise<PublicCustomerProfile> => {
 
   // 1. Tentar obter/criar via RPC SECURITY DEFINER find_or_create_public_customer
   try {
@@ -3533,21 +3585,29 @@ export async function findOrCreateCustomerByPhone(params: {
     console.warn('Aviso no fallback direto de clientes:', cliLookupErr);
   }
 
-  // 4. Fallback final local
-  return {
-    id: `local-${params.restauranteId}-${cleanPhone}`,
-    empresaId: params.empresaId,
-    restauranteId: params.restauranteId,
-    nome: cleanName || 'Cliente',
-    telefone: cleanPhone,
-    pontos: 0,
-    hasPassword: false,
-    totalPedidos: 0,
-    totalGasto: 0,
-    endereco_entrega: null,
-    enderecoEntrega: null,
-    createdAt: new Date().toISOString(),
-  };
+    // 4. Fallback final local
+    return {
+      id: `local-${params.restauranteId}-${cleanPhone}`,
+      empresaId: params.empresaId,
+      restauranteId: params.restauranteId,
+      nome: cleanName || 'Cliente',
+      telefone: cleanPhone,
+      pontos: 0,
+      hasPassword: false,
+      totalPedidos: 0,
+      totalGasto: 0,
+      endereco_entrega: null,
+      enderecoEntrega: null,
+      createdAt: new Date().toISOString(),
+    };
+  })();
+
+  inFlightCustomerLookups.set(lookupKey, lookupPromise);
+  try {
+    return await lookupPromise;
+  } finally {
+    inFlightCustomerLookups.delete(lookupKey);
+  }
 }
 
 /**
@@ -3767,6 +3827,25 @@ export async function createCustomerAuthPassword(params: {
     if (!authUserId) {
       const { data: userData } = await customerClient.auth.getUser();
       authUserId = userData?.user?.id || null;
+    }
+
+    // 0. Sincronizar telefone do cliente diretamente na coluna nativa 'phone' de auth.users no Supabase
+    if (authUserId && cleanPhone) {
+      try {
+        await customerClient.rpc('vincular_telefone_auth_usuario', {
+          p_user_id: authUserId,
+          p_telefone: cleanPhone,
+        });
+      } catch (phoneRpcErr) {
+        try {
+          if (supabase) {
+            await supabase.rpc('vincular_telefone_auth_usuario', {
+              p_user_id: authUserId,
+              p_telefone: cleanPhone,
+            });
+          }
+        } catch {}
+      }
     }
 
     // 1. Atualizar ou vincular auth_user_id e has_password no registro do cliente

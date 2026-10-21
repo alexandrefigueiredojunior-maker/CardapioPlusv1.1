@@ -307,12 +307,55 @@ export function processClientesCRM(
   const processedClientIds = new Set<string>();
   const processedPhones = new Set<string>();
 
+  // Agrupar e consolidar clientes duplicados por telefone limpo antes de processar
+  const consolidatedClientsMap = new Map<string, any>();
+  const clientIdsByPhoneMap = new Map<string, string[]>();
+
   rawClientes.forEach((cli) => {
+    const cleanPhone = (cli.telefone || '').replace(/\D/g, '');
+    const groupKey = cleanPhone && cleanPhone.length >= 10 ? `phone_${cleanPhone}` : `id_${cli.id}`;
+
+    if (!consolidatedClientsMap.has(groupKey)) {
+      consolidatedClientsMap.set(groupKey, { ...cli });
+      clientIdsByPhoneMap.set(groupKey, [cli.id]);
+    } else {
+      const existing = consolidatedClientsMap.get(groupKey);
+      const idsList = clientIdsByPhoneMap.get(groupKey) || [existing.id];
+      idsList.push(cli.id);
+      clientIdsByPhoneMap.set(groupKey, idsList);
+
+      // Escolhe o melhor nome (não 'Cliente' ou o mais longo)
+      if (
+        cli.nome &&
+        cli.nome.trim() !== 'Cliente' &&
+        (existing.nome === 'Cliente' || (cli.nome.trim().length > (existing.nome || '').trim().length))
+      ) {
+        existing.nome = cli.nome.trim();
+      }
+
+      // Preserva email e documento se o existente não tiver
+      if (!existing.email && cli.email) existing.email = cli.email;
+      if (!existing.documento && (cli.documento || cli.cpf)) existing.documento = cli.documento || cli.cpf;
+      if (!existing.endereco_entrega && cli.endereco_entrega) existing.endereco_entrega = cli.endereco_entrega;
+      if (cli.has_password) existing.has_password = true;
+      existing.pontos_saldo = Math.max(Number(existing.pontos_saldo || 0), Number(cli.pontos_saldo || 0));
+    }
+  });
+
+  const uniqueClientsToProcess = Array.from(consolidatedClientsMap.values());
+
+  uniqueClientsToProcess.forEach((cli) => {
     const cliId = cli.id;
     const cleanPhone = (cli.telefone || '').replace(/\D/g, '');
-    
-    // Obter todos os pedidos deste cliente (por id ou telefone)
-    const clientOrdersById = ordersByClienteId.get(cliId) || [];
+    const groupKey = cleanPhone && cleanPhone.length >= 10 ? `phone_${cleanPhone}` : `id_${cli.id}`;
+    const allLinkedIds = clientIdsByPhoneMap.get(groupKey) || [cliId];
+
+    // Obter todos os pedidos deste cliente (por todos os IDs vinculados ou por telefone)
+    const clientOrdersById: Order[] = [];
+    allLinkedIds.forEach((id) => {
+      const ords = ordersByClienteId.get(id) || [];
+      clientOrdersById.push(...ords);
+    });
     const clientOrdersByPhone = cleanPhone ? ordersByPhone.get(cleanPhone) || [] : [];
     
     // Unifica pedidos únicos por ID

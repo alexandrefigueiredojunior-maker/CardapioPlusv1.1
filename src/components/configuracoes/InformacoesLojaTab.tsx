@@ -21,6 +21,7 @@ import {
   geocodeAddressDetailed,
   GeocodeDetailedResult,
 } from '../../utils/distance';
+import { formatPhoneNumber } from '../../lib/phoneValidation';
 
 interface InformacoesLojaTabProps {
   restaurante: Restaurante | null;
@@ -508,9 +509,9 @@ export const InformacoesLojaTab: React.FC<InformacoesLojaTabProps> = ({
               <div className="relative">
                 <Phone className="w-3.5 h-3.5 text-stone-400 absolute left-3 top-3" />
                 <input
-                  type="text"
+                  type="tel"
                   value={telefone}
-                  onChange={(e) => setTelefone(e.target.value)}
+                  onChange={(e) => setTelefone(formatPhoneNumber(e.target.value))}
                   placeholder="(11) 98765-4321"
                   className="w-full pl-9 pr-3 py-2.5 text-xs sm:text-sm rounded-xl border border-stone-200 bg-stone-50 text-stone-900 focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500"
                 />
