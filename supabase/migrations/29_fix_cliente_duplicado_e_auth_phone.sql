@@ -197,6 +197,60 @@ $$;
 
 GRANT EXECUTE ON FUNCTION public.find_or_create_public_customer(UUID, UUID, TEXT, TEXT) TO anon, authenticated, service_role;
 
+-- 4.1 RPC SECURITY DEFINER de LEITURA: consultar_cliente_por_telefone (Zero Writes)
+-- Consulta se o cliente já possui cadastro por restaurante e telefone sem criar nenhum registro
+CREATE OR REPLACE FUNCTION public.consultar_cliente_por_telefone(
+  p_restaurante_id UUID,
+  p_telefone TEXT
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+  v_clean_phone TEXT;
+  v_cliente RECORD;
+BEGIN
+  v_clean_phone := regexp_replace(COALESCE(p_telefone, ''), '\D', '', 'g');
+  IF LENGTH(v_clean_phone) < 10 THEN
+    RETURN NULL;
+  END IF;
+
+  SELECT 
+    id, empresa_id, restaurante_id, nome, telefone, email, documento, 
+    pontos_saldo, total_pedidos, total_gasto, has_password, endereco_entrega, created_at
+  INTO v_cliente
+  FROM public.clientes
+  WHERE restaurante_id = p_restaurante_id
+    AND (telefone = v_clean_phone OR regexp_replace(telefone, '\D', '', 'g') = v_clean_phone)
+  ORDER BY created_at ASC
+  LIMIT 1;
+
+  IF v_cliente.id IS NULL THEN
+    RETURN NULL;
+  END IF;
+
+  RETURN jsonb_build_object(
+    'id', v_cliente.id,
+    'empresa_id', v_cliente.empresa_id,
+    'restaurante_id', v_cliente.restaurante_id,
+    'nome', v_cliente.nome,
+    'telefone', v_cliente.telefone,
+    'email', v_cliente.email,
+    'documento', v_cliente.documento,
+    'pontos_saldo', COALESCE(v_cliente.pontos_saldo, 0),
+    'total_pedidos', COALESCE(v_cliente.total_pedidos, 0),
+    'total_gasto', COALESCE(v_cliente.total_gasto, 0.00),
+    'has_password', COALESCE(v_cliente.has_password, FALSE),
+    'endereco_entrega', v_cliente.endereco_entrega,
+    'created_at', v_cliente.created_at
+  );
+END;
+$$;
+
+GRANT EXECUTE ON FUNCTION public.consultar_cliente_por_telefone(UUID, TEXT) TO anon, authenticated, service_role;
+
 -- 5. RPC para vincular o telefone diretamente na coluna 'phone' de auth.users no Supabase
 CREATE OR REPLACE FUNCTION public.vincular_telefone_auth_usuario(
   p_user_id UUID,

@@ -3327,6 +3327,96 @@ export function parseCustomerAddress(addr: any): CustomerAddress | null {
 const inFlightCustomerLookups = new Map<string, Promise<PublicCustomerProfile>>();
 
 /**
+ * Consulta estritamente em modo LEITURA se já existe uma conta/cliente vinculada àquele telefone
+ * no restaurante especificado.
+ * NÃO realiza nenhuma inserção ou alteração na tabela de clientes (Zero Writes).
+ */
+export async function findCustomerByPhoneOnly(params: {
+  restauranteId: string;
+  telefone: string;
+}): Promise<PublicCustomerProfile | null> {
+  const cleanPhone = params.telefone.replace(/\D/g, '');
+  if (!supabase || !cleanPhone || !params.restauranteId || cleanPhone.length < 10) {
+    return null;
+  }
+
+  try {
+    // 1. Tentar RPC SECURITY DEFINER consultar_cliente_por_telefone caso exista
+    try {
+      const { data: rpcData, error: rpcErr } = await supabase.rpc('consultar_cliente_por_telefone', {
+        p_restaurante_id: params.restauranteId,
+        p_telefone: cleanPhone,
+      });
+
+      if (!rpcErr && rpcData && rpcData.id) {
+        const parsedAddress = parseCustomerAddress(rpcData.endereco_entrega || rpcData.enderecoEntrega);
+        return {
+          id: rpcData.id,
+          empresaId: rpcData.empresa_id || '',
+          restauranteId: rpcData.restaurante_id || params.restauranteId,
+          nome: rpcData.nome || 'Cliente',
+          telefone: rpcData.telefone || cleanPhone,
+          email: rpcData.email || undefined,
+          documento: rpcData.documento || undefined,
+          pontos: Number(rpcData.pontos_saldo || 0),
+          pontos_saldo: Number(rpcData.pontos_saldo || 0),
+          pontos_fidelidade: Number(rpcData.pontos_saldo || 0),
+          hasPassword: Boolean(rpcData.has_password),
+          has_password: Boolean(rpcData.has_password),
+          totalPedidos: Number(rpcData.total_pedidos || 0),
+          total_pedidos: Number(rpcData.total_pedidos || 0),
+          totalGasto: Number(rpcData.total_gasto || 0),
+          total_gasto: Number(rpcData.total_gasto || 0),
+          endereco_entrega: parsedAddress,
+          enderecoEntrega: parsedAddress,
+          createdAt: rpcData.created_at || new Date().toISOString(),
+        };
+      }
+    } catch {}
+
+    // 2. Consulta direta SELECT na tabela clientes
+    const { data, error } = await supabase
+      .from('clientes')
+      .select('id, empresa_id, restaurante_id, nome, telefone, email, documento, pontos_saldo, total_pedidos, total_gasto, has_password, endereco_entrega, created_at')
+      .eq('restaurante_id', params.restauranteId)
+      .or(`telefone.eq.${cleanPhone},telefone.eq.${params.telefone}`)
+      .order('created_at', { ascending: true })
+      .limit(1)
+      .maybeSingle();
+
+    if (error || !data) {
+      return null;
+    }
+
+    const parsedAddress = parseCustomerAddress(data.endereco_entrega);
+    return {
+      id: data.id,
+      empresaId: data.empresa_id || '',
+      restauranteId: data.restaurante_id || params.restauranteId,
+      nome: data.nome || 'Cliente',
+      telefone: data.telefone || cleanPhone,
+      email: data.email || undefined,
+      documento: data.documento || undefined,
+      pontos: Number(data.pontos_saldo || 0),
+      pontos_saldo: Number(data.pontos_saldo || 0),
+      pontos_fidelidade: Number(data.pontos_saldo || 0),
+      hasPassword: Boolean(data.has_password),
+      has_password: Boolean(data.has_password),
+      totalPedidos: Number(data.total_pedidos || 0),
+      total_pedidos: Number(data.total_pedidos || 0),
+      totalGasto: Number(data.total_gasto || 0),
+      total_gasto: Number(data.total_gasto || 0),
+      endereco_entrega: parsedAddress,
+      enderecoEntrega: parsedAddress,
+      createdAt: data.created_at || new Date().toISOString(),
+    };
+  } catch (err) {
+    console.warn('Aviso ao consultar cliente por telefone:', err);
+    return null;
+  }
+}
+
+/**
  * Localiza um cliente existente pelo restaurante e telefone, ou cria um novo cliente vinculado exclusivamente àquele restaurante.
  * Garante que cada restaurante tenha contas de clientes independentes.
  * Utiliza prioritariamente a RPC SECURITY DEFINER 'find_or_create_public_customer' para permitir identificação segura e anônima.

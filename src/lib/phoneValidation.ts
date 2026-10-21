@@ -100,26 +100,35 @@ export function validateBrazilianPhone(phone: string): {
     };
   }
 
-  // Se celular (11 dígitos), o terceiro dígito deve ser 9
-  if (clean.length === 11) {
-    const ninthDigit = clean.charAt(2);
-    if (ninthDigit !== '9') {
+  // Validação estrita por tipo de telefone (celular vs fixo)
+  // No Brasil:
+  // - Celular: 11 dígitos, terceiro dígito (primeiro após DDD) DEVE ser 9
+  // - Fixo: 10 dígitos, terceiro dígito (primeiro após DDD) DEVE ser 2, 3, 4 ou 5 (nunca 9)
+  const thirdDigit = clean.charAt(2);
+
+  if (thirdDigit === '9') {
+    // Trata-se de um número de celular
+    if (clean.length !== 11) {
       return {
         isValid: false,
         cleanPhone: clean,
-        errorMessage: 'Celulares com 11 dígitos devem iniciar com o 9 após o DDD.',
+        errorMessage: 'Celulares devem conter 11 dígitos (DDD + 9 dígitos).',
       };
     }
-  }
-
-  // Se fixo (10 dígitos), o primeiro dígito do número não deve ser 0 ou 1
-  if (clean.length === 10) {
-    const firstNumDigit = clean.charAt(2);
-    if (firstNumDigit === '0' || firstNumDigit === '1') {
+  } else {
+    // Trata-se de um número de telefone fixo
+    if (clean.length !== 10) {
       return {
         isValid: false,
         cleanPhone: clean,
-        errorMessage: 'Telefone fixo inválido.',
+        errorMessage: 'Telefones fixos devem conter 10 dígitos (DDD + 8 dígitos).',
+      };
+    }
+    if (!['2', '3', '4', '5'].includes(thirdDigit)) {
+      return {
+        isValid: false,
+        cleanPhone: clean,
+        errorMessage: 'Telefone fixo inválido (número após DDD deve iniciar com 2, 3, 4 ou 5).',
       };
     }
   }

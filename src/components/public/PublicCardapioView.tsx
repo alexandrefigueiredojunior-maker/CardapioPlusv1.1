@@ -69,6 +69,7 @@ import {
   createPublicOrder,
   PublicMenuData,
   PublicOrderItemPayload,
+  findCustomerByPhoneOnly,
   findOrCreateCustomerByPhone,
   fetchCustomerOrders,
   createCustomerAuthPassword,
@@ -272,6 +273,11 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
       return '';
     }
   });
+
+  // Verificação em tempo real de telefone e bloqueio do campo de nome
+  const [isCheckingCustomerPhone, setIsCheckingCustomerPhone] = useState(false);
+  const [isCustomerNameLocked, setIsCustomerNameLocked] = useState(false);
+  const [customerPhoneStatus, setCustomerPhoneStatus] = useState<'idle' | 'checking' | 'found' | 'new'>('idle');
 
   const [phoneStepInput, setPhoneStepInput] = useState('');
   const [phoneStepError, setPhoneStepError] = useState<string | null>(null);
@@ -909,18 +915,77 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
     }
   }, [activeNavTab]);
 
-  // Sincronizar cliente apenas quando restaurante ou telefone mudarem
+  // Consulta em tempo real (estritamente LEITURA - Zero Inserções) ao digitar o telefone
   useEffect(() => {
-    if (restaurante?.id && customerPhone) {
-      const validation = validateBrazilianPhone(customerPhone);
-      if (validation.isValid) {
-        const syncKey = `${restaurante.id}_${validation.cleanPhone}`;
-        if (lastSyncedKeyRef.current !== syncKey) {
-          syncCustomerData(customerPhone, customerName);
+    if (!restaurante?.id) return;
+
+    const validation = validateBrazilianPhone(customerPhone);
+    if (!validation.isValid) {
+      if (isCustomerNameLocked) {
+        setIsCustomerNameLocked(false);
+      }
+      setCustomerPhoneStatus('idle');
+      return;
+    }
+
+    let isCancelled = false;
+    const clean = validation.cleanPhone;
+
+    async function checkCustomerAccount() {
+      setIsCheckingCustomerPhone(true);
+      setCustomerPhoneStatus('checking');
+
+      try {
+        const existingCustomer = await findCustomerByPhoneOnly({
+          restauranteId: restaurante!.id,
+          telefone: clean,
+        });
+
+        if (isCancelled) return;
+
+        if (existingCustomer && existingCustomer.nome && existingCustomer.nome.trim() !== '') {
+          // Cliente já existente: preenche o nome e bloqueia o campo para digitação
+          setCustomerName(existingCustomer.nome);
+          try {
+            localStorage.setItem('public_customer_name', existingCustomer.nome);
+          } catch {}
+          setIsCustomerNameLocked(true);
+          setCustomerPhoneStatus('found');
+          setCustomerProfile(existingCustomer);
+
+          // Carregar endereço previamente cadastrado se houver e o cliente ainda não selecionou outro
+          const profileAddr = parseCustomerAddress(existingCustomer.endereco_entrega || existingCustomer.enderecoEntrega);
+          if (profileAddr && isAddressValid(profileAddr)) {
+            setCustomerAddress(profileAddr);
+            try {
+              localStorage.setItem(`public_delivery_customer_address_${restaurante!.id}`, JSON.stringify(profileAddr));
+            } catch {}
+          }
+        } else {
+          // Novo cliente: mantém/deixa o campo de nome editável para o cliente digitar
+          setIsCustomerNameLocked(false);
+          setCustomerPhoneStatus('new');
+          setCustomerProfile(null);
+        }
+      } catch (err) {
+        console.warn('Aviso ao consultar cadastro por telefone:', err);
+        if (!isCancelled) {
+          setIsCustomerNameLocked(false);
+          setCustomerPhoneStatus('idle');
+        }
+      } finally {
+        if (!isCancelled) {
+          setIsCheckingCustomerPhone(false);
         }
       }
     }
-  }, [restaurante?.id, customerPhone, customerName, syncCustomerData]);
+
+    checkCustomerAccount();
+
+    return () => {
+      isCancelled = true;
+    };
+  }, [restaurante?.id, customerPhone]);
 
   // Calcular distância e taxa dinâmica quando houver endereço e tipo delivery
   useEffect(() => {
@@ -1518,31 +1583,38 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
       console.warn('Erro ao salvar telefone no storage:', err);
     }
 
-    // Se o cliente já tiver um nome completo válido salvo, tenta localizar/criar e vai para o resumo
-    const nameVal = validateFullName(customerName);
-    if (nameVal.isValid && restaurante) {
+    // Se o cliente já tiver um nome completo válido salvo ou localizado no banco, consulta em modo LEITURA
+    if (restaurante) {
       setIsValidatingCustomer(true);
       try {
-        const profile = await findOrCreateCustomerByPhone({
-          empresaId: restaurante.empresa_id,
+        const existing = await findCustomerByPhoneOnly({
           restauranteId: restaurante.id,
           telefone: validation.cleanPhone,
-          nome: nameVal.cleanName,
         });
-        setCustomerProfile(profile);
-        const profileAddr = parseCustomerAddress(profile.endereco_entrega || profile.enderecoEntrega);
-        if (profileAddr && isAddressValid(profileAddr)) {
-          setCustomerAddress(profileAddr);
-          try {
-            localStorage.setItem(`public_delivery_customer_address_${restaurante.id}`, JSON.stringify(profileAddr));
-          } catch {}
-        } else if (deliveryType === 'delivery') {
-          handleOpenAddressModal();
+
+        if (existing && existing.nome && existing.nome.trim() !== '') {
+          setCustomerName(existing.nome);
+          setIsCustomerNameLocked(true);
+          setCustomerProfile(existing);
+          const profileAddr = parseCustomerAddress(existing.endereco_entrega || existing.enderecoEntrega);
+          if (profileAddr && isAddressValid(profileAddr)) {
+            setCustomerAddress(profileAddr);
+            try {
+              localStorage.setItem(`public_delivery_customer_address_${restaurante.id}`, JSON.stringify(profileAddr));
+            } catch {}
+          } else if (deliveryType === 'delivery') {
+            handleOpenAddressModal();
+          }
+          setCheckoutStep('summary');
+        } else {
+          // Cliente novo: desbloqueia campo de nome e avança para a etapa de digitação do nome
+          setIsCustomerNameLocked(false);
+          setNameStepInput(customerName || '');
+          setCheckoutStep('name');
         }
-        setCheckoutStep('summary');
       } catch (err) {
-        console.warn('Erro ao sincronizar cliente:', err);
-        setCheckoutStep('summary');
+        console.warn('Aviso ao consultar cadastro do cliente:', err);
+        setCheckoutStep('name');
       } finally {
         setIsValidatingCustomer(false);
       }
@@ -1571,37 +1643,11 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
       console.warn('Erro ao salvar nome no storage:', err);
     }
 
-    let loadedAddress: CustomerAddress | null = null;
-    if (restaurante) {
-      setIsValidatingCustomer(true);
-      try {
-        const cleanPhone = cleanPhoneNumber(customerPhone);
-        const profile = await findOrCreateCustomerByPhone({
-          empresaId: restaurante.empresa_id,
-          restauranteId: restaurante.id,
-          telefone: cleanPhone,
-          nome: cleanName,
-        });
-        setCustomerProfile(profile);
-        const profileAddr = parseCustomerAddress(profile.endereco_entrega || profile.enderecoEntrega);
-        if (profileAddr && isAddressValid(profileAddr)) {
-          loadedAddress = profileAddr;
-          setCustomerAddress(profileAddr);
-          try {
-            localStorage.setItem(`public_delivery_customer_address_${restaurante.id}`, JSON.stringify(profileAddr));
-          } catch {}
-        }
-      } catch (err) {
-        console.warn('Erro ao salvar cliente no banco:', err);
-      } finally {
-        setIsValidatingCustomer(false);
-      }
-    }
-
+    // Avança para o resumo (o cliente só será gravado no banco ao clicar em "Fazer Pedido")
     setCheckoutStep('summary');
 
     // Se for entrega delivery e ainda não possui endereço cadastrado, abrir preenchimento do endereço
-    if (deliveryType === 'delivery' && !loadedAddress && (!customerAddress || !isAddressValid(customerAddress))) {
+    if (deliveryType === 'delivery' && (!customerAddress || !isAddressValid(customerAddress))) {
       handleOpenAddressModal();
     }
   };
@@ -4573,27 +4619,20 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
                     </div>
 
                     {isEditingCustomerInPayment || !customerName || !customerPhone ? (
-                      <div className="space-y-2">
+                      <div className="space-y-3">
+                        {/* 1. Telefone / WhatsApp Primeiro */}
                         <div>
-                          <label className="block text-[11px] font-bold text-stone-700 mb-1">
-                            Seu Nome Completo *
-                          </label>
-                          <input
-                            type="text"
-                            required
-                            value={customerName}
-                            onChange={(e) => {
-                              setCustomerName(e.target.value);
-                              try { localStorage.setItem('public_customer_name', e.target.value); } catch {}
-                            }}
-                            placeholder="Ex: Alexandre Silva"
-                            className="w-full p-2.5 bg-white border border-stone-200 rounded-xl text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-[11px] font-bold text-stone-700 mb-1">
-                            Seu WhatsApp / Telefone *
-                          </label>
+                          <div className="flex items-center justify-between mb-1">
+                            <label className="block text-[11px] font-bold text-stone-700">
+                              Seu WhatsApp / Celular *
+                            </label>
+                            {isCheckingCustomerPhone && (
+                              <span className="text-[10px] text-orange-600 font-medium flex items-center gap-1 animate-pulse">
+                                <Loader2 className="w-3 h-3 animate-spin" />
+                                Consultando...
+                              </span>
+                            )}
+                          </div>
                           <input
                             type="tel"
                             required
@@ -4606,11 +4645,84 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
                             placeholder="(00) 00000-0000"
                             className="w-full p-2.5 bg-white border border-stone-200 rounded-xl text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500"
                           />
+
+                          {/* Feedback de verificação da conta pelo telefone */}
+                          {customerPhoneStatus === 'found' && (
+                            <div className="mt-1.5 p-2 rounded-xl bg-emerald-50 border border-emerald-200/80 text-[11px] text-emerald-800 flex items-center gap-1.5 font-medium animate-in fade-in duration-200">
+                              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                              <span>Conta localizada! Seu nome foi preenchido automaticamente.</span>
+                            </div>
+                          )}
+                          {customerPhoneStatus === 'new' && (
+                            <div className="mt-1.5 p-2 rounded-xl bg-sky-50 border border-sky-200/80 text-[11px] text-sky-800 flex items-center gap-1.5 font-medium animate-in fade-in duration-200">
+                              <User className="w-3.5 h-3.5 text-sky-600 shrink-0" />
+                              <span>Primeiro pedido com este número. Informe seu nome completo abaixo.</span>
+                            </div>
+                          )}
+                        </div>
+
+                        {/* 2. Nome Completo Segundo */}
+                        <div>
+                          <div className="flex items-center justify-between mb-1">
+                            <label className="block text-[11px] font-bold text-stone-700">
+                              Seu Nome Completo *
+                            </label>
+                            {isCustomerNameLocked && (
+                              <span className="text-[10px] text-stone-500 font-medium flex items-center gap-1">
+                                <Lock className="w-3 h-3 text-stone-400" />
+                                Vinculado à conta
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="relative">
+                            <input
+                              type="text"
+                              required
+                              readOnly={isCustomerNameLocked}
+                              value={customerName}
+                              onChange={(e) => {
+                                if (isCustomerNameLocked) return;
+                                setCustomerName(e.target.value);
+                                try { localStorage.setItem('public_customer_name', e.target.value); } catch {}
+                              }}
+                              placeholder="Ex: Alexandre Silva"
+                              className={`w-full p-2.5 rounded-xl text-xs font-semibold focus:outline-none transition ${
+                                isCustomerNameLocked
+                                  ? 'bg-stone-100 border border-stone-200 text-stone-700 cursor-not-allowed select-none pr-8'
+                                  : 'bg-white border border-stone-200 text-stone-900 focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500'
+                              }`}
+                            />
+                            {isCustomerNameLocked && (
+                              <div
+                                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-stone-400 cursor-help"
+                                title="Nome vinculado ao telefone informado. Para alterar o nome, informe outro número de telefone."
+                              >
+                                <Lock className="w-4 h-4" />
+                              </div>
+                            )}
+                          </div>
+
+                          {isCustomerNameLocked ? (
+                            <p className="text-[10px] text-stone-500 mt-1 flex items-center gap-1">
+                              <Lock className="w-3 h-3 text-stone-400 shrink-0" />
+                              Nome vinculado a este telefone. Para usar outro nome, troque o número acima.
+                            </p>
+                          ) : (
+                            <p className="text-[10px] text-stone-500 mt-1">
+                              Sua conta será criada automaticamente ao clicar em "Fazer Pedido".
+                            </p>
+                          )}
                         </div>
                       </div>
                     ) : (
                       <div className="text-xs space-y-0.5">
-                        <p className="font-bold text-stone-900">{customerName}</p>
+                        <p className="font-bold text-stone-900 flex items-center gap-1.5">
+                          {customerName}
+                          {isCustomerNameLocked && (
+                            <Lock className="w-3 h-3 text-stone-400" title="Conta vinculada" />
+                          )}
+                        </p>
                         <p className="text-stone-500">{customerPhone}</p>
                       </div>
                     )}
