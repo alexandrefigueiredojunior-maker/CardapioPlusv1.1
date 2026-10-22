@@ -17,6 +17,7 @@ import { CanceladosView } from './components/pedidos/CanceladosView';
 import { PlanosView } from './components/PlanosView';
 import { PlanoBloqueadoView } from './components/PlanoBloqueadoView';
 import { CancelOrderModal } from './components/pedidos/CancelOrderModal';
+import { AvaliacoesView } from './components/avaliacoes/AvaliacoesView';
 import { PublicCardapioView } from './components/public/PublicCardapioView';
 import { RestaurantProvider, useRestaurant } from './context/RestaurantContext';
 import {
@@ -1157,6 +1158,12 @@ function AppContent() {
             currentPlan={currentPlan}
             onNavigateToPlanos={() => setActiveTab('planos')}
             initialSubTab={activeTab === 'impressora' ? 'impressora' : undefined}
+          />
+        ) : activeTab === 'avaliacoes' && currentUser ? (
+          <AvaliacoesView
+            restaurante={restaurante}
+            user={currentUser}
+            onUpdateRestaurante={updateRestaurante}
           />
         ) : activeTab === 'whatsapp' && currentUser ? (
           currentPlan === 'basico' ? (

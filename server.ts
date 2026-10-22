@@ -339,6 +339,351 @@ app.get('/api/public/cliente-por-telefone', async (req, res) => {
   }
 });
 
+// Helper para recalcular a nota média e o total de avaliações do restaurante
+async function recalcularNotaRestauranteBackend(supabaseClient: any, restauranteId: string) {
+  try {
+    const { data: rpcData, error: rpcErr } = await supabaseClient.rpc('recalcular_nota_restaurante', {
+      p_restaurante_id: restauranteId,
+    });
+    if (!rpcErr && rpcData && rpcData.length > 0) {
+      return {
+        nota_media: Number(rpcData[0].nova_nota_media),
+        total_avaliacoes: Number(rpcData[0].novo_total_avaliacoes),
+      };
+    }
+  } catch {}
+
+  try {
+    const { data: rest } = await supabaseClient
+      .from('restaurantes')
+      .select('avaliacoes_periodo_calculo')
+      .eq('id', restauranteId)
+      .maybeSingle();
+
+    const periodo = rest?.avaliacoes_periodo_calculo || '30_dias';
+    let days = 30;
+    if (periodo === '60_dias') days = 60;
+    if (periodo === '90_dias') days = 90;
+
+    const cutoffDate = new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString();
+
+    const { data: revs } = await supabaseClient
+      .from('avaliacoes')
+      .select('avaliacao, created_at')
+      .eq('restaurante_id', restauranteId);
+
+    const allRevs = revs || [];
+    const periodRevs = allRevs.filter((r: any) => new Date(r.created_at).getTime() >= new Date(cutoffDate).getTime());
+    const targetRevs = periodRevs.length > 0 ? periodRevs : allRevs;
+
+    let media = 5.0;
+    const total = allRevs.length;
+
+    if (targetRevs.length > 0) {
+      const sum = targetRevs.reduce((acc: number, cur: any) => acc + Number(cur.avaliacao || 0), 0);
+      media = Number((sum / targetRevs.length).toFixed(1));
+    }
+
+    await supabaseClient
+      .from('restaurantes')
+      .update({
+        nota_media: media,
+        total_avaliacoes: total,
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', restauranteId);
+
+    return { nota_media: media, total_avaliacoes: total };
+  } catch (e) {
+    console.warn('[Recalcular Nota Backend]:', e);
+    return { nota_media: 5.0, total_avaliacoes: 0 };
+  }
+}
+
+// 1. GET /api/avaliacoes: Lista avaliações e calcula métricas do restaurante
+app.get('/api/avaliacoes', async (req, res) => {
+  res.setHeader('Content-Type', 'application/json');
+  try {
+    const { restauranteId } = req.query;
+    if (!restauranteId) {
+      return res.status(400).json({ success: false, error: 'restauranteId é obrigatório.' });
+    }
+
+    const supabaseClient = getBackendSupabase(req.headers.authorization);
+
+    // Consulta configurações do restaurante
+    const { data: rest } = await supabaseClient
+      .from('restaurantes')
+      .select('avaliacoes_visiveis_cardapio, avaliacoes_permitir_clientes, avaliacoes_periodo_calculo, nota_media, total_avaliacoes')
+      .eq('id', String(restauranteId))
+      .maybeSingle();
+
+    const config = {
+      avaliacoes_visiveis_cardapio: rest?.avaliacoes_visiveis_cardapio ?? true,
+      avaliacoes_permitir_clientes: rest?.avaliacoes_permitir_clientes ?? true,
+      avaliacoes_periodo_calculo: (rest?.avaliacoes_periodo_calculo || '30_dias') as '30_dias' | '60_dias' | '90_dias',
+    };
+
+    // Consulta todas as avaliações
+    const { data: rawAvaliacoes, error: errAvaliacoes } = await supabaseClient
+      .from('avaliacoes')
+      .select('*')
+      .eq('restaurante_id', String(restauranteId))
+      .order('created_at', { ascending: false });
+
+    if (errAvaliacoes) {
+      console.warn('[API /api/avaliacoes] Tabela avaliacoes ainda não criada ou vazia:', errAvaliacoes.message);
+      return res.status(200).json({
+        success: true,
+        avaliacoes: [],
+        stats: {
+          media: rest?.nota_media ?? 5.0,
+          total: rest?.total_avaliacoes ?? 0,
+          distribuicao: { 5: 0, 4: 0, 3: 0, 2: 0, 1: 0 },
+          periodo: config.avaliacoes_periodo_calculo,
+          periodoLabel: config.avaliacoes_periodo_calculo === '60_dias' ? 'Últimos 60 dias' : config.avaliacoes_periodo_calculo === '90_dias' ? 'Últimos 90 dias' : 'Últimos 30 dias',
+        },
+        config,
+      });
+    }
+
+    const avaliacoes = rawAvaliacoes || [];
+
+    // Calcular estatísticas
+    const distribuicao: Record<number, number> = { 5: 0, 4: 0, 3: 0, 2: 0, 1: 0 };
+    avaliacoes.forEach((item: any) => {
+      const nota = Math.min(5, Math.max(1, Math.round(Number(item.avaliacao || 5))));
+      distribuicao[nota] = (distribuicao[nota] || 0) + 1;
+    });
+
+    let days = 30;
+    if (config.avaliacoes_periodo_calculo === '60_dias') days = 60;
+    if (config.avaliacoes_periodo_calculo === '90_dias') days = 90;
+
+    const cutoffTs = Date.now() - days * 24 * 60 * 60 * 1000;
+    const periodAvaliacoes = avaliacoes.filter((a: any) => new Date(a.created_at).getTime() >= cutoffTs);
+
+    const relevantList = periodAvaliacoes.length > 0 ? periodAvaliacoes : avaliacoes;
+    let computedMedia = 5.0;
+    if (relevantList.length > 0) {
+      const sum = relevantList.reduce((acc: number, cur: any) => acc + Number(cur.avaliacao || 0), 0);
+      computedMedia = Number((sum / relevantList.length).toFixed(1));
+    }
+
+    return res.status(200).json({
+      success: true,
+      avaliacoes,
+      stats: {
+        media: computedMedia,
+        total: avaliacoes.length,
+        totalPeriodo: periodAvaliacoes.length,
+        distribuicao,
+        periodo: config.avaliacoes_periodo_calculo,
+        periodoLabel: config.avaliacoes_periodo_calculo === '60_dias' ? 'Últimos 60 dias' : config.avaliacoes_periodo_calculo === '90_dias' ? 'Últimos 90 dias' : 'Últimos 30 dias',
+      },
+      config,
+    });
+  } catch (err: any) {
+    console.error('[API /api/avaliacoes Error]:', err);
+    return res.status(500).json({ success: false, error: err?.message || 'Erro ao carregar avaliações.' });
+  }
+});
+
+// 2. POST /api/public/avaliacoes: Envio de avaliação pelo cliente após entrega/conclusão do pedido
+app.post('/api/public/avaliacoes', async (req, res) => {
+  res.setHeader('Content-Type', 'application/json');
+  try {
+    const {
+      restauranteId,
+      pedidoId,
+      clienteId,
+      avaliacao,
+      comentario,
+      clienteNome,
+      clienteTelefone,
+    } = req.body || {};
+
+    if (!restauranteId) {
+      return res.status(400).json({ success: false, error: 'ID do restaurante é obrigatório.' });
+    }
+
+    const nota = parseInt(String(avaliacao), 10);
+    if (isNaN(nota) || nota < 1 || nota > 5) {
+      return res.status(400).json({ success: false, error: 'A avaliação deve ser uma nota entre 1 e 5 estrelas.' });
+    }
+
+    const supabaseClient = getBackendSupabase();
+
+    // 1. Busca configurações e empresa_id do restaurante
+    const { data: rest, error: restErr } = await supabaseClient
+      .from('restaurantes')
+      .select('id, empresa_id, avaliacoes_permitir_clientes, avaliacoes_periodo_calculo')
+      .eq('id', String(restauranteId))
+      .maybeSingle();
+
+    if (restErr || !rest) {
+      return res.status(404).json({ success: false, error: 'Restaurante não encontrado.' });
+    }
+
+    if (rest.avaliacoes_permitir_clientes === false) {
+      return res.status(403).json({
+        success: false,
+        error: 'As avaliações de clientes estão desativadas para este restaurante no momento.',
+      });
+    }
+
+    const empresaId = rest.empresa_id;
+
+    // 2. Se pedidoId foi informado, verificar se foi concluído/entregue e se já foi avaliado
+    let finalPedidoId: string | null = null;
+    let finalClienteNome = clienteNome ? String(clienteNome).trim() : null;
+    let finalClienteTelefone = clienteTelefone ? String(clienteTelefone).replace(/\D/g, '') : null;
+    let finalClienteId = clienteId || null;
+
+    if (pedidoId) {
+      finalPedidoId = String(pedidoId);
+
+      // Checa se já existe avaliação para este pedido
+      const { data: existingReview } = await supabaseClient
+        .from('avaliacoes')
+        .select('id')
+        .eq('pedido_id', finalPedidoId)
+        .maybeSingle();
+
+      if (existingReview) {
+        return res.status(400).json({
+          success: false,
+          error: 'Este pedido já foi avaliado anteriormente. Obrigado pelo seu feedback!',
+        });
+      }
+
+      // Checa o status do pedido
+      const { data: pedidoData } = await supabaseClient
+        .from('pedidos')
+        .select('id, status, cliente_nome, cliente_telefone, cliente_id')
+        .eq('id', finalPedidoId)
+        .maybeSingle();
+
+      if (pedidoData) {
+        const allowedStatuses = ['entregue', 'finalizado', 'concluido'];
+        if (!allowedStatuses.includes(pedidoData.status)) {
+          return res.status(400).json({
+            success: false,
+            error: 'A avaliação só pode ser realizada após o pedido ser concluído ou entregue.',
+          });
+        }
+        if (!finalClienteNome && pedidoData.cliente_nome) finalClienteNome = pedidoData.cliente_nome;
+        if (!finalClienteTelefone && pedidoData.cliente_telefone) finalClienteTelefone = pedidoData.cliente_telefone;
+        if (!finalClienteId && pedidoData.cliente_id) finalClienteId = pedidoData.cliente_id;
+      }
+    }
+
+    // 3. Inserir avaliação
+    const newAvaliacaoPayload = {
+      empresa_id: empresaId,
+      restaurante_id: String(restauranteId),
+      cliente_id: finalClienteId,
+      pedido_id: finalPedidoId,
+      avaliacao: nota,
+      comentario: comentario ? String(comentario).trim() : null,
+      cliente_nome: finalClienteNome || 'Cliente',
+      cliente_telefone: finalClienteTelefone || null,
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    };
+
+    const { data: inserted, error: insertErr } = await supabaseClient
+      .from('avaliacoes')
+      .insert([newAvaliacaoPayload])
+      .select()
+      .single();
+
+    if (insertErr) {
+      console.error('[API /api/public/avaliacoes Insert Error]:', insertErr);
+      return res.status(500).json({
+        success: false,
+        error: insertErr.message || 'Erro ao registrar avaliação no banco de dados.',
+      });
+    }
+
+    // 4. Recalcula nota do restaurante
+    const { nota_media, total_avaliacoes } = await recalcularNotaRestauranteBackend(
+      supabaseClient,
+      String(restauranteId)
+    );
+
+    return res.status(201).json({
+      success: true,
+      avaliacao: inserted,
+      nota_media,
+      total_avaliacoes,
+      message: 'Avaliação enviada com sucesso! Obrigado pelo feedback.',
+    });
+  } catch (err: any) {
+    console.error('[API /api/public/avaliacoes Error]:', err);
+    return res.status(500).json({ success: false, error: err?.message || 'Falha ao registrar avaliação.' });
+  }
+});
+
+// 3. PUT /api/admin/avaliacoes-config: Salva configurações de avaliação do restaurante
+app.put('/api/admin/avaliacoes-config', async (req, res) => {
+  res.setHeader('Content-Type', 'application/json');
+  try {
+    const {
+      restauranteId,
+      avaliacoes_visiveis_cardapio,
+      avaliacoes_permitir_clientes,
+      avaliacoes_periodo_calculo,
+    } = req.body || {};
+
+    if (!restauranteId) {
+      return res.status(400).json({ success: false, error: 'restauranteId é obrigatório.' });
+    }
+
+    const periodo = ['30_dias', '60_dias', '90_dias'].includes(avaliacoes_periodo_calculo)
+      ? avaliacoes_periodo_calculo
+      : '30_dias';
+
+    const supabaseClient = getBackendSupabase(req.headers.authorization);
+
+    const updatePayload: Record<string, any> = {
+      avaliacoes_visiveis_cardapio: Boolean(avaliacoes_visiveis_cardapio),
+      avaliacoes_permitir_clientes: Boolean(avaliacoes_permitir_clientes),
+      avaliacoes_periodo_calculo: periodo,
+      updated_at: new Date().toISOString(),
+    };
+
+    const { data: updatedRest, error: updateErr } = await supabaseClient
+      .from('restaurantes')
+      .update(updatePayload)
+      .eq('id', String(restauranteId))
+      .select('id, avaliacoes_visiveis_cardapio, avaliacoes_permitir_clientes, avaliacoes_periodo_calculo, nota_media, total_avaliacoes')
+      .single();
+
+    if (updateErr) {
+      console.error('[API /api/admin/avaliacoes-config Update Error]:', updateErr);
+      return res.status(500).json({ success: false, error: updateErr.message });
+    }
+
+    // Recalcula média com base no novo período configurado
+    const stats = await recalcularNotaRestauranteBackend(supabaseClient, String(restauranteId));
+
+    return res.status(200).json({
+      success: true,
+      restaurante: {
+        ...updatedRest,
+        nota_media: stats.nota_media,
+        total_avaliacoes: stats.total_avaliacoes,
+      },
+      message: 'Configurações de avaliação atualizadas com sucesso!',
+    });
+  } catch (err: any) {
+    console.error('[API /api/admin/avaliacoes-config Error]:', err);
+    return res.status(500).json({ success: false, error: err?.message || 'Erro ao atualizar configurações.' });
+  }
+});
+
+
 // Middleware global de tratamento de erros para rotas da API
 app.use('/api', (err: any, req: express.Request, res: express.Response, next: express.NextFunction) => {
   console.error('[API Global Error Handler]:', err);

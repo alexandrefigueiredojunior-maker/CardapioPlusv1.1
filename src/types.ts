@@ -64,6 +64,11 @@ export interface Restaurante {
   regras_fidelidade?: string;
   fcm_token?: string | null;
   planos?: string | 'PLUS' | 'BASICO' | 'plus' | 'basico' | null;
+  avaliacoes_visiveis_cardapio?: boolean;
+  avaliacoes_permitir_clientes?: boolean;
+  avaliacoes_periodo_calculo?: '30_dias' | '60_dias' | '90_dias';
+  nota_media?: number;
+  total_avaliacoes?: number;
   created_at: string;
   updated_at: string;
 }
@@ -246,7 +251,7 @@ export function normalizePlano(raw?: string | null): PlanoAssinatura {
   return 'plus';
 }
 
-export type ActiveTab = 'pedidos' | 'cardapio' | 'clientes' | 'promocoes' | 'configuracoes' | 'whatsapp' | 'planos' | 'impressora';
+export type ActiveTab = 'pedidos' | 'cardapio' | 'clientes' | 'promocoes' | 'configuracoes' | 'whatsapp' | 'planos' | 'impressora' | 'avaliacoes';
 
 export type PaperWidthType = '80mm' | '58mm' | 'a4';
 export type FontSizeOption = 'small' | 'medium' | 'large' | 'extralarge';
@@ -474,5 +479,25 @@ export interface PublicCustomerProfile {
   enderecoEntrega?: CustomerAddress | null;
   createdAt?: string;
   created_at?: string;
+}
+
+export interface Avaliacao {
+  id: string;
+  empresa_id?: string;
+  restaurante_id: string;
+  cliente_id?: string | null;
+  pedido_id?: string | null;
+  avaliacao: number; // 1 to 5
+  comentario?: string | null;
+  cliente_nome?: string | null;
+  cliente_telefone?: string | null;
+  created_at: string;
+  updated_at?: string;
+}
+
+export interface AvaliacoesConfig {
+  avaliacoes_visiveis_cardapio: boolean;
+  avaliacoes_permitir_clientes: boolean;
+  avaliacoes_periodo_calculo: '30_dias' | '60_dias' | '90_dias';
 }
 

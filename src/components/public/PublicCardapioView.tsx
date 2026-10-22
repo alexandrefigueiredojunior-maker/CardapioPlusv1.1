@@ -43,6 +43,7 @@ import {
   Percent,
   UtensilsCrossed,
   Copy,
+  Star,
 } from 'lucide-react';
 import {
   Restaurante,
@@ -57,6 +58,7 @@ import {
   Cupom,
   RecompensaFidelidade,
   PontosHistorico,
+  Avaliacao,
   normalizePlano,
 } from '../../types';
 import {
@@ -87,6 +89,8 @@ import {
   parseCustomerAddress,
   formatAddressObjectToString,
   syncAndReconcileCustomerFidelidade,
+  submitClienteAvaliacao,
+  fetchRestauranteAvaliacoes,
 } from '../../lib/supabase';
 import {
   formatPhoneNumber,
@@ -244,6 +248,35 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
   const [isSavingProfile, setIsSavingProfile] = useState(false);
   const [editProfileError, setEditProfileError] = useState<string | null>(null);
   const [editProfileSuccess, setEditProfileSuccess] = useState<string | null>(null);
+
+  // Avaliação de Pedidos Concluídos pelo Cliente
+  const [reviewOrderModal, setReviewOrderModal] = useState<Order | null>(null);
+  const [reviewRating, setReviewRating] = useState<number>(5);
+  const [reviewRatingHover, setReviewRatingHover] = useState<number | null>(null);
+  const [reviewComment, setReviewComment] = useState('');
+  const [isSubmittingReview, setIsSubmittingReview] = useState(false);
+  const [reviewError, setReviewError] = useState<string | null>(null);
+  const [reviewSuccess, setReviewSuccess] = useState(false);
+
+  // Armazena IDs dos pedidos já avaliados (persistido no localStorage)
+  const [reviewedOrderIds, setReviewedOrderIds] = useState<Set<string>>(() => {
+    try {
+      const storageKey = `cardapio_reviewed_orders_${initialRestauranteId || 'default'}`;
+      const saved = localStorage.getItem(storageKey);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) return new Set(parsed);
+      }
+    } catch {}
+    return new Set();
+  });
+
+  // Modal público com avaliações do restaurante
+  const [isPublicReviewsModalOpen, setIsPublicReviewsModalOpen] = useState(false);
+  const [publicReviewsList, setPublicReviewsList] = useState<Avaliacao[]>([]);
+  const [isLoadingPublicReviews, setIsLoadingPublicReviews] = useState(false);
+  const [restauranteNotaMedia, setRestauranteNotaMedia] = useState<number | null>(null);
+  const [restauranteTotalAvaliacoes, setRestauranteTotalAvaliacoes] = useState<number | null>(null);
 
   // Etapas do Carrinho de Compras em Múltiplos Passos
   // 1: 'items' (Itens) -> 2: 'delivery' (Modalidade & Endereço) -> 3: 'coupons' (Cupons & Recompensas) -> 4: 'payment' (Revisão & Pagamento)
@@ -2163,6 +2196,89 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
     return `https://wa.me/55${phone}?text=${encodeURIComponent(msg)}`;
   };
 
+  // Envio de avaliação do pedido pelo cliente
+  const handleSubmitReview = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!reviewOrderModal || !restaurante?.id) return;
+    setIsSubmittingReview(true);
+    setReviewError(null);
+
+    try {
+      const res = await submitClienteAvaliacao({
+        restauranteId: restaurante.id,
+        pedidoId: reviewOrderModal.id,
+        clienteId: (reviewOrderModal as any).cliente_id || customerProfile?.id,
+        avaliacao: reviewRating,
+        comentario: reviewComment.trim(),
+        clienteNome: customerName || reviewOrderModal.customerName || customerProfile?.nome || 'Cliente',
+        clienteTelefone: customerPhone || reviewOrderModal.customerPhone || customerProfile?.telefone,
+      });
+
+      if (res.success) {
+        setReviewSuccess(true);
+        setReviewedOrderIds((prev) => {
+          const next = new Set(prev);
+          next.add(reviewOrderModal.id);
+          try {
+            localStorage.setItem(
+              `cardapio_reviewed_orders_${restaurante.id}`,
+              JSON.stringify(Array.from(next))
+            );
+          } catch {}
+          return next;
+        });
+
+        if (res.nota_media !== undefined) {
+          setRestauranteNotaMedia(res.nota_media);
+        }
+        if (res.total_avaliacoes !== undefined) {
+          setRestauranteTotalAvaliacoes(res.total_avaliacoes);
+        }
+
+        setTimeout(() => {
+          setReviewOrderModal(null);
+          setReviewSuccess(false);
+          setReviewComment('');
+          setReviewRating(5);
+        }, 2200);
+      } else {
+        setReviewError(res.error || 'Não foi possível registrar sua avaliação.');
+      }
+    } catch (err: any) {
+      setReviewError(err?.message || 'Erro inesperado ao enviar avaliação.');
+    } finally {
+      setIsSubmittingReview(false);
+    }
+  };
+
+  // Abrir modal público com feedbacks reais de clientes
+  const openPublicReviewsModal = async () => {
+    if (!restaurante?.id) return;
+    setIsPublicReviewsModalOpen(true);
+    setIsLoadingPublicReviews(true);
+    try {
+      const res = await fetchRestauranteAvaliacoes(restaurante.id);
+      setPublicReviewsList(res.avaliacoes || []);
+      if (res.stats) {
+        setRestauranteNotaMedia(res.stats.media);
+        setRestauranteTotalAvaliacoes(res.stats.total);
+      }
+    } catch (e) {
+      console.warn('Erro ao carregar avaliações públicas:', e);
+    } finally {
+      setIsLoadingPublicReviews(false);
+    }
+  };
+
+  // Mapeamento de rótulos das estrelas
+  const ratingLabels: Record<number, { text: string; emoji: string }> = {
+    1: { text: 'Muito Ruim', emoji: '😞' },
+    2: { text: 'Ruim', emoji: '😐' },
+    3: { text: 'Regular', emoji: '🙂' },
+    4: { text: 'Bom', emoji: '😊' },
+    5: { text: 'Excelente!', emoji: '🤩' },
+  };
+
   // Renderização do Loading
   if (loading) {
     return (
@@ -2351,6 +2467,25 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
                 >
                   {storeStatusInfo.text}
                 </p>
+
+                {/* Nota Média e Avaliações do Restaurante (Visível quando ativado) */}
+                {restaurante.avaliacoes_visiveis_cardapio !== false && (
+                  <div className="flex items-center justify-center pt-1">
+                    <button
+                      type="button"
+                      onClick={openPublicReviewsModal}
+                      className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-50 hover:bg-amber-100/80 border border-amber-200/90 text-amber-900 text-xs font-bold transition shadow-2xs cursor-pointer group"
+                      title="Clique para ver as avaliações dos clientes"
+                    >
+                      <Star className="w-3.5 h-3.5 fill-amber-500 text-amber-500 group-hover:scale-110 transition-transform" />
+                      <span>{Number(restauranteNotaMedia ?? restaurante.nota_media ?? 5.0).toFixed(1)}</span>
+                      <span className="text-amber-700 font-normal">
+                        ({restauranteTotalAvaliacoes ?? restaurante.total_avaliacoes ?? 0} {Number(restauranteTotalAvaliacoes ?? restaurante.total_avaliacoes ?? 0) === 1 ? 'avaliação' : 'avaliações'})
+                      </span>
+                      <ChevronRight className="w-3 h-3 text-amber-500 opacity-60 group-hover:translate-x-0.5 transition-transform" />
+                    </button>
+                  </div>
+                )}
               </div>
 
               {/* 3. Informações Compactas do Restaurante (Chips Elegantes) */}
@@ -3247,6 +3382,44 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
                             <span>Falar no WhatsApp sobre este pedido</span>
                           </a>
                         )}
+
+                        {/* Botão de Avaliação do Pedido (Exclusivo após entrega/conclusão) */}
+                        {(() => {
+                          const isFinished =
+                            order.status === 'entregue' ||
+                            (order.status as any) === 'finalizado' ||
+                            (order.status as any) === 'concluido';
+                          const allowReviews = restaurante.avaliacoes_permitir_clientes !== false;
+                          if (!isFinished || !allowReviews) return null;
+
+                          const isReviewed = reviewedOrderIds.has(order.id);
+
+                          return (
+                            <div className="pt-1">
+                              {isReviewed ? (
+                                <div className="w-full py-2.5 px-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 text-xs font-bold flex items-center justify-center gap-1.5 shadow-2xs">
+                                  <Star className="w-3.5 h-3.5 fill-amber-500 text-amber-500" />
+                                  <span>Pedido avaliado • Obrigado pelo feedback!</span>
+                                </div>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setReviewOrderModal(order);
+                                    setReviewRating(5);
+                                    setReviewComment('');
+                                    setReviewError(null);
+                                    setReviewSuccess(false);
+                                  }}
+                                  className="w-full py-2.5 px-3 rounded-xl bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-600 hover:to-orange-600 active:scale-98 text-white text-xs font-bold flex items-center justify-center gap-1.5 shadow-xs transition cursor-pointer"
+                                >
+                                  <Star className="w-4 h-4 fill-white" />
+                                  <span>Avaliar este Pedido</span>
+                                </button>
+                              )}
+                            </div>
+                          );
+                        })()}
                       </div>
                     );
                   })}
@@ -6042,6 +6215,288 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* ========================================================================= */}
+      {/* MODAL 1: AVALIAÇÃO DE PEDIDO ENTREGUE/CONCLUÍDO                           */}
+      {/* ========================================================================= */}
+      {reviewOrderModal && (
+        <div className="fixed inset-0 z-[70] bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white w-full max-w-md rounded-3xl p-6 shadow-2xl animate-in zoom-in-95 duration-200 space-y-5 relative">
+            <button
+              type="button"
+              onClick={() => {
+                if (!isSubmittingReview) {
+                  setReviewOrderModal(null);
+                  setReviewSuccess(false);
+                  setReviewError(null);
+                }
+              }}
+              className="absolute top-4 right-4 w-8 h-8 rounded-full hover:bg-stone-100 text-stone-400 hover:text-stone-700 flex items-center justify-center transition cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+
+            {reviewSuccess ? (
+              <div className="py-8 text-center space-y-3 animate-in zoom-in duration-300">
+                <div className="w-16 h-16 rounded-full bg-emerald-100 text-emerald-600 flex items-center justify-center mx-auto shadow-inner">
+                  <Check className="w-8 h-8" />
+                </div>
+                <h3 className="text-lg font-black text-stone-900">
+                  Avaliação Enviada!
+                </h3>
+                <p className="text-xs text-stone-600 max-w-xs mx-auto">
+                  Agradecemos muito pelo seu feedback. Ele ajuda o restaurante a melhorar a cada pedido!
+                </p>
+                <div className="flex items-center justify-center gap-1 pt-2">
+                  {[1, 2, 3, 4, 5].map((i) => (
+                    <Star
+                      key={i}
+                      className={`w-5 h-5 ${
+                        i <= reviewRating ? 'fill-amber-400 text-amber-400' : 'text-stone-200'
+                      }`}
+                    />
+                  ))}
+                </div>
+              </div>
+            ) : (
+              <form onSubmit={handleSubmitReview} className="space-y-4">
+                {/* Header */}
+                <div className="text-center space-y-1">
+                  <span className="text-[11px] font-bold text-orange-600 bg-orange-50 px-3 py-0.5 rounded-full border border-orange-200">
+                    Pedido #{reviewOrderModal.orderNumber.replace('#', '')}
+                  </span>
+                  <h3 className="text-lg font-black text-stone-900 pt-1">
+                    Como foi sua experiência?
+                  </h3>
+                  <p className="text-xs text-stone-500">
+                    Sua avaliação é fundamental para nós em {restaurante?.nome}.
+                  </p>
+                </div>
+
+                {reviewError && (
+                  <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs flex items-center gap-2">
+                    <AlertCircle className="w-4 h-4 text-red-600 shrink-0" />
+                    <span>{reviewError}</span>
+                  </div>
+                )}
+
+                {/* Seletor Interativo de 5 Estrelas */}
+                <div className="bg-stone-50 rounded-2xl p-4 border border-stone-200 text-center space-y-2">
+                  <div className="flex items-center justify-center gap-2 py-1">
+                    {[1, 2, 3, 4, 5].map((starVal) => {
+                      const isFilled =
+                        reviewRatingHover !== null
+                          ? starVal <= reviewRatingHover
+                          : starVal <= reviewRating;
+
+                      return (
+                        <button
+                          key={starVal}
+                          type="button"
+                          onMouseEnter={() => setReviewRatingHover(starVal)}
+                          onMouseLeave={() => setReviewRatingHover(null)}
+                          onClick={() => setReviewRating(starVal)}
+                          className="p-1 text-stone-300 hover:scale-125 transition-transform cursor-pointer focus:outline-none"
+                        >
+                          <Star
+                            className={`w-8 h-8 transition-colors ${
+                              isFilled ? 'fill-amber-400 text-amber-400' : 'text-stone-300 fill-stone-100'
+                            }`}
+                          />
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div className="text-xs font-bold text-stone-800 flex items-center justify-center gap-1.5 min-h-[20px]">
+                    <span className="text-base">
+                      {ratingLabels[reviewRatingHover ?? reviewRating]?.emoji}
+                    </span>
+                    <span>{ratingLabels[reviewRatingHover ?? reviewRating]?.text}</span>
+                  </div>
+                </div>
+
+                {/* Campo de Comentário */}
+                <div>
+                  <label className="block text-xs font-semibold text-stone-700 mb-1">
+                    Deixe um comentário (opcional)
+                  </label>
+                  <textarea
+                    rows={3}
+                    value={reviewComment}
+                    onChange={(e) => setReviewComment(e.target.value)}
+                    placeholder="Conte o que achou da comida, do tempo de entrega, da embalagem..."
+                    maxLength={500}
+                    className="w-full p-3 bg-stone-50 border border-stone-200 rounded-xl text-xs focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500 resize-none font-medium"
+                  />
+                  <div className="flex justify-end text-[10px] text-stone-400 mt-0.5">
+                    {reviewComment.length}/500
+                  </div>
+                </div>
+
+                {/* Identificação do Cliente */}
+                <div className="text-[11px] text-stone-500 flex items-center justify-between px-1">
+                  <span>
+                    Avaliando como: <strong className="text-stone-700">{customerName || reviewOrderModal.customerName || 'Cliente'}</strong>
+                  </span>
+                  {customerPhone && (
+                    <span className="font-mono text-stone-400">{customerPhone}</span>
+                  )}
+                </div>
+
+                {/* Ações */}
+                <div className="flex items-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    disabled={isSubmittingReview}
+                    onClick={() => setReviewOrderModal(null)}
+                    className="py-2.5 px-4 rounded-xl bg-stone-100 hover:bg-stone-200 text-stone-700 font-semibold text-xs transition cursor-pointer"
+                  >
+                    Agora não
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={isSubmittingReview}
+                    className="flex-1 py-2.5 px-4 rounded-xl bg-orange-600 hover:bg-orange-700 disabled:bg-stone-300 text-white font-bold text-xs shadow-md transition flex items-center justify-center gap-2 cursor-pointer"
+                  >
+                    {isSubmittingReview ? (
+                      <>
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                        <span>Enviando...</span>
+                      </>
+                    ) : (
+                      <>
+                        <Star className="w-4 h-4 fill-white" />
+                        <span>Enviar Avaliação</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              </form>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* ========================================================================= */}
+      {/* MODAL 2: AVALIAÇÕES PÚBLICAS DO RESTAURANTE (FEEDBACKS DE CLIENTES)       */}
+      {/* ========================================================================= */}
+      {isPublicReviewsModalOpen && (
+        <div className="fixed inset-0 z-[70] bg-black/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
+          <div className="bg-white w-full sm:max-w-md rounded-t-3xl sm:rounded-2xl max-h-[85vh] flex flex-col shadow-2xl animate-in slide-in-from-bottom sm:zoom-in-95 duration-200">
+            {/* Header */}
+            <div className="p-4 border-b border-stone-200 flex items-center justify-between bg-stone-50">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-amber-500/10 text-amber-600 flex items-center justify-center font-bold">
+                  <Star className="w-5 h-5 fill-amber-500 text-amber-500" />
+                </div>
+                <div>
+                  <h3 className="font-bold text-sm sm:text-base text-stone-900 leading-tight">
+                    Avaliações do Restaurante
+                  </h3>
+                  <p className="text-[11px] text-stone-500 flex items-center gap-1.5">
+                    <span className="font-bold text-stone-800">⭐ {Number(restauranteNotaMedia ?? restaurante?.nota_media ?? 5.0).toFixed(1)}</span>
+                    <span>•</span>
+                    <span>{restauranteTotalAvaliacoes ?? restaurante?.total_avaliacoes ?? 0} {Number(restauranteTotalAvaliacoes ?? restaurante?.total_avaliacoes ?? 0) === 1 ? 'opinião' : 'opiniões'}</span>
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsPublicReviewsModalOpen(false)}
+                className="w-8 h-8 rounded-full hover:bg-stone-200 text-stone-500 flex items-center justify-center transition cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Lista de Avaliações Rolável */}
+            <div className="flex-1 overflow-y-auto p-4 space-y-3">
+              {isLoadingPublicReviews ? (
+                <div className="py-12 text-center space-y-2">
+                  <Loader2 className="w-6 h-6 animate-spin text-orange-600 mx-auto" />
+                  <p className="text-xs text-stone-500">Carregando opiniões dos clientes...</p>
+                </div>
+              ) : publicReviewsList.length === 0 ? (
+                <div className="py-12 text-center space-y-3">
+                  <div className="w-12 h-12 rounded-full bg-amber-50 text-amber-500 flex items-center justify-center mx-auto">
+                    <Star className="w-6 h-6" />
+                  </div>
+                  <h4 className="text-sm font-bold text-stone-800">Nenhuma avaliação pública ainda</h4>
+                  <p className="text-xs text-stone-500 max-w-xs mx-auto">
+                    Faça seu pedido hoje mesmo e seja um dos primeiros a avaliar a experiência em {restaurante?.nome}!
+                  </p>
+                </div>
+              ) : (
+                publicReviewsList.map((rev) => {
+                  const nota = Math.min(5, Math.max(1, Math.round(Number(rev.avaliacao || 5))));
+                  const initial = (rev.cliente_nome || 'C').charAt(0).toUpperCase();
+                  const dataFormatada = (() => {
+                    try {
+                      return new Intl.DateTimeFormat('pt-BR', {
+                        day: '2-digit',
+                        month: '2-digit',
+                        year: 'numeric',
+                      }).format(new Date(rev.created_at));
+                    } catch {
+                      return '';
+                    }
+                  })();
+
+                  return (
+                    <div
+                      key={rev.id}
+                      className="p-3.5 bg-stone-50 rounded-2xl border border-stone-200/80 space-y-2"
+                    >
+                      <div className="flex items-center justify-between">
+                        <div className="flex items-center gap-2">
+                          <div className="w-7 h-7 rounded-full bg-gradient-to-tr from-amber-500 to-orange-500 text-white font-bold text-xs flex items-center justify-center">
+                            {initial}
+                          </div>
+                          <span className="text-xs font-bold text-stone-900">
+                            {rev.cliente_nome || 'Cliente'}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <div className="flex items-center gap-0.5">
+                            {[1, 2, 3, 4, 5].map((s) => (
+                              <Star
+                                key={s}
+                                className={`w-3 h-3 ${
+                                  s <= nota ? 'fill-amber-400 text-amber-400' : 'text-stone-200 fill-stone-100'
+                                }`}
+                              />
+                            ))}
+                          </div>
+                          {dataFormatada && (
+                            <span className="text-[10px] text-stone-400">{dataFormatada}</span>
+                          )}
+                        </div>
+                      </div>
+
+                      {rev.comentario && rev.comentario.trim() && (
+                        <p className="text-xs text-stone-700 italic pl-1 leading-relaxed">
+                          "{rev.comentario}"
+                        </p>
+                      )}
+                    </div>
+                  );
+                })
+              )}
+            </div>
+
+            <div className="p-3 bg-stone-50 border-t border-stone-200">
+              <button
+                type="button"
+                onClick={() => setIsPublicReviewsModalOpen(false)}
+                className="w-full py-2.5 rounded-xl bg-stone-900 hover:bg-stone-800 text-white font-bold text-xs transition cursor-pointer"
+              >
+                Fechar
+              </button>
+            </div>
           </div>
         </div>
       )}
