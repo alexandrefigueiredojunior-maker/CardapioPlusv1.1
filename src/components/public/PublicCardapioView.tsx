@@ -943,13 +943,24 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
 
         if (isCancelled) return;
 
-        if (existingCustomer && existingCustomer.nome && existingCustomer.nome.trim() !== '') {
-          // Cliente já existente: preenche o nome e bloqueia o campo para digitação
-          setCustomerName(existingCustomer.nome);
-          try {
-            localStorage.setItem('public_customer_name', existingCustomer.nome);
-          } catch {}
-          setIsCustomerNameLocked(true);
+        if (existingCustomer) {
+          const hasRealName =
+            existingCustomer.nome &&
+            existingCustomer.nome.trim() !== '' &&
+            existingCustomer.nome.trim().toLowerCase() !== 'cliente';
+
+          if (hasRealName) {
+            // Cliente já existente com nome gravado: preenche o nome e bloqueia o campo para digitação
+            setCustomerName(existingCustomer.nome);
+            try {
+              localStorage.setItem('public_customer_name', existingCustomer.nome);
+            } catch {}
+            setIsCustomerNameLocked(true);
+          } else {
+            // Conta localizada mas sem nome personalizado ainda: mantém editável para informar nome completo
+            setIsCustomerNameLocked(false);
+          }
+
           setCustomerPhoneStatus('found');
           setCustomerProfile(existingCustomer);
 

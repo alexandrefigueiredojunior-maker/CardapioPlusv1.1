@@ -255,6 +255,90 @@ app.post(['/api/cardapio/import-ifood', '/api/cardapio/import-ifood-json'], asyn
   }
 });
 
+// Endpoint público de LEITURA: Consulta se o telefone já possui cadastro no restaurante
+// Executado no servidor para não ser barrado por RLS anônimo e sem gerar NENHUMA escrita no banco
+app.get('/api/public/cliente-por-telefone', async (req, res) => {
+  res.setHeader('Content-Type', 'application/json');
+  try {
+    const { restauranteId, telefone } = req.query;
+    if (!restauranteId || !telefone) {
+      return res.status(400).json({ success: false, error: 'restauranteId e telefone são obrigatórios.' });
+    }
+
+    const cleanPhone = String(telefone).replace(/\D/g, '');
+    if (cleanPhone.length < 10) {
+      return res.status(200).json({ success: true, customer: null });
+    }
+
+    const supabaseClient = getBackendSupabase();
+
+    // 1. Tentar RPC consultar_cliente_por_telefone caso exista no banco
+    try {
+      const { data: rpcData, error: rpcErr } = await supabaseClient.rpc('consultar_cliente_por_telefone', {
+        p_restaurante_id: String(restauranteId),
+        p_telefone: cleanPhone,
+      });
+      if (!rpcErr && rpcData && rpcData.id) {
+        return res.status(200).json({ success: true, customer: rpcData });
+      }
+    } catch {}
+
+    // 2. Consulta direta de leitura na tabela clientes
+    const { data: clientesList, error: cliErr } = await supabaseClient
+      .from('clientes')
+      .select('id, empresa_id, restaurante_id, nome, telefone, email, documento, pontos_saldo, total_pedidos, total_gasto, has_password, endereco_entrega, created_at')
+      .eq('restaurante_id', String(restauranteId))
+      .order('created_at', { ascending: true });
+
+    if (!cliErr && clientesList && clientesList.length > 0) {
+      const matched = clientesList.find((c: any) => {
+        const cClean = String(c.telefone || '').replace(/\D/g, '');
+        if (!cClean) return false;
+        if (cClean === cleanPhone) return true;
+        if (cClean === `55${cleanPhone}` || cleanPhone === `55${cClean}`) return true;
+        // Se ambos tiverem DDD + número, checar sufixo de 9 ou 8 dígitos
+        if (cClean.length >= 10 && cleanPhone.length >= 10) {
+          return cClean.slice(-9) === cleanPhone.slice(-9) || cClean.slice(-8) === cleanPhone.slice(-8);
+        }
+        return false;
+      });
+
+      if (matched && matched.nome && matched.nome.trim() !== '') {
+        return res.status(200).json({ success: true, customer: matched });
+      }
+    }
+
+    // 3. Consulta de fallback via histórico de pedidos do cliente (RPC consultar_pedidos_cliente_publico)
+    try {
+      const { data: rpcOrders } = await supabaseClient.rpc('consultar_pedidos_cliente_publico', {
+        p_restaurante_id: String(restauranteId),
+        p_telefone: cleanPhone,
+      });
+
+      if (rpcOrders && Array.isArray(rpcOrders) && rpcOrders.length > 0) {
+        const firstOrder = rpcOrders[0];
+        if (firstOrder.cliente_nome && firstOrder.cliente_nome.trim() !== '' && firstOrder.cliente_nome !== 'Cliente') {
+          return res.status(200).json({
+            success: true,
+            customer: {
+              id: firstOrder.cliente_id,
+              restaurante_id: String(restauranteId),
+              nome: firstOrder.cliente_nome,
+              telefone: firstOrder.cliente_telefone || cleanPhone,
+              endereco_entrega: firstOrder.endereco_entrega,
+            },
+          });
+        }
+      }
+    } catch {}
+
+    return res.status(200).json({ success: true, customer: null });
+  } catch (err: any) {
+    console.error('[API /api/public/cliente-por-telefone Error]:', err);
+    return res.status(500).json({ success: false, error: err?.message || 'Erro ao consultar cliente.' });
+  }
+});
+
 // Middleware global de tratamento de erros para rotas da API
 app.use('/api', (err: any, req: express.Request, res: express.Response, next: express.NextFunction) => {
   console.error('[API Global Error Handler]:', err);

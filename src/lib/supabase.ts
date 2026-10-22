@@ -3336,12 +3336,53 @@ export async function findCustomerByPhoneOnly(params: {
   telefone: string;
 }): Promise<PublicCustomerProfile | null> {
   const cleanPhone = params.telefone.replace(/\D/g, '');
-  if (!supabase || !cleanPhone || !params.restauranteId || cleanPhone.length < 10) {
+  if (!cleanPhone || !params.restauranteId || cleanPhone.length < 10) {
     return null;
   }
 
+  // 1. Tentar endpoint do servidor backend (não é barrado por RLS do Supabase e não gera escritas)
   try {
-    // 1. Tentar RPC SECURITY DEFINER consultar_cliente_por_telefone caso exista
+    const res = await fetch(
+      `/api/public/cliente-por-telefone?restauranteId=${encodeURIComponent(params.restauranteId)}&telefone=${encodeURIComponent(cleanPhone)}`
+    );
+    if (res.ok) {
+      const json = await res.json();
+      if (json && json.success && json.customer) {
+        const c = json.customer;
+        const parsedAddress = parseCustomerAddress(c.endereco_entrega || c.enderecoEntrega);
+        return {
+          id: c.id,
+          empresaId: c.empresa_id || '',
+          restauranteId: c.restaurante_id || params.restauranteId,
+          nome: c.nome || 'Cliente',
+          telefone: c.telefone || cleanPhone,
+          email: c.email || undefined,
+          documento: c.documento || undefined,
+          pontos: Number(c.pontos_saldo || 0),
+          pontos_saldo: Number(c.pontos_saldo || 0),
+          pontos_fidelidade: Number(c.pontos_saldo || 0),
+          hasPassword: Boolean(c.has_password),
+          has_password: Boolean(c.has_password),
+          totalPedidos: Number(c.total_pedidos || 0),
+          total_pedidos: Number(c.total_pedidos || 0),
+          totalGasto: Number(c.total_gasto || 0),
+          total_gasto: Number(c.total_gasto || 0),
+          endereco_entrega: parsedAddress,
+          enderecoEntrega: parsedAddress,
+          createdAt: c.created_at || new Date().toISOString(),
+        };
+      } else if (json && json.success && json.customer === null) {
+        return null;
+      }
+    }
+  } catch (apiErr) {
+    console.warn('Aviso na chamada da API /api/public/cliente-por-telefone:', apiErr);
+  }
+
+  if (!supabase) return null;
+
+  try {
+    // 2. Tentar RPC SECURITY DEFINER consultar_cliente_por_telefone caso exista no banco
     try {
       const { data: rpcData, error: rpcErr } = await supabase.rpc('consultar_cliente_por_telefone', {
         p_restaurante_id: params.restauranteId,
@@ -3374,42 +3415,77 @@ export async function findCustomerByPhoneOnly(params: {
       }
     } catch {}
 
-    // 2. Consulta direta SELECT na tabela clientes
-    const { data, error } = await supabase
+    // 3. Tentar RPC consultar_pedidos_cliente_publico (já existente no banco) para recuperar nome do cliente
+    try {
+      const { data: rpcOrders, error: ordersErr } = await supabase.rpc('consultar_pedidos_cliente_publico', {
+        p_restaurante_id: params.restauranteId,
+        p_telefone: cleanPhone,
+      });
+
+      if (!ordersErr && rpcOrders && Array.isArray(rpcOrders) && rpcOrders.length > 0) {
+        const firstOrder = rpcOrders[0];
+        if (firstOrder && firstOrder.cliente_nome && firstOrder.cliente_nome.trim() !== '' && firstOrder.cliente_nome !== 'Cliente') {
+          return {
+            id: firstOrder.cliente_id || `found-${cleanPhone}`,
+            empresaId: firstOrder.empresa_id || '',
+            restauranteId: params.restauranteId,
+            nome: firstOrder.cliente_nome,
+            telefone: firstOrder.cliente_telefone || cleanPhone,
+            pontos: 0,
+            hasPassword: false,
+            totalPedidos: rpcOrders.length,
+            totalGasto: 0,
+            endereco_entrega: parseCustomerAddress(firstOrder.endereco_entrega),
+            enderecoEntrega: parseCustomerAddress(firstOrder.endereco_entrega),
+            createdAt: firstOrder.created_at || new Date().toISOString(),
+          };
+        }
+      }
+    } catch {}
+
+    // 4. Consulta direta SELECT na tabela clientes com ilike seguro (sem quebra de sintaxe PostgREST)
+    const last8 = cleanPhone.slice(-8);
+    const { data: directList, error: directErr } = await supabase
       .from('clientes')
       .select('id, empresa_id, restaurante_id, nome, telefone, email, documento, pontos_saldo, total_pedidos, total_gasto, has_password, endereco_entrega, created_at')
       .eq('restaurante_id', params.restauranteId)
-      .or(`telefone.eq.${cleanPhone},telefone.eq.${params.telefone}`)
+      .ilike('telefone', `%${last8}%`)
       .order('created_at', { ascending: true })
-      .limit(1)
-      .maybeSingle();
+      .limit(5);
 
-    if (error || !data) {
-      return null;
+    if (!directErr && directList && directList.length > 0) {
+      const matched = directList.find((c: any) => {
+        const cClean = String(c.telefone || '').replace(/\D/g, '');
+        return cClean === cleanPhone || (cClean.length >= 10 && cClean.slice(-8) === last8);
+      });
+
+      if (matched && matched.nome && matched.nome.trim() !== '') {
+        const parsedAddress = parseCustomerAddress(matched.endereco_entrega);
+        return {
+          id: matched.id,
+          empresaId: matched.empresa_id || '',
+          restauranteId: matched.restaurante_id || params.restauranteId,
+          nome: matched.nome || 'Cliente',
+          telefone: matched.telefone || cleanPhone,
+          email: matched.email || undefined,
+          documento: matched.documento || undefined,
+          pontos: Number(matched.pontos_saldo || 0),
+          pontos_saldo: Number(matched.pontos_saldo || 0),
+          pontos_fidelidade: Number(matched.pontos_saldo || 0),
+          hasPassword: Boolean(matched.has_password),
+          has_password: Boolean(matched.has_password),
+          totalPedidos: Number(matched.total_pedidos || 0),
+          total_pedidos: Number(matched.total_pedidos || 0),
+          totalGasto: Number(matched.total_gasto || 0),
+          total_gasto: Number(matched.total_gasto || 0),
+          endereco_entrega: parsedAddress,
+          enderecoEntrega: parsedAddress,
+          createdAt: matched.created_at || new Date().toISOString(),
+        };
+      }
     }
 
-    const parsedAddress = parseCustomerAddress(data.endereco_entrega);
-    return {
-      id: data.id,
-      empresaId: data.empresa_id || '',
-      restauranteId: data.restaurante_id || params.restauranteId,
-      nome: data.nome || 'Cliente',
-      telefone: data.telefone || cleanPhone,
-      email: data.email || undefined,
-      documento: data.documento || undefined,
-      pontos: Number(data.pontos_saldo || 0),
-      pontos_saldo: Number(data.pontos_saldo || 0),
-      pontos_fidelidade: Number(data.pontos_saldo || 0),
-      hasPassword: Boolean(data.has_password),
-      has_password: Boolean(data.has_password),
-      totalPedidos: Number(data.total_pedidos || 0),
-      total_pedidos: Number(data.total_pedidos || 0),
-      totalGasto: Number(data.total_gasto || 0),
-      total_gasto: Number(data.total_gasto || 0),
-      endereco_entrega: parsedAddress,
-      enderecoEntrega: parsedAddress,
-      createdAt: data.created_at || new Date().toISOString(),
-    };
+    return null;
   } catch (err) {
     console.warn('Aviso ao consultar cliente por telefone:', err);
     return null;
