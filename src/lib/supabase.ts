@@ -5615,6 +5615,7 @@ export async function updateRestauranteFcmToken(
 
 /**
  * Consulta todas as avaliações e resumo estatístico de um restaurante
+ * Executa consulta direta ao Supabase com fallback seguro
  */
 export async function fetchRestauranteAvaliacoes(restauranteId: string): Promise<{
   avaliacoes: Avaliacao[];
@@ -5628,11 +5629,105 @@ export async function fetchRestauranteAvaliacoes(restauranteId: string): Promise
   };
   config: AvaliacoesConfig;
 }> {
+  if (!restauranteId) {
+    return {
+      avaliacoes: [],
+      stats: {
+        media: 5.0,
+        total: 0,
+        distribuicao: { 5: 0, 4: 0, 3: 0, 2: 0, 1: 0 },
+        periodo: '30_dias',
+        periodoLabel: 'Últimos 30 dias',
+      },
+      config: {
+        avaliacoes_visiveis_cardapio: true,
+        avaliacoes_permitir_clientes: true,
+        avaliacoes_periodo_calculo: '30_dias',
+      },
+    };
+  }
+
+  // 1. Prioriza consulta direta ao Supabase (evita bloqueios de rota e SPA fallback)
+  if (isSupabaseConfigured && supabase) {
+    try {
+      const { data: revs, error: revsErr } = await supabase
+        .from('avaliacoes')
+        .select('*')
+        .eq('restaurante_id', restauranteId)
+        .order('created_at', { ascending: false });
+
+      if (revsErr) {
+        console.warn('[Avaliações Supabase] Aviso ao buscar avaliações:', revsErr.message);
+      }
+
+      const { data: rest } = await supabase
+        .from('restaurantes')
+        .select('avaliacoes_visiveis_cardapio, avaliacoes_permitir_clientes, avaliacoes_periodo_calculo, nota_media, total_avaliacoes')
+        .eq('id', restauranteId)
+        .maybeSingle();
+
+      const avaliacoes: Avaliacao[] = revs || [];
+      const config: AvaliacoesConfig = {
+        avaliacoes_visiveis_cardapio: rest?.avaliacoes_visiveis_cardapio ?? true,
+        avaliacoes_permitir_clientes: rest?.avaliacoes_permitir_clientes ?? true,
+        avaliacoes_periodo_calculo: (rest?.avaliacoes_periodo_calculo || '30_dias') as any,
+      };
+
+      // Distribuição de 1 a 5 estrelas
+      const distribuicao: Record<number, number> = { 5: 0, 4: 0, 3: 0, 2: 0, 1: 0 };
+      avaliacoes.forEach((a) => {
+        const nota = Math.min(5, Math.max(1, Math.round(Number(a.avaliacao || 5))));
+        distribuicao[nota] = (distribuicao[nota] || 0) + 1;
+      });
+
+      // Cálculo da nota média no período configurado
+      let days = 30;
+      if (config.avaliacoes_periodo_calculo === '60_dias') days = 60;
+      else if (config.avaliacoes_periodo_calculo === '90_dias') days = 90;
+
+      const cutoffDate = Date.now() - days * 24 * 60 * 60 * 1000;
+      const periodAvaliacoes = avaliacoes.filter(
+        (a) => new Date(a.created_at).getTime() >= cutoffDate
+      );
+
+      const targetList = periodAvaliacoes.length > 0 ? periodAvaliacoes : avaliacoes;
+      let computedMedia = 5.0;
+      if (targetList.length > 0) {
+        const sum = targetList.reduce((acc, cur) => acc + Number(cur.avaliacao || 0), 0);
+        computedMedia = Number((sum / targetList.length).toFixed(1));
+      } else if (rest?.nota_media) {
+        computedMedia = Number(Number(rest.nota_media).toFixed(1));
+      }
+
+      return {
+        avaliacoes,
+        stats: {
+          media: computedMedia,
+          total: avaliacoes.length,
+          totalPeriodo: periodAvaliacoes.length,
+          distribuicao,
+          periodo: config.avaliacoes_periodo_calculo,
+          periodoLabel:
+            config.avaliacoes_periodo_calculo === '60_dias'
+              ? 'Últimos 60 dias'
+              : config.avaliacoes_periodo_calculo === '90_dias'
+              ? 'Últimos 90 dias'
+              : 'Últimos 30 dias',
+        },
+        config,
+      };
+    } catch (dbErr) {
+      console.warn('[Avaliações Supabase Direct Error]:', dbErr);
+    }
+  }
+
+  // 2. Fallback via rota da API apenas se retornar JSON válido
   try {
     const res = await fetch(`/api/avaliacoes?restauranteId=${encodeURIComponent(restauranteId)}`);
-    if (res.ok) {
+    const contentType = res.headers.get('content-type') || '';
+    if (res.ok && contentType.includes('application/json')) {
       const data = await res.json();
-      if (data.success) {
+      if (data && data.success) {
         return {
           avaliacoes: data.avaliacoes || [],
           stats: data.stats || {
@@ -5650,51 +5745,7 @@ export async function fetchRestauranteAvaliacoes(restauranteId: string): Promise
         };
       }
     }
-  } catch (e) {
-    console.warn('Erro ao chamar /api/avaliacoes:', e);
-  }
-
-  // Fallback direto via Supabase se configurado
-  if (isSupabaseConfigured && supabase) {
-    try {
-      const { data: revs } = await supabase
-        .from('avaliacoes')
-        .select('*')
-        .eq('restaurante_id', restauranteId)
-        .order('created_at', { ascending: false });
-
-      const { data: rest } = await supabase
-        .from('restaurantes')
-        .select('avaliacoes_visiveis_cardapio, avaliacoes_permitir_clientes, avaliacoes_periodo_calculo, nota_media, total_avaliacoes')
-        .eq('id', restauranteId)
-        .maybeSingle();
-
-      const avaliacoes: Avaliacao[] = revs || [];
-      const dist: Record<number, number> = { 5: 0, 4: 0, 3: 0, 2: 0, 1: 0 };
-      avaliacoes.forEach((a) => {
-        const n = Math.min(5, Math.max(1, Math.round(Number(a.avaliacao || 5))));
-        dist[n] = (dist[n] || 0) + 1;
-      });
-
-      return {
-        avaliacoes,
-        stats: {
-          media: Number(rest?.nota_media ?? 5.0),
-          total: Number(rest?.total_avaliacoes ?? avaliacoes.length),
-          distribuicao: dist,
-          periodo: rest?.avaliacoes_periodo_calculo || '30_dias',
-          periodoLabel: rest?.avaliacoes_periodo_calculo === '60_dias' ? 'Últimos 60 dias' : rest?.avaliacoes_periodo_calculo === '90_dias' ? 'Últimos 90 dias' : 'Últimos 30 dias',
-        },
-        config: {
-          avaliacoes_visiveis_cardapio: rest?.avaliacoes_visiveis_cardapio ?? true,
-          avaliacoes_permitir_clientes: rest?.avaliacoes_permitir_clientes ?? true,
-          avaliacoes_periodo_calculo: rest?.avaliacoes_periodo_calculo || '30_dias',
-        },
-      };
-    } catch (dbErr) {
-      console.warn('Erro no fallback do Supabase para avaliações:', dbErr);
-    }
-  }
+  } catch {}
 
   return {
     avaliacoes: [],
@@ -5715,6 +5766,7 @@ export async function fetchRestauranteAvaliacoes(restauranteId: string): Promise
 
 /**
  * Envia uma avaliação de pedido pelo cliente
+ * Insere diretamente na tabela public.avaliacoes com recálculo automático da nota
  */
 export async function submitClienteAvaliacao(payload: {
   restauranteId: string;
@@ -5725,6 +5777,119 @@ export async function submitClienteAvaliacao(payload: {
   clienteNome?: string;
   clienteTelefone?: string;
 }): Promise<{ success: boolean; error?: string; nota_media?: number; total_avaliacoes?: number }> {
+  if (!payload.restauranteId) {
+    return { success: false, error: 'Restaurante não informado.' };
+  }
+
+  const nota = parseInt(String(payload.avaliacao), 10);
+  if (isNaN(nota) || nota < 1 || nota > 5) {
+    return { success: false, error: 'Nota deve ser entre 1 e 5 estrelas.' };
+  }
+
+  // 1. Tentar inserção direta no Supabase
+  if (isSupabaseConfigured && supabase) {
+    try {
+      // Checa se o restaurante permite avaliações e busca empresa_id
+      const { data: rest, error: restErr } = await supabase
+        .from('restaurantes')
+        .select('id, empresa_id, avaliacoes_permitir_clientes, avaliacoes_periodo_calculo')
+        .eq('id', payload.restauranteId)
+        .maybeSingle();
+
+      if (restErr || !rest) {
+        return { success: false, error: 'Restaurante não encontrado.' };
+      }
+
+      if (rest.avaliacoes_permitir_clientes === false) {
+        return { success: false, error: 'As avaliações estão desativadas para este restaurante no momento.' };
+      }
+
+      const empresaId = rest.empresa_id;
+
+      // Se possui pedidoId, checar se já foi avaliado
+      if (payload.pedidoId) {
+        const { data: existingReview } = await supabase
+          .from('avaliacoes')
+          .select('id')
+          .eq('pedido_id', payload.pedidoId)
+          .maybeSingle();
+
+        if (existingReview) {
+          return { success: false, error: 'Este pedido já foi avaliado anteriormente. Obrigado!' };
+        }
+      }
+
+      const insertPayload = {
+        empresa_id: empresaId,
+        restaurante_id: payload.restauranteId,
+        cliente_id: payload.clienteId || null,
+        pedido_id: payload.pedidoId || null,
+        avaliacao: nota,
+        comentario: payload.comentario ? payload.comentario.trim() : null,
+        cliente_nome: payload.clienteNome ? payload.clienteNome.trim() : 'Cliente',
+        cliente_telefone: payload.clienteTelefone ? payload.clienteTelefone.replace(/\D/g, '') : null,
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+      };
+
+      const { data: inserted, error: insertErr } = await supabase
+        .from('avaliacoes')
+        .insert([insertPayload])
+        .select()
+        .single();
+
+      if (insertErr) {
+        console.error('[Supabase Avaliação Insert Error]:', insertErr);
+      } else {
+        // Recalcular nota média
+        let novaMedia = nota;
+        let novoTotal = 1;
+
+        try {
+          const { data: rpcRes } = await supabase.rpc('recalcular_nota_restaurante', {
+            p_restaurante_id: payload.restauranteId,
+          });
+          if (rpcRes && rpcRes.length > 0) {
+            novaMedia = Number(rpcRes[0].nova_nota_media);
+            novoTotal = Number(rpcRes[0].novo_total_avaliacoes);
+          }
+        } catch {
+          // Fallback de recálculo em JS
+          try {
+            const { data: allRevs } = await supabase
+              .from('avaliacoes')
+              .select('avaliacao')
+              .eq('restaurante_id', payload.restauranteId);
+
+            if (allRevs && allRevs.length > 0) {
+              const sum = allRevs.reduce((acc, c) => acc + Number(c.avaliacao || 0), 0);
+              novaMedia = Number((sum / allRevs.length).toFixed(1));
+              novoTotal = allRevs.length;
+
+              await supabase
+                .from('restaurantes')
+                .update({
+                  nota_media: novaMedia,
+                  total_avaliacoes: novoTotal,
+                  updated_at: new Date().toISOString(),
+                })
+                .eq('id', payload.restauranteId);
+            }
+          } catch {}
+        }
+
+        return {
+          success: true,
+          nota_media: novaMedia,
+          total_avaliacoes: novoTotal,
+        };
+      }
+    } catch (e: any) {
+      console.warn('[Avaliação Supabase Direct Error]:', e);
+    }
+  }
+
+  // 2. Fallback via API backend (com verificação rigorosa de content-type)
   try {
     const res = await fetch('/api/public/avaliacoes', {
       method: 'POST',
@@ -5732,20 +5897,24 @@ export async function submitClienteAvaliacao(payload: {
       body: JSON.stringify(payload),
     });
 
-    const data = await res.json();
-    if (!res.ok || !data.success) {
-      return { success: false, error: data?.error || 'Não foi possível registrar sua avaliação.' };
+    const contentType = res.headers.get('content-type') || '';
+    if (contentType.includes('application/json')) {
+      const data = await res.json();
+      if (res.ok && data.success) {
+        return {
+          success: true,
+          nota_media: data.nota_media,
+          total_avaliacoes: data.total_avaliacoes,
+        };
+      } else if (data?.error) {
+        return { success: false, error: data.error };
+      }
     }
-
-    return {
-      success: true,
-      nota_media: data.nota_media,
-      total_avaliacoes: data.total_avaliacoes,
-    };
   } catch (err: any) {
-    console.error('Erro ao enviar avaliação:', err);
-    return { success: false, error: err?.message || 'Falha na conexão ao enviar avaliação.' };
+    console.error('Erro na chamada da API de avaliação:', err);
   }
+
+  return { success: false, error: 'Não foi possível registrar sua avaliação. Tente novamente.' };
 }
 
 /**
@@ -5755,6 +5924,40 @@ export async function updateRestauranteAvaliacoesConfig(
   restauranteId: string,
   config: AvaliacoesConfig
 ): Promise<{ success: boolean; error?: string; restaurante?: any }> {
+  if (!restauranteId) {
+    return { success: false, error: 'Restaurante ID não informado.' };
+  }
+
+  // 1. Tenta atualizar direto pelo cliente Supabase
+  if (isSupabaseConfigured && supabase) {
+    try {
+      const updateData = {
+        avaliacoes_visiveis_cardapio: Boolean(config.avaliacoes_visiveis_cardapio),
+        avaliacoes_permitir_clientes: Boolean(config.avaliacoes_permitir_clientes),
+        avaliacoes_periodo_calculo: config.avaliacoes_periodo_calculo || '30_dias',
+        updated_at: new Date().toISOString(),
+      };
+
+      const { data: updated, error: updateErr } = await supabase
+        .from('restaurantes')
+        .update(updateData)
+        .eq('id', restauranteId)
+        .select('id, avaliacoes_visiveis_cardapio, avaliacoes_permitir_clientes, avaliacoes_periodo_calculo, nota_media, total_avaliacoes')
+        .maybeSingle();
+
+      if (!updateErr && updated) {
+        try {
+          await supabase.rpc('recalcular_nota_restaurante', { p_restaurante_id: restauranteId });
+        } catch {}
+
+        return { success: true, restaurante: updated };
+      }
+    } catch (e) {
+      console.warn('[Update Config Supabase Direct Error]:', e);
+    }
+  }
+
+  // 2. Fallback via API backend (com verificação rigorosa de content-type)
   try {
     const res = await fetch('/api/admin/avaliacoes-config', {
       method: 'PUT',
@@ -5765,15 +5968,19 @@ export async function updateRestauranteAvaliacoesConfig(
       }),
     });
 
-    const data = await res.json();
-    if (!res.ok || !data.success) {
-      return { success: false, error: data?.error || 'Erro ao salvar configurações de avaliação.' };
+    const contentType = res.headers.get('content-type') || '';
+    if (contentType.includes('application/json')) {
+      const data = await res.json();
+      if (res.ok && data.success) {
+        return { success: true, restaurante: data.restaurante };
+      }
+      return { success: false, error: data?.error || 'Erro ao salvar configurações.' };
     }
-
-    return { success: true, restaurante: data.restaurante };
   } catch (err: any) {
-    console.error('Erro ao salvar configurações de avaliação:', err);
-    return { success: false, error: err?.message || 'Falha na conexão ao salvar configurações.' };
+    console.error('Erro na chamada da API admin config:', err);
   }
+
+  return { success: false, error: 'Falha ao salvar configurações de avaliação.' };
 }
+
 
