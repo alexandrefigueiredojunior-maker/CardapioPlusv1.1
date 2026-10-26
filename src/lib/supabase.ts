@@ -164,6 +164,144 @@ export async function logoutUser() {
 }
 
 /**
+ * Solicita o envio de código OTP de recuperação de senha por e-mail no Supabase
+ */
+export async function requestPasswordResetCode(email: string): Promise<{
+  success: boolean;
+  error?: string;
+  retryAfterSeconds?: number;
+  alreadySentRecently?: boolean;
+}> {
+  if (!supabase) {
+    throw new Error('Supabase não configurado. Verifique as credenciais no arquivo .env.');
+  }
+
+  const cleanEmail = email.trim().toLowerCase();
+  try {
+    const { error } = await supabase.auth.resetPasswordForEmail(cleanEmail);
+    if (error) {
+      console.warn('[requestPasswordResetCode] Supabase aviso/erro:', error.message);
+      let msg = error.message || '';
+      const secondsMatch = msg.match(/after (\d+) seconds?/i);
+      const retryAfter = secondsMatch ? parseInt(secondsMatch[1], 10) : 15;
+
+      if (
+        msg.includes('security purposes') ||
+        msg.includes('only request this after') ||
+        msg.includes('rate limit') ||
+        msg.includes('Too many requests') ||
+        (error as any)?.status === 429
+      ) {
+        return {
+          success: false,
+          error: `Por segurança, aguarde ${retryAfter} segundo${retryAfter > 1 ? 's' : ''} antes de solicitar outro código.`,
+          retryAfterSeconds: retryAfter,
+          alreadySentRecently: true,
+        };
+      } else if (msg.includes('User not found')) {
+        return { success: false, error: 'Nenhum usuário cadastrado com este e-mail.' };
+      }
+      return { success: false, error: msg };
+    }
+    return { success: true, retryAfterSeconds: 60 };
+  } catch (err: any) {
+    console.warn('[requestPasswordResetCode] Exceção capturada:', err);
+    let msg = err?.message || 'Falha ao solicitar código de recuperação.';
+    const secondsMatch = msg.match(/after (\d+) seconds?/i);
+    const retryAfter = secondsMatch ? parseInt(secondsMatch[1], 10) : 15;
+
+    if (
+      msg.includes('security purposes') ||
+      msg.includes('only request this after') ||
+      msg.includes('rate limit')
+    ) {
+      return {
+        success: false,
+        error: `Por segurança, aguarde ${retryAfter} segundo${retryAfter > 1 ? 's' : ''} antes de solicitar outro código.`,
+        retryAfterSeconds: retryAfter,
+        alreadySentRecently: true,
+      };
+    }
+    return { success: false, error: msg };
+  }
+}
+
+/**
+ * Valida o código OTP de recuperação recebido por e-mail e atualiza a senha no Supabase
+ */
+export async function resetPasswordWithCode(
+  email: string,
+  code: string,
+  newPassword: string
+): Promise<{ success: boolean; error?: string }> {
+  if (!supabase) {
+    throw new Error('Supabase não configurado.');
+  }
+
+  const cleanEmail = email.trim().toLowerCase();
+  const cleanCode = code.trim().replace(/\s/g, '');
+
+  if (!cleanEmail) {
+    return { success: false, error: 'E-mail não informado.' };
+  }
+
+  if (!cleanCode) {
+    return { success: false, error: 'Por favor, digite o código de 6 dígitos recebido por e-mail.' };
+  }
+
+  if (newPassword.length < 6) {
+    return { success: false, error: 'A nova senha deve ter pelo menos 6 caracteres.' };
+  }
+
+  try {
+    // 1. Tenta verificar OTP com tipo 'recovery'
+    let verifyResult = await supabase.auth.verifyOtp({
+      email: cleanEmail,
+      token: cleanCode,
+      type: 'recovery',
+    });
+
+    // Se falhar como 'recovery', tenta fallback como 'email'
+    if (verifyResult.error) {
+      const fallbackResult = await supabase.auth.verifyOtp({
+        email: cleanEmail,
+        token: cleanCode,
+        type: 'email',
+      });
+      if (!fallbackResult.error) {
+        verifyResult = fallbackResult;
+      }
+    }
+
+    if (verifyResult.error) {
+      console.error('[resetPasswordWithCode] Erro verifyOtp:', verifyResult.error);
+      let msg = verifyResult.error.message;
+      if (msg.includes('Token has expired') || msg.includes('expired') || (verifyResult.error as any).code === 'otp_expired') {
+        msg = 'O código informado expirou ou é inválido. Solicite um novo código.';
+      } else if (msg.includes('invalid') || msg.includes('Token')) {
+        msg = 'Código de verificação incorreto. Confira os números recebidos no seu e-mail.';
+      }
+      return { success: false, error: msg };
+    }
+
+    // 2. Com a sessão estabelecida pela verificação do token, atualiza a senha
+    const { error: updateError } = await supabase.auth.updateUser({
+      password: newPassword,
+    });
+
+    if (updateError) {
+      console.error('[resetPasswordWithCode] Erro updateUser:', updateError);
+      return { success: false, error: updateError.message || 'Falha ao gravar a nova senha.' };
+    }
+
+    return { success: true };
+  } catch (err: any) {
+    console.error('[resetPasswordWithCode] Exceção:', err);
+    return { success: false, error: err?.message || 'Falha ao redefinir senha com o código.' };
+  }
+}
+
+/**
  * Obtém a sessão completa do usuário autenticado:
  * 1. Obter authUser do Supabase Auth
  * 2. Buscar vínculo ativo em public.usuarios_empresas
