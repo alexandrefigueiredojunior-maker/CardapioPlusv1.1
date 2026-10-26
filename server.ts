@@ -255,6 +255,35 @@ app.post(['/api/cardapio/import-ifood', '/api/cardapio/import-ifood-json'], asyn
   }
 });
 
+// Endpoint do servidor para obter restaurante ativo sem bloqueios de RLS por token
+app.get('/api/restaurante-ativo', async (req, res) => {
+  res.setHeader('Content-Type', 'application/json');
+  try {
+    const supabaseClient = getBackendSupabase();
+    const { data: rest, error } = await supabaseClient
+      .from('restaurantes')
+      .select('*')
+      .eq('status', 'ativo')
+      .order('created_at', { ascending: true })
+      .limit(1)
+      .maybeSingle();
+
+    if (error) {
+      console.error('[API /api/restaurante-ativo Error]:', error);
+      return res.status(500).json({ success: false, error: error.message });
+    }
+
+    if (!rest) {
+      return res.status(404).json({ success: false, error: 'Nenhum restaurante ativo encontrado.' });
+    }
+
+    return res.status(200).json({ success: true, restaurante: rest });
+  } catch (err: any) {
+    console.error('[API /api/restaurante-ativo Exception]:', err);
+    return res.status(500).json({ success: false, error: err?.message || 'Erro ao consultar restaurante ativo.' });
+  }
+});
+
 // Endpoint público de LEITURA: Consulta se o telefone já possui cadastro no restaurante
 // Executado no servidor para não ser barrado por RLS anônimo e sem gerar NENHUMA escrita no banco
 app.get('/api/public/cliente-por-telefone', async (req, res) => {

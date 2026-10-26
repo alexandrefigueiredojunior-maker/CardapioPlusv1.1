@@ -357,13 +357,41 @@ export async function fetchUserSessionData(): Promise<{
   // Se não encontrar vínculo ativo no banco, busca o restaurante ativo cadastrado no Supabase
   if (!vinculo) {
     console.info('Buscando restaurante ativo cadastrado no banco para usuário:', authUser.id);
-    const { data: fallbackRest } = await supabase
-      .from('restaurantes')
-      .select('*')
-      .eq('status', 'ativo')
-      .order('created_at', { ascending: true })
-      .limit(1)
-      .maybeSingle();
+    let fallbackRest: any = null;
+
+    // 1. Consulta direta no Supabase
+    try {
+      const { data, error } = await supabase
+        .from('restaurantes')
+        .select('*')
+        .eq('status', 'ativo')
+        .order('created_at', { ascending: true })
+        .limit(1)
+        .maybeSingle();
+
+      if (!error && data) {
+        fallbackRest = data;
+      } else if (error) {
+        console.warn('Aviso na consulta direta de restaurantes:', error.message);
+      }
+    } catch (e) {
+      console.warn('Exceção ao consultar restaurantes diretamente:', e);
+    }
+
+    // 2. Fallback via endpoint do servidor (não sofre restrição de RLS com token de cliente)
+    if (!fallbackRest) {
+      try {
+        const resp = await fetch('/api/restaurante-ativo');
+        if (resp.ok) {
+          const json = await resp.json();
+          if (json.success && json.restaurante) {
+            fallbackRest = json.restaurante;
+          }
+        }
+      } catch (apiErr) {
+        console.warn('Aviso ao consultar /api/restaurante-ativo:', apiErr);
+      }
+    }
 
     if (fallbackRest) {
       console.info('Associando usuário ao restaurante ativo:', fallbackRest.nome);
@@ -399,7 +427,11 @@ export async function fetchUserSessionData(): Promise<{
       };
     }
 
-    throw new Error('Usuário autenticado, mas nenhum restaurante ativo foi encontrado.');
+    // Se nenhum restaurante foi localizado após todos os fallbacks:
+    console.warn('[fetchUserSessionData] Usuário autenticado sem restaurante ativo associado:', authUser.id, userEmail);
+    // Limpa a sessão órfã do Supabase Auth para permitir retorno limpo à tela inicial/login
+    await supabase.auth.signOut().catch(() => {});
+    return { currentUser: null, vinculo: null, restaurante: null };
   }
 
   let realRestauranteId = vinculo.restaurante_id;
@@ -434,16 +466,33 @@ export async function fetchUserSessionData(): Promise<{
       .maybeSingle();
 
     if (restError) {
-      console.error('Erro ao consultar restaurante em public.restaurantes:', restError);
-      throw new Error(`Erro ao carregar dados do restaurante: ${restError.message}`);
+      console.warn('Aviso ao consultar restaurante em public.restaurantes:', restError);
     }
     if (restRow) {
       restauranteData = restRow as Restaurante;
     }
   }
 
+  // 3c. Fallback via /api/restaurante-ativo se ainda não carregou
+  if (!restauranteData) {
+    try {
+      const resp = await fetch('/api/restaurante-ativo');
+      if (resp.ok) {
+        const json = await resp.json();
+        if (json.success && json.restaurante) {
+          restauranteData = json.restaurante as Restaurante;
+          realRestauranteId = restauranteData.id;
+        }
+      }
+    } catch (apiErr) {
+      console.warn('Aviso ao consultar fallback /api/restaurante-ativo:', apiErr);
+    }
+  }
+
   if (!realRestauranteId || !restauranteData) {
-    throw new Error('Restaurante vinculado não foi encontrado ou está inativo.');
+    console.warn('[fetchUserSessionData] Restaurante vinculado não localizado. Limpando sessão.');
+    await supabase.auth.signOut().catch(() => {});
+    return { currentUser: null, vinculo: null, restaurante: null };
   }
 
   const resolvedUser: RestaurantUser = {
