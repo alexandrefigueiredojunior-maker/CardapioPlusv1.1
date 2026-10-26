@@ -8,9 +8,18 @@ import {
   Eye,
   Type,
   Layers,
+  Monitor,
+  Copy,
+  ExternalLink,
+  ShieldCheck,
+  Sparkles,
+  Terminal,
+  Download,
+  Info,
 } from 'lucide-react';
 import { usePrinter } from '../../context/PrinterContext';
 import { useRestaurant } from '../../context/RestaurantContext';
+import { usePWAInstall } from '../../hooks/usePWAInstall';
 import {
   PaperWidthType,
   FontSizeOption,
@@ -33,6 +42,14 @@ export const ImpressoraTab: React.FC = () => {
     isPrinting,
     playTestBeep,
   } = usePrinter();
+  const { isInstallable, isInstalled, promptInstall } = usePWAInstall();
+  const [copiedParam, setCopiedParam] = useState(false);
+
+  const copyKioskParam = () => {
+    navigator.clipboard.writeText('--kiosk-printing');
+    setCopiedParam(true);
+    setTimeout(() => setCopiedParam(false), 2500);
+  };
 
   // Local state for editing
   const [formData, setFormData] = useState<PrinterConfig>({ ...config });
@@ -197,6 +214,130 @@ export const ImpressoraTab: React.FC = () => {
                 <span>Testar som do bipe</span>
               </button>
             </div>
+          </div>
+
+          {/* Card: Modo Impressão Silenciosa no Windows (PWA Standalone) */}
+          <div className="bg-gradient-to-br from-stone-900 to-stone-950 text-white rounded-2xl border border-stone-850 p-5 sm:p-6 shadow-md space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-stone-800">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-orange-600/20 border border-orange-500/30 flex items-center justify-center text-orange-400 font-bold flex-shrink-0">
+                  <Monitor className="w-5 h-5" />
+                </div>
+                <div>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <h3 className="text-sm font-bold text-white">
+                      Modo Impressão Silenciosa no Windows
+                    </h3>
+                    <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-orange-500/20 text-orange-400 border border-orange-500/30">
+                      PWA Desktop
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-stone-400 mt-0.5">
+                    Imprime automaticamente e direto na impressora padrão sem abrir tela de diálogo
+                  </p>
+                </div>
+              </div>
+
+              {/* Status indicator */}
+              <div className="flex items-center gap-1.5 self-start sm:self-auto">
+                {isInstalled ? (
+                  <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-bold bg-emerald-950/80 text-emerald-400 border border-emerald-800/80">
+                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
+                    App Standalone Ativo
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-bold bg-amber-950/80 text-amber-300 border border-amber-800/80">
+                    <Info className="w-3.5 h-3.5 text-amber-400" />
+                    Navegador Web
+                  </span>
+                )}
+              </div>
+            </div>
+
+            {/* Step-by-step instructions */}
+            <div className="bg-stone-800/50 rounded-xl p-3.5 border border-stone-700/60 space-y-3">
+              <div className="text-xs text-stone-300 leading-relaxed">
+                Para que o Windows imprima <strong>diretamente e em silêncio</strong> na sua impressora térmica assim que o pedido chegar, instale o Gestor de Pedidos na Área de Trabalho e ative a flag silenciosa do Windows no atalho:
+              </div>
+
+              <div className="space-y-2.5 text-xs text-stone-300">
+                <div className="flex items-start gap-2">
+                  <span className="w-5 h-5 rounded-full bg-orange-500/20 text-orange-400 border border-orange-500/30 text-[10px] font-bold flex items-center justify-center flex-shrink-0 mt-0.5">
+                    1
+                  </span>
+                  <div>
+                    <strong>Instale o PWA no Windows:</strong> Clique no botão abaixo ou no ícone de instalar na barra do navegador (Chrome ou Edge).
+                  </div>
+                </div>
+
+                <div className="flex items-start gap-2">
+                  <span className="w-5 h-5 rounded-full bg-orange-500/20 text-orange-400 border border-orange-500/30 text-[10px] font-bold flex items-center justify-center flex-shrink-0 mt-0.5">
+                    2
+                  </span>
+                  <div>
+                    <strong>Atalho na Área de Trabalho:</strong> Clique com o botão direito no atalho criado do <strong>Gestor de Pedidos</strong> e clique em <em>Propriedades</em>.
+                  </div>
+                </div>
+
+                <div className="flex items-start gap-2">
+                  <span className="w-5 h-5 rounded-full bg-orange-500/20 text-orange-400 border border-orange-500/30 text-[10px] font-bold flex items-center justify-center flex-shrink-0 mt-0.5">
+                    3
+                  </span>
+                  <div>
+                    <strong>Adicionar flag silenciosa:</strong> No campo <strong>Destino</strong>, vá até o fim da linha, dê um espaço e adicione <code className="px-1.5 py-0.5 rounded bg-stone-950 text-orange-400 font-mono text-[11px] font-bold">--kiosk-printing</code>
+                  </div>
+                </div>
+              </div>
+
+              {/* Action buttons & parameter copy */}
+              <div className="pt-2 flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 flex-wrap">
+                {isInstallable && !isInstalled && (
+                  <button
+                    type="button"
+                    onClick={promptInstall}
+                    className="inline-flex items-center justify-center gap-2 px-3.5 py-2 rounded-xl text-xs font-bold text-white bg-orange-600 hover:bg-orange-500 shadow-sm transition-all cursor-pointer active:scale-95"
+                  >
+                    <Download className="w-4 h-4 text-white" />
+                    <span>Instalar Gestor de Pedidos no Windows</span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={copyKioskParam}
+                  className="inline-flex items-center justify-center gap-2 px-3.5 py-2 rounded-xl text-xs font-mono font-bold bg-stone-900 hover:bg-stone-950 text-stone-200 border border-stone-700 transition-all cursor-pointer"
+                >
+                  {copiedParam ? (
+                    <>
+                      <Check className="w-3.5 h-3.5 text-emerald-400" />
+                      <span className="text-emerald-400 font-sans">Copiado para Área de Transferência!</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-3.5 h-3.5 text-orange-400" />
+                      <span>Copiar: --kiosk-printing</span>
+                    </>
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => printTestTicket(formData)}
+                  disabled={isPrinting}
+                  className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold bg-stone-700/60 hover:bg-stone-700 text-stone-200 transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  <Printer className="w-3.5 h-3.5 text-orange-400" />
+                  <span>{isPrinting ? 'Imprimindo...' : 'Testar Impressão'}</span>
+                </button>
+              </div>
+            </div>
+
+            <p className="text-[11px] text-stone-400 flex items-center gap-1.5">
+              <ShieldCheck className="w-3.5 h-3.5 text-emerald-400 flex-shrink-0" />
+              <span>
+                A impressão obedece rigorosamente a largura da bobina (80mm/58mm), tamanho de letra, vias e corte configurados abaixo.
+              </span>
+            </p>
           </div>
 
           {/* Card 2: Proporções de Tamanho do Papel */}

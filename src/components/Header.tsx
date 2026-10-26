@@ -1,5 +1,6 @@
 import React from 'react';
 import { Search, Plus, Menu, DoorClosed, DoorOpen, Loader2, Printer } from 'lucide-react';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface HeaderProps {
   title?: string;
@@ -162,6 +163,9 @@ export const Header: React.FC<HeaderProps> = ({
             </span>
           </button>
         )}
+
+        {/* Botão Instalar App no Windows (PWA) */}
+        <PWAInstallButton variant="header" />
 
         {/* Novo Pedido Button */}
         <button

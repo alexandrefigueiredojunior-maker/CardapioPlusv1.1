@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="pwa-bg-grad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#f97316"/>
+      <stop offset="100%" stop-color="#c2410c"/>
+    </linearGradient>
+    <filter id="pwa-shadow" x="-10%" y="-10%" width="120%" height="120%">
+      <feDropShadow dx="0" dy="12" stdDeviation="16" flood-color="#000000" flood-opacity="0.3"/>
+    </filter>
+  </defs>
+
+  <!-- Background Rounded Squircle -->
+  <rect x="24" y="24" width="464" height="464" rx="108" fill="url(#pwa-bg-grad)"/>
+
+  <!-- Printer Body / Order Paper Ticket -->
+  <g filter="url(#pwa-shadow)">
+    <!-- Main Ticket Body -->
+    <path d="M148 110 C148 98 158 88 170 88 L342 88 C354 88 364 98 364 110 L364 394 L340 376 L316 394 L292 376 L268 394 L244 376 L220 394 L196 376 L172 394 L148 376 Z" fill="#ffffff"/>
+
+    <!-- Header bar on ticket -->
+    <rect x="176" y="126" width="160" height="20" rx="6" fill="#ea580c"/>
+
+    <!-- Order Lines -->
+    <rect x="176" y="168" width="160" height="12" rx="4" fill="#cbd5e1"/>
+    <rect x="176" y="196" width="115" height="12" rx="4" fill="#cbd5e1"/>
+    <rect x="176" y="224" width="140" height="12" rx="4" fill="#cbd5e1"/>
+
+    <!-- Divider line -->
+    <line x1="176" y1="256" x2="336" y2="256" stroke="#e2e8f0" stroke-width="4" stroke-dasharray="8 6"/>
+
+    <!-- Order Number Badge -->
+    <rect x="176" y="276" width="90" height="34" rx="8" fill="#fef3c7"/>
+    <text x="221" y="300" font-family="system-ui, sans-serif" font-size="19" font-weight="900" fill="#b45309" text-anchor="middle">#PEDIDO</text>
+
+    <!-- Price / Total Tag -->
+    <rect x="176" y="324" width="160" height="14" rx="4" fill="#ea580c"/>
+  </g>
+
+  <!-- Printer Slot / Top Status Indicator -->
+  <circle cx="256" cy="56" r="8" fill="#ffffff" opacity="0.8"/>
+  <circle cx="280" cy="56" r="4" fill="#22c55e"/>
+</svg>

@@ -3,10 +3,18 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>MenuJunior - Sistema de Gestão de Pedidos e Cardápio</title>
-    <meta name="description" content="Sistema de gestão, fluxo operacional de pedidos e cardápio digital para restaurantes." />
-    <meta property="og:title" content="MenuJunior - Gestão de Pedidos e Cardápio" />
-    <meta property="og:description" content="Sistema de gestão, fluxo operacional de pedidos e cardápio digital para restaurantes." />
+    <title>Gestor de Pedidos - Sistema de Gestão e Cardápio</title>
+    <meta name="description" content="Sistema de gestão de pedidos de delivery e impressão automática para restaurantes." />
+    <meta property="og:title" content="Gestor de Pedidos" />
+    <meta property="og:description" content="Sistema de gestão de pedidos de delivery e impressão automática para restaurantes." />
+    <meta name="theme-color" content="#ea580c" />
+    <meta name="application-name" content="Gestor de Pedidos" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="Gestor de Pedidos" />
+    <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="manifest" href="/manifest.json" />
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
@@ -14,6 +22,20 @@
   <body class="font-sans antialiased bg-stone-50 text-stone-900 selection:bg-orange-500/20 selection:text-orange-950">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
+    <script>
+      if ('serviceWorker' in navigator) {
+        window.addEventListener('load', () => {
+          navigator.serviceWorker
+            .register('/sw.js')
+            .then((reg) => {
+              console.log('[PWA] Service Worker registrado com sucesso:', reg.scope);
+            })
+            .catch((err) => {
+              console.warn('[PWA] Falha ao registrar Service Worker:', err);
+            });
+        });
+      }
+    </script>
   </body>
 </html>
 
