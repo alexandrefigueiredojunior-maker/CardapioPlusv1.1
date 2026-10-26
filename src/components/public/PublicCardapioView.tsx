@@ -875,9 +875,9 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
     }
   }, [restaurante?.id, restaurante?.empresa_id, customerName]);
 
-  // Carregar extrato de pontos de fidelidade do cliente no restaurante
+  // Carregar extrato de pontos de fidelidade do cliente no restaurante (apenas se autenticado com senha)
   const loadCustomerPontosHistory = useCallback(async () => {
-    if (!restaurante?.id || !customerProfile?.id) return;
+    if (!restaurante?.id || !customerProfile?.id || !isCustomerAuthenticated) return;
     setIsLoadingPontosHistorico(true);
     try {
       const history = await fetchCustomerPontosHistorico(
@@ -907,7 +907,7 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
     } finally {
       setIsLoadingPontosHistorico(false);
     }
-  }, [restaurante?.id, customerProfile?.id, customerPhone, customerProfile?.telefone]);
+  }, [restaurante?.id, customerProfile?.id, customerPhone, customerProfile?.telefone, isCustomerAuthenticated]);
 
   // Carregar pedidos do cliente ao acessar a aba 'pedidos'
   const loadCustomerOrdersList = useCallback(async (phoneToSearch?: string, explicitClienteId?: string | null) => {
@@ -1247,10 +1247,27 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
     }
   }, [restaurante?.id]);
 
-  // Resgate de Recompensa de Fidelidade com Pontos
+  // Resgate de Recompensa de Fidelidade com Pontos (Obrigatório Autenticação com Senha)
   const handleRedeemReward = async (recompensaOrId: RecompensaFidelidade | string) => {
-    if (!restaurante?.id || !customerProfile?.id) {
-      setRedeemRewardMessage({ type: 'error', text: 'Identifique-se com seu telefone para resgatar recompensas.' });
+    if (!restaurante?.id) {
+      setRedeemRewardMessage({ type: 'error', text: 'Restaurante não identificado.' });
+      return;
+    }
+
+    // REGRA DE SEGURANÇA (Opção 2): Exige autenticação com senha para resgatar
+    if (!isCustomerAuthenticated || !customerProfile?.id) {
+      const hasPwd = Boolean(customerProfile?.has_password || customerProfile?.hasPassword);
+      setRedeemRewardMessage({
+        type: 'error',
+        text: hasPwd
+          ? 'Você precisa entrar com sua senha para desbloquear e resgatar recompensas.'
+          : 'Cadastre uma senha de acesso para proteger sua conta e resgatar recompensas.',
+      });
+      if (hasPwd) {
+        setIsLoginPasswordModalOpen(true);
+      } else {
+        setIsCreatePasswordModalOpen(true);
+      }
       return;
     }
 
@@ -1338,6 +1355,17 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
 
   // Alternar o uso de uma recompensa resgatada no pedido atual (sem perdê-la da carteira)
   const handleToggleRedeemedReward = (recompensa: RecompensaFidelidade) => {
+    // Exige autenticação para aplicar recompensa resgatada
+    if (!isCustomerAuthenticated) {
+      const hasPwd = Boolean(customerProfile?.has_password || customerProfile?.hasPassword);
+      if (hasPwd) {
+        setIsLoginPasswordModalOpen(true);
+      } else {
+        setIsCreatePasswordModalOpen(true);
+      }
+      return;
+    }
+
     if (appliedReward?.recompensa.id === recompensa.id) {
       // Desmarca do pedido, mantendo na carteira de recompensas resgatadas
       handleRemoveReward();
@@ -2356,13 +2384,15 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
     );
   }
 
-  // Saldo de pontos seguro consolidando perfil, histórico e storage para nunca piscar ou zerar
-  const currentFidelidadePoints = Math.max(
-    customerProfile?.pontos_fidelidade ?? 0,
-    customerProfile?.pontos_saldo ?? 0,
-    customerProfile?.pontos ?? 0,
-    pontosHistorico.reduce((sum, h) => sum + Number(h.pontos || 0), 0)
-  );
+  // Saldo de pontos seguro: somente acessível se o cliente estiver autenticado com sua senha (Opção 2)
+  const currentFidelidadePoints = isCustomerAuthenticated
+    ? Math.max(
+        customerProfile?.pontos_fidelidade ?? 0,
+        customerProfile?.pontos_saldo ?? 0,
+        customerProfile?.pontos ?? 0,
+        pontosHistorico.reduce((sum, h) => sum + Number(h.pontos || 0), 0)
+      )
+    : 0;
 
   return (
     <div className="min-h-screen bg-stone-100 text-stone-900 pb-28 sm:pb-32 flex justify-center selection:bg-orange-500 selection:text-white">
@@ -3487,81 +3517,178 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
 
               {/* CARD DE FIDELIDADE & PONTOS (Visível apenas se o Programa de Pontos estiver ativado) */}
               {Boolean(restaurante?.fidelidade_ativa) && (
-                <div className="bg-gradient-to-br from-amber-500 via-orange-500 to-orange-600 rounded-2xl p-4 text-white shadow-md space-y-3 relative overflow-hidden">
+                <div className={`rounded-2xl p-4 text-white shadow-md space-y-3 relative overflow-hidden transition-all ${
+                  isCustomerAuthenticated
+                    ? 'bg-gradient-to-br from-amber-500 via-orange-500 to-orange-600'
+                    : 'bg-gradient-to-br from-stone-850 via-stone-900 to-stone-950 border border-stone-750'
+                }`}>
                   <div className="absolute top-0 right-0 -mt-2 -mr-2 w-24 h-24 bg-white/10 rounded-full blur-lg" />
-                  <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-2">
-                      <div className="w-9 h-9 rounded-xl bg-white/20 backdrop-blur-xs flex items-center justify-center">
-                        <Award className="w-5 h-5 text-white" />
+                  
+                  {isCustomerAuthenticated ? (
+                    // === DESBLOQUEADO: AUTENTICADO COM SENHA ===
+                    <>
+                      <div className="flex items-center justify-between">
+                        <div className="flex items-center gap-2">
+                          <div className="w-9 h-9 rounded-xl bg-white/20 backdrop-blur-xs flex items-center justify-center">
+                            <Award className="w-5 h-5 text-white" />
+                          </div>
+                          <div>
+                            <p className="text-[10px] font-semibold text-amber-100 uppercase tracking-wider">
+                              Clube de Vantagens
+                            </p>
+                            <h3 className="text-sm font-bold text-white">
+                              {customerProfile?.nome || customerName || 'Cliente'}
+                            </h3>
+                          </div>
+                        </div>
+                        <span className="text-[11px] bg-white/20 px-2.5 py-0.5 rounded-full font-bold">
+                          {currentFidelidadePoints >= 500
+                            ? 'Nível Ouro 👑'
+                            : currentFidelidadePoints >= 200
+                            ? 'Nível Prata ⭐'
+                            : 'Nível Bronze 🥉'}
+                        </span>
                       </div>
-                      <div>
-                        <p className="text-[10px] font-semibold text-amber-100 uppercase tracking-wider">
-                          Clube de Vantagens
-                        </p>
-                        <h3 className="text-sm font-bold text-white">
-                          {customerProfile?.nome || customerName || 'Cliente Life Food'}
-                        </h3>
-                      </div>
-                    </div>
-                    <span className="text-[11px] bg-white/20 px-2.5 py-0.5 rounded-full font-bold">
-                      {currentFidelidadePoints >= 500
-                        ? 'Nível Ouro 👑'
-                        : currentFidelidadePoints >= 200
-                        ? 'Nível Prata ⭐'
-                        : 'Nível Bronze 🥉'}
-                    </span>
-                  </div>
 
-                  <div className="bg-black/15 backdrop-blur-xs rounded-xl p-3 flex items-center justify-between">
-                    <div>
-                      <p className="text-[11px] text-amber-100">Seu saldo de pontos</p>
-                      <p className="text-2xl font-black text-white tracking-tight">
-                        {currentFidelidadePoints}{' '}
-                        <span className="text-xs font-normal text-amber-200">pontos</span>
-                      </p>
-                    </div>
-                    <div className="text-right text-[10px] text-amber-100 max-w-[140px] leading-tight space-y-0.5">
-                      <p className="font-semibold">
-                        Ganhe {Number(restaurante?.pontos_por_real ?? 1)} {Number(restaurante?.pontos_por_real ?? 1) === 1 ? 'ponto' : 'pontos'} a cada R$ 1,00 gasto
-                      </p>
-                      {Number(restaurante?.pontos_boas_vindas ?? 0) > 0 && (
-                        <p className="text-[9px] text-amber-200 font-medium">
-                          +{restaurante?.pontos_boas_vindas} pts no 1º pedido
-                        </p>
+                      <div className="bg-black/15 backdrop-blur-xs rounded-xl p-3 flex items-center justify-between">
+                        <div>
+                          <p className="text-[11px] text-amber-100">Seu saldo de pontos</p>
+                          <p className="text-2xl font-black text-white tracking-tight">
+                            {currentFidelidadePoints}{' '}
+                            <span className="text-xs font-normal text-amber-200">pontos</span>
+                          </p>
+                        </div>
+                        <div className="text-right text-[10px] text-amber-100 max-w-[140px] leading-tight space-y-0.5">
+                          <p className="font-semibold">
+                            Ganhe {Number(restaurante?.pontos_por_real ?? 1)} {Number(restaurante?.pontos_por_real ?? 1) === 1 ? 'ponto' : 'pontos'} a cada R$ 1,00 gasto
+                          </p>
+                          {Number(restaurante?.pontos_boas_vindas ?? 0) > 0 && (
+                            <p className="text-[9px] text-amber-200 font-medium">
+                              +{restaurante?.pontos_boas_vindas} pts no 1º pedido
+                            </p>
+                          )}
+                        </div>
+                      </div>
+
+                      {restaurante?.regras_fidelidade && (
+                        <div className="bg-black/20 backdrop-blur-xs rounded-xl p-3 border border-white/10 text-[11px] text-amber-100 space-y-1">
+                          <div className="flex items-center gap-1.5 font-bold text-white text-xs">
+                            <Sparkles className="w-3.5 h-3.5 text-amber-300" />
+                            <span>Regras do Programa</span>
+                          </div>
+                          <p className="text-amber-100/90 leading-relaxed whitespace-pre-line text-[11px]">
+                            {restaurante.regras_fidelidade}
+                          </p>
+                        </div>
                       )}
-                    </div>
-                  </div>
 
-                  {restaurante?.regras_fidelidade && (
-                    <div className="bg-black/20 backdrop-blur-xs rounded-xl p-3 border border-white/10 text-[11px] text-amber-100 space-y-1">
-                      <div className="flex items-center gap-1.5 font-bold text-white text-xs">
-                        <Sparkles className="w-3.5 h-3.5 text-amber-300" />
-                        <span>Regras do Programa</span>
+                      <div className="grid grid-cols-2 gap-2 pt-1">
+                        <button
+                          type="button"
+                          onClick={() => setIsRewardsModalOpen(true)}
+                          className="py-2 px-3 rounded-xl bg-white text-orange-700 font-bold text-xs flex items-center justify-center gap-1.5 shadow-xs hover:bg-amber-50 transition cursor-pointer"
+                        >
+                          <Gift className="w-3.5 h-3.5" />
+                          <span>Ver Recompensas</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            loadCustomerPontosHistory();
+                            setIsHistoryModalOpen(true);
+                          }}
+                          className="py-2 px-3 rounded-xl bg-white/20 hover:bg-white/30 text-white font-bold text-xs flex items-center justify-center gap-1.5 transition cursor-pointer"
+                        >
+                          <Sparkles className="w-3.5 h-3.5" />
+                          <span>Extrato de Pontos</span>
+                        </button>
                       </div>
-                      <p className="text-amber-100/90 leading-relaxed whitespace-pre-line text-[11px]">
-                        {restaurante.regras_fidelidade}
-                      </p>
-                    </div>
-                  )}
+                    </>
+                  ) : (
+                    // === BLOQUEADO: EXIGE AUTENTICAÇÃO COM SENHA PARA VER E RESGATAR PONTOS ===
+                    <>
+                      <div className="flex items-center justify-between">
+                        <div className="flex items-center gap-2">
+                          <div className="w-9 h-9 rounded-xl bg-amber-500/20 text-amber-400 flex items-center justify-center">
+                            <Lock className="w-5 h-5" />
+                          </div>
+                          <div>
+                            <p className="text-[10px] font-semibold text-amber-400 uppercase tracking-wider">
+                              Clube de Vantagens
+                            </p>
+                            <h3 className="text-sm font-bold text-white">
+                              {customerProfile?.nome || customerName || 'Área Protegida'}
+                            </h3>
+                          </div>
+                        </div>
+                        <span className="text-[10px] bg-amber-500/20 text-amber-300 border border-amber-500/30 px-2.5 py-0.5 rounded-full font-bold flex items-center gap-1">
+                          <Lock className="w-3 h-3" />
+                          Exige Senha
+                        </span>
+                      </div>
 
-                  <div className="grid grid-cols-2 gap-2 pt-1">
-                    <button
-                      type="button"
-                      onClick={() => setIsRewardsModalOpen(true)}
-                      className="py-2 px-3 rounded-xl bg-white text-orange-700 font-bold text-xs flex items-center justify-center gap-1.5 shadow-xs hover:bg-amber-50 transition cursor-pointer"
-                    >
-                      <Gift className="w-3.5 h-3.5" />
-                      <span>Ver Recompensas</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setIsHistoryModalOpen(true)}
-                      className="py-2 px-3 rounded-xl bg-white/20 hover:bg-white/30 text-white font-bold text-xs flex items-center justify-center gap-1.5 transition cursor-pointer"
-                    >
-                      <Sparkles className="w-3.5 h-3.5" />
-                      <span>Extrato de Pontos</span>
-                    </button>
-                  </div>
+                      <div className="bg-black/40 rounded-xl p-3.5 border border-stone-800 flex items-center justify-between gap-3">
+                        <div>
+                          <p className="text-[11px] text-stone-400">Saldo de pontos</p>
+                          <p className="text-xl font-mono font-bold text-amber-400/90 tracking-widest flex items-center gap-1.5">
+                            <span>••••</span>
+                            <span className="text-xs font-sans font-normal text-stone-400">pontos</span>
+                          </p>
+                        </div>
+                        <div className="text-right text-[11px] text-stone-300 max-w-[170px] leading-tight">
+                          <span>Acesse com sua senha para desbloquear seu saldo, ver extrato e resgatar.</span>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-col sm:flex-row gap-2 pt-1">
+                        {Boolean(customerProfile?.has_password || customerProfile?.hasPassword) ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setPasswordError(null);
+                              setPasswordSuccess(null);
+                              setPasswordInput('');
+                              setIsLoginPasswordModalOpen(true);
+                            }}
+                            className="w-full py-2.5 px-3 rounded-xl bg-orange-600 hover:bg-orange-700 text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-xs transition cursor-pointer"
+                          >
+                            <KeyRound className="w-4 h-4" />
+                            <span>Entrar com Senha para Ver Pontos</span>
+                          </button>
+                        ) : (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setPasswordError(null);
+                                setPasswordSuccess(null);
+                                setPasswordInput('');
+                                setPasswordConfirmInput('');
+                                setIsCreatePasswordModalOpen(true);
+                              }}
+                              className="flex-1 py-2.5 px-3 rounded-xl bg-orange-600 hover:bg-orange-700 text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-xs transition cursor-pointer"
+                            >
+                              <Lock className="w-4 h-4" />
+                              <span>Criar Senha para Acessar Pontos</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setPasswordError(null);
+                                setPasswordSuccess(null);
+                                setPasswordInput('');
+                                setIsLoginPasswordModalOpen(true);
+                              }}
+                              className="py-2.5 px-3 rounded-xl bg-stone-750 hover:bg-stone-700 text-stone-200 font-bold text-xs flex items-center justify-center gap-1.5 transition cursor-pointer"
+                            >
+                              <KeyRound className="w-4 h-4" />
+                              <span>Já tenho senha</span>
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    </>
+                  )}
                 </div>
               )}
 
@@ -5898,7 +6025,10 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
                 <div>
                   <h3 className="font-bold text-base text-stone-900">Catálogo de Prêmios</h3>
                   <p className="text-[11px] text-stone-500">
-                    Seu saldo atual: <span className="font-bold text-orange-600">{currentFidelidadePoints} pontos</span>
+                    Seu saldo atual:{' '}
+                    <span className="font-bold text-orange-600">
+                      {isCustomerAuthenticated ? `${currentFidelidadePoints} pontos` : '•••• (exige senha)'}
+                    </span>
                   </p>
                 </div>
               </div>
@@ -5910,6 +6040,29 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
                 <X className="w-4 h-4" />
               </button>
             </div>
+
+            {!isCustomerAuthenticated && (
+              <div className="p-3 bg-amber-50 rounded-xl border border-amber-200 text-xs text-amber-900 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Lock className="w-4 h-4 text-amber-700 shrink-0" />
+                  <span>Para resgatar prêmios com seus pontos, é necessário autenticar com sua senha.</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsRewardsModalOpen(false);
+                    if (customerProfile?.has_password || customerProfile?.hasPassword) {
+                      setIsLoginPasswordModalOpen(true);
+                    } else {
+                      setIsCreatePasswordModalOpen(true);
+                    }
+                  }}
+                  className="px-2.5 py-1 bg-orange-600 hover:bg-orange-700 text-white rounded-lg font-bold text-[11px] shrink-0 cursor-pointer"
+                >
+                  {Boolean(customerProfile?.has_password || customerProfile?.hasPassword) ? 'Entrar' : 'Criar Senha'}
+                </button>
+              </div>
+            )}
 
             {redeemRewardMessage && (
               <div
@@ -5957,7 +6110,7 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
               ) : (
                 fidelidadeRecompensas.map((rec) => {
                   const currentPoints = currentFidelidadePoints;
-                  const canRedeem = currentPoints >= rec.pontos_necessarios;
+                  const canRedeem = isCustomerAuthenticated && currentPoints >= rec.pontos_necessarios;
                   const pointsNeeded = rec.pontos_necessarios - currentPoints;
 
                   return (
@@ -5979,7 +6132,11 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
 
                       <div className="flex items-center justify-between pt-1">
                         <span className="text-[10px] text-stone-500">
-                          {canRedeem ? (
+                          {!isCustomerAuthenticated ? (
+                            <span className="text-amber-700 font-semibold flex items-center gap-1">
+                              <Lock className="w-3 h-3" /> Exige senha para resgatar
+                            </span>
+                          ) : canRedeem ? (
                             <span className="text-emerald-700 font-bold">Disponível para resgate!</span>
                           ) : (
                             <span>Faltam {pointsNeeded} pontos</span>
@@ -5987,16 +6144,29 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
                         </span>
                         <button
                           type="button"
-                          disabled={!canRedeem || isRedeemingReward}
-                          onClick={() => handleRedeemReward(rec.id)}
+                          disabled={isRedeemingReward || (isCustomerAuthenticated && !canRedeem)}
+                          onClick={() => {
+                            if (!isCustomerAuthenticated) {
+                              setIsRewardsModalOpen(false);
+                              if (customerProfile?.has_password || customerProfile?.hasPassword) {
+                                setIsLoginPasswordModalOpen(true);
+                              } else {
+                                setIsCreatePasswordModalOpen(true);
+                              }
+                              return;
+                            }
+                            handleRedeemReward(rec.id);
+                          }}
                           className="px-3 py-1.5 rounded-lg bg-orange-600 hover:bg-orange-700 disabled:bg-stone-200 disabled:text-stone-400 text-white font-bold text-xs transition cursor-pointer flex items-center gap-1.5"
                         >
                           {isRedeemingReward ? (
                             <Loader2 className="w-3 h-3 animate-spin" />
+                          ) : !isCustomerAuthenticated ? (
+                            <Lock className="w-3 h-3" />
                           ) : (
                             <Sparkles className="w-3 h-3" />
                           )}
-                          <span>Resgatar</span>
+                          <span>{!isCustomerAuthenticated ? 'Desbloquear' : 'Resgatar'}</span>
                         </button>
                       </div>
                     </div>
@@ -6039,60 +6209,90 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
               </button>
             </div>
 
-            <div className="p-3 bg-gradient-to-r from-amber-50 to-orange-50 rounded-xl border border-amber-200 space-y-1.5">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold text-stone-700">Saldo Atual:</span>
-                <span className="text-base font-black text-orange-600">
-                  {currentFidelidadePoints} pontos
-                </span>
-              </div>
-              <div className="text-[11px] text-stone-600 flex items-center justify-between pt-1 border-t border-amber-200/60">
-                <span>Regra de Acúmulo:</span>
-                <span className="font-bold text-orange-700">
-                  R$ 1,00 = {Number(restaurante?.pontos_por_real ?? 1)} {Number(restaurante?.pontos_por_real ?? 1) === 1 ? 'ponto' : 'pontos'}
-                </span>
-              </div>
-            </div>
-
-            <div className="flex-1 overflow-y-auto space-y-2.5 pr-1">
-              {pontosHistorico.length === 0 ? (
-                <div className="text-center py-8 text-stone-500 text-xs">
-                  Nenhuma movimentação de pontos registrada ainda. Faça seu primeiro pedido para acumular!
+            {!isCustomerAuthenticated ? (
+              <div className="py-8 text-center space-y-3">
+                <div className="w-12 h-12 rounded-2xl bg-amber-100 text-amber-700 flex items-center justify-center mx-auto">
+                  <Lock className="w-6 h-6" />
                 </div>
-              ) : (
-                pontosHistorico.map((h) => {
-                  const isCredit = Number(h.pontos) > 0;
-                  return (
-                    <div
-                      key={h.id}
-                      className="p-3 rounded-xl border border-stone-100 bg-stone-50/50 flex items-center justify-between gap-2 text-xs"
-                    >
-                      <div>
-                        <p className="font-bold text-stone-800">
-                          {h.descricao || (isCredit ? 'Crédito de Pontos' : 'Resgate de Recompensa')}
-                        </p>
-                        <p className="text-[10px] text-stone-400">
-                          {new Date(h.created_at).toLocaleDateString('pt-BR', {
-                            day: '2-digit',
-                            month: '2-digit',
-                            year: 'numeric',
-                            hour: '2-digit',
-                            minute: '2-digit',
-                          })}
-                        </p>
-                      </div>
-                      <span
-                        className={`font-black text-sm ${
-                          isCredit ? 'text-emerald-600' : 'text-rose-600'
-                        }`}
-                      >
-                        {isCredit ? `+${Math.abs(h.pontos)}` : `-${Math.abs(h.pontos)}`}
-                      </span>
+                <h4 className="font-bold text-stone-900 text-sm">Extrato Protegido por Senha</h4>
+                <p className="text-xs text-stone-500 max-w-xs mx-auto">
+                  Para visualizar seu extrato de pontos e histórico de movimentações, acesse com sua senha de segurança.
+                </p>
+                <div className="pt-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsHistoryModalOpen(false);
+                      if (customerProfile?.has_password || customerProfile?.hasPassword) {
+                        setIsLoginPasswordModalOpen(true);
+                      } else {
+                        setIsCreatePasswordModalOpen(true);
+                      }
+                    }}
+                    className="py-2.5 px-5 bg-orange-600 hover:bg-orange-700 text-white font-bold text-xs rounded-xl shadow-xs transition cursor-pointer"
+                  >
+                    {Boolean(customerProfile?.has_password || customerProfile?.hasPassword) ? 'Entrar com Senha' : 'Criar Senha'}
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <>
+                <div className="p-3 bg-gradient-to-r from-amber-50 to-orange-50 rounded-xl border border-amber-200 space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-semibold text-stone-700">Saldo Atual:</span>
+                    <span className="text-base font-black text-orange-600">
+                      {currentFidelidadePoints} pontos
+                    </span>
+                  </div>
+                  <div className="text-[11px] text-stone-600 flex items-center justify-between pt-1 border-t border-amber-200/60">
+                    <span>Regra de Acúmulo:</span>
+                    <span className="font-bold text-orange-700">
+                      R$ 1,00 = {Number(restaurante?.pontos_por_real ?? 1)} {Number(restaurante?.pontos_por_real ?? 1) === 1 ? 'ponto' : 'pontos'}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="flex-1 overflow-y-auto space-y-2.5 pr-1">
+                  {pontosHistorico.length === 0 ? (
+                    <div className="text-center py-8 text-stone-500 text-xs">
+                      Nenhuma movimentação de pontos registrada ainda. Faça seu primeiro pedido para acumular!
                     </div>
-                  );
-                })
-              )}
-            </div>
+                  ) : (
+                    pontosHistorico.map((h) => {
+                      const isCredit = Number(h.pontos) > 0;
+                      return (
+                        <div
+                          key={h.id}
+                          className="p-3 rounded-xl border border-stone-100 bg-stone-50/50 flex items-center justify-between gap-2 text-xs"
+                        >
+                          <div>
+                            <p className="font-bold text-stone-800">
+                              {h.descricao || (isCredit ? 'Crédito de Pontos' : 'Resgate de Recompensa')}
+                            </p>
+                            <p className="text-[10px] text-stone-400">
+                              {new Date(h.created_at).toLocaleDateString('pt-BR', {
+                                day: '2-digit',
+                                month: '2-digit',
+                                year: 'numeric',
+                                hour: '2-digit',
+                                minute: '2-digit',
+                              })}
+                            </p>
+                          </div>
+                          <span
+                            className={`font-black text-sm ${
+                              isCredit ? 'text-emerald-600' : 'text-rose-600'
+                            }`}
+                          >
+                            {isCredit ? `+${Math.abs(h.pontos)}` : `-${Math.abs(h.pontos)}`}
+                          </span>
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+              </>
+            )}
 
             <button
               type="button"
