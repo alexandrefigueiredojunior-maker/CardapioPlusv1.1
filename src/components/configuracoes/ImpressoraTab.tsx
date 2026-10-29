@@ -16,6 +16,7 @@ import {
   Terminal,
   Download,
   Info,
+  AlertTriangle,
 } from 'lucide-react';
 import { usePrinter } from '../../context/PrinterContext';
 import { useRestaurant } from '../../context/RestaurantContext';
@@ -44,11 +45,85 @@ export const ImpressoraTab: React.FC = () => {
   } = usePrinter();
   const { isInstallable, isInstalled, promptInstall } = usePWAInstall();
   const [copiedParam, setCopiedParam] = useState(false);
+  const [copiedFullCommand, setCopiedFullCommand] = useState(false);
 
   const copyKioskParam = () => {
     navigator.clipboard.writeText('--kiosk-printing');
     setCopiedParam(true);
     setTimeout(() => setCopiedParam(false), 2500);
+  };
+
+  const copyFullCommand = () => {
+    const full = `--kiosk-printing --user-data-dir="%LOCALAPPDATA%\\GestorPedidosProfile"`;
+    navigator.clipboard.writeText(full);
+    setCopiedFullCommand(true);
+    setTimeout(() => setCopiedFullCommand(false), 2500);
+  };
+
+  const downloadSilentBat = () => {
+    const appUrl = window.location.origin;
+    const batContent = `@echo off
+chcp 65001 > nul
+title Gestor de Pedidos - Impressao Silenciosa Automatica
+echo ===================================================================
+echo     GESTOR DE PEDIDOS - ATIVACAO DE IMPRESSAO SILENCIOSA (WINDOWS)
+echo ===================================================================
+echo.
+echo Criando atalho na sua Area de Trabalho configurado com Kiosk Printing...
+echo.
+
+set APP_URL=${appUrl}
+set PROFILE_DIR=%LOCALAPPDATA%\\GestorPedidosProfile
+
+:: Procura Chrome ou Edge no computador
+set BROWSER_PATH=
+if exist "%ProgramFiles%\\Google\\Chrome\\Application\\chrome.exe" set BROWSER_PATH="%ProgramFiles%\\Google\\Chrome\\Application\\chrome.exe"
+if "%BROWSER_PATH%"=="" if exist "%ProgramFiles(x86)%\\Google\\Chrome\\Application\\chrome.exe" set BROWSER_PATH="%ProgramFiles(x86)%\\Google\\Chrome\\Application\\chrome.exe"
+if "%BROWSER_PATH%"=="" if exist "%LOCALAPPDATA%\\Google\\Chrome\\Application\\chrome.exe" set BROWSER_PATH="%LOCALAPPDATA%\\Google\\Chrome\\Application\\chrome.exe"
+if "%BROWSER_PATH%"=="" if exist "%ProgramFiles(x86)%\\Microsoft\\Edge\\Application\\msedge.exe" set BROWSER_PATH="%ProgramFiles(x86)%\\Microsoft\\Edge\\Application\\msedge.exe"
+if "%BROWSER_PATH%"=="" if exist "%ProgramFiles%\\Microsoft\\Edge\\Application\\msedge.exe" set BROWSER_PATH="%ProgramFiles%\\Microsoft\\Edge\\Application\\msedge.exe"
+
+if "%BROWSER_PATH%"=="" (
+    echo [ERRO] Nao foi possivel localizar o Google Chrome ou Microsoft Edge no caminho padrao.
+    echo Por favor, verifique se o Chrome ou Edge estao instalados.
+    pause
+    exit /b
+)
+
+:: Cria o script VBS temporario para gerar o atalho .lnk na Area de Trabalho
+set SCRIPT_DIR=%TEMP%\\criar_atalho_gestor_%RANDOM%.vbs
+echo Set oWS = WScript.CreateObject("WScript.Shell") > "%SCRIPT_DIR%"
+echo sLinkFile = oWS.SpecialFolders("Desktop") ^& "\\Gestor de Pedidos (Silencioso).lnk" >> "%SCRIPT_DIR%"
+echo Set oLink = oWS.CreateShortcut(sLinkFile) >> "%SCRIPT_DIR%"
+echo oLink.TargetPath = %BROWSER_PATH% >> "%SCRIPT_DIR%"
+echo oLink.Arguments = "--app=""" ^& "%APP_URL%" ^& """ --kiosk-printing --user-data-dir=""" ^& "%PROFILE_DIR%" ^& """" >> "%SCRIPT_DIR%"
+echo oLink.Description = "Gestor de Pedidos com Impressao Silenciosa Automatica" >> "%SCRIPT_DIR%"
+echo oLink.Save >> "%SCRIPT_DIR%"
+cscript //nologo "%SCRIPT_DIR%"
+del "%SCRIPT_DIR%"
+
+echo ===================================================================
+echo  [SUCESSO] Atalho criado na sua Area de Trabalho:
+echo  "Gestor de Pedidos (Silencioso)"
+echo.
+echo  IMPORTANTE: Lembre-se de definir sua impressora termica como
+echo  IMPRESSORA PADRAO no painel de dispositivos do Windows!
+echo ===================================================================
+echo.
+echo Iniciando o Gestor de Pedidos no modo silencioso agora...
+start "" %BROWSER_PATH% --app="%APP_URL%" --kiosk-printing --user-data-dir="%PROFILE_DIR%"
+exit
+`;
+
+    const blob = new Blob([batContent], { type: 'application/bat' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'Ativar_Impressao_Silenciosa_Windows.bat';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
   };
 
   // Local state for editing
@@ -226,14 +301,14 @@ export const ImpressoraTab: React.FC = () => {
                 <div>
                   <div className="flex items-center gap-2 flex-wrap">
                     <h3 className="text-sm font-bold text-white">
-                      Modo Impressão Silenciosa no Windows
+                      Impressão Silenciosa no Windows (Sem Diálogo)
                     </h3>
                     <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-orange-500/20 text-orange-400 border border-orange-500/30">
-                      PWA Desktop
+                      Modo Kiosk
                     </span>
                   </div>
                   <p className="text-[11px] text-stone-400 mt-0.5">
-                    Imprime automaticamente e direto na impressora padrão sem abrir tela de diálogo
+                    Imprime automaticamente e direto na impressora térmica sem abrir a caixa de diálogo
                   </p>
                 </div>
               </div>
@@ -243,7 +318,7 @@ export const ImpressoraTab: React.FC = () => {
                 {isInstalled ? (
                   <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-bold bg-emerald-950/80 text-emerald-400 border border-emerald-800/80">
                     <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
-                    App Standalone Ativo
+                    App Standalone Instalado
                   </span>
                 ) : (
                   <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-bold bg-amber-950/80 text-amber-300 border border-amber-800/80">
@@ -254,90 +329,114 @@ export const ImpressoraTab: React.FC = () => {
               </div>
             </div>
 
-            {/* Step-by-step instructions */}
-            <div className="bg-stone-800/50 rounded-xl p-3.5 border border-stone-700/60 space-y-3">
-              <div className="text-xs text-stone-300 leading-relaxed">
-                Para que o Windows imprima <strong>diretamente e em silêncio</strong> na sua impressora térmica assim que o pedido chegar, instale o Gestor de Pedidos na Área de Trabalho e ative a flag silenciosa do Windows no atalho:
+            {/* Explicação Importante: Por que a janela abriu? */}
+            <div className="p-3.5 rounded-xl bg-amber-950/40 border border-amber-800/60 text-amber-200 text-xs space-y-1.5">
+              <div className="flex items-center gap-2 font-bold text-amber-300">
+                <AlertTriangle className="w-4 h-4 text-amber-400 flex-shrink-0" />
+                <span>Por que a janela de impressão abriu mesmo após instalar o app?</span>
               </div>
+              <p className="text-[11.5px] leading-relaxed text-amber-200/90">
+                Por políticas de segurança nativas do Windows e do Chrome/Edge, <strong>qualquer site ou aplicativo PWA comum é bloqueado</strong> de enviar impressões físicas sem exibir a tela de confirmação. Além disso, se o Chrome já estiver aberto no computador, o atalho comum reutiliza o Chrome sem modo silencioso.
+              </p>
+              <p className="text-[11.5px] leading-relaxed text-amber-200/90 font-medium">
+                👉 Para eliminar 100% essa janela (exatamente como o iFood faz), utilize a solução automática de 1-clique abaixo:
+              </p>
+            </div>
 
-              <div className="space-y-2.5 text-xs text-stone-300">
-                <div className="flex items-start gap-2">
-                  <span className="w-5 h-5 rounded-full bg-orange-500/20 text-orange-400 border border-orange-500/30 text-[10px] font-bold flex items-center justify-center flex-shrink-0 mt-0.5">
-                    1
-                  </span>
-                  <div>
-                    <strong>Instale o PWA no Windows:</strong> Clique no botão abaixo ou no ícone de instalar na barra do navegador (Chrome ou Edge).
-                  </div>
+            {/* Solução 1: Criador de Atalho Automático (.bat) */}
+            <div className="bg-stone-800/60 rounded-xl p-4 border border-stone-700/80 space-y-3">
+              <div className="flex items-center justify-between flex-wrap gap-2">
+                <div>
+                  <h4 className="text-xs font-bold text-white flex items-center gap-1.5">
+                    <Sparkles className="w-3.5 h-3.5 text-orange-400" />
+                    Opção 1 (Recomendada): Gerador Automático de Atalho Silencioso
+                  </h4>
+                  <p className="text-[11px] text-stone-400 mt-0.5">
+                    Cria automaticamente o atalho com perfil isolado e flag <code className="text-orange-300 font-mono">--kiosk-printing</code> na sua Área de Trabalho.
+                  </p>
                 </div>
-
-                <div className="flex items-start gap-2">
-                  <span className="w-5 h-5 rounded-full bg-orange-500/20 text-orange-400 border border-orange-500/30 text-[10px] font-bold flex items-center justify-center flex-shrink-0 mt-0.5">
-                    2
-                  </span>
-                  <div>
-                    <strong>Atalho na Área de Trabalho:</strong> Clique com o botão direito no atalho criado do <strong>Gestor de Pedidos</strong> e clique em <em>Propriedades</em>.
-                  </div>
-                </div>
-
-                <div className="flex items-start gap-2">
-                  <span className="w-5 h-5 rounded-full bg-orange-500/20 text-orange-400 border border-orange-500/30 text-[10px] font-bold flex items-center justify-center flex-shrink-0 mt-0.5">
-                    3
-                  </span>
-                  <div>
-                    <strong>Adicionar flag silenciosa:</strong> No campo <strong>Destino</strong>, vá até o fim da linha, dê um espaço e adicione <code className="px-1.5 py-0.5 rounded bg-stone-950 text-orange-400 font-mono text-[11px] font-bold">--kiosk-printing</code>
-                  </div>
-                </div>
-              </div>
-
-              {/* Action buttons & parameter copy */}
-              <div className="pt-2 flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 flex-wrap">
-                {isInstallable && !isInstalled && (
-                  <button
-                    type="button"
-                    onClick={promptInstall}
-                    className="inline-flex items-center justify-center gap-2 px-3.5 py-2 rounded-xl text-xs font-bold text-white bg-orange-600 hover:bg-orange-500 shadow-sm transition-all cursor-pointer active:scale-95"
-                  >
-                    <Download className="w-4 h-4 text-white" />
-                    <span>Instalar Gestor de Pedidos no Windows</span>
-                  </button>
-                )}
 
                 <button
                   type="button"
-                  onClick={copyKioskParam}
-                  className="inline-flex items-center justify-center gap-2 px-3.5 py-2 rounded-xl text-xs font-mono font-bold bg-stone-900 hover:bg-stone-950 text-stone-200 border border-stone-700 transition-all cursor-pointer"
+                  onClick={downloadSilentBat}
+                  className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold text-white bg-gradient-to-r from-orange-600 to-orange-500 hover:from-orange-500 hover:to-orange-400 shadow-md shadow-orange-950/50 transition-all cursor-pointer active:scale-95"
                 >
-                  {copiedParam ? (
-                    <>
-                      <Check className="w-3.5 h-3.5 text-emerald-400" />
-                      <span className="text-emerald-400 font-sans">Copiado para Área de Transferência!</span>
-                    </>
-                  ) : (
-                    <>
-                      <Copy className="w-3.5 h-3.5 text-orange-400" />
-                      <span>Copiar: --kiosk-printing</span>
-                    </>
-                  )}
+                  <Download className="w-4 h-4 text-white" />
+                  <span>Baixar Criador de Atalho Silencioso (.bat)</span>
                 </button>
+              </div>
 
-                <button
-                  type="button"
-                  onClick={() => printTestTicket(formData)}
-                  disabled={isPrinting}
-                  className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold bg-stone-700/60 hover:bg-stone-700 text-stone-200 transition-colors cursor-pointer disabled:opacity-50"
-                >
-                  <Printer className="w-3.5 h-3.5 text-orange-400" />
-                  <span>{isPrinting ? 'Imprimindo...' : 'Testar Impressão'}</span>
-                </button>
+              <div className="p-2.5 rounded-lg bg-stone-900/80 text-[11px] text-stone-300 space-y-1 border border-stone-800">
+                <p><strong>Como usar o arquivo baixado:</strong></p>
+                <ol className="list-decimal list-inside space-y-0.5 text-stone-400 pl-1">
+                  <li>Clique no botão acima para baixar o arquivo <strong>Ativar_Impressao_Silenciosa_Windows.bat</strong>.</li>
+                  <li>Dê dois cliques no arquivo baixado no seu computador.</li>
+                  <li>Ele criará o ícone <strong>"Gestor de Pedidos (Silencioso)"</strong> na sua Área de Trabalho e abrirá o gestor.</li>
+                  <li>Pronto! Ao chegar qualquer pedido, sairá direto na impressora sem nenhuma janela!</li>
+                </ol>
               </div>
             </div>
 
-            <p className="text-[11px] text-stone-400 flex items-center gap-1.5">
-              <ShieldCheck className="w-3.5 h-3.5 text-emerald-400 flex-shrink-0" />
-              <span>
-                A impressão obedece rigorosamente a largura da bobina (80mm/58mm), tamanho de letra, vias e corte configurados abaixo.
-              </span>
-            </p>
+            {/* Solução 2: Manual (Propriedades do Atalho) */}
+            <div className="bg-stone-800/40 rounded-xl p-3.5 border border-stone-700/60 space-y-2.5">
+              <h4 className="text-xs font-bold text-stone-300 flex items-center gap-1.5">
+                <Terminal className="w-3.5 h-3.5 text-stone-400" />
+                Opção 2 (Manual): Ajustar o Atalho Existente
+              </h4>
+
+              <div className="space-y-1.5 text-xs text-stone-300">
+                <p className="text-[11px] text-stone-400">
+                  Se você já tem o atalho na Área de Trabalho e prefere editar manualmente:
+                </p>
+                <div className="space-y-1 text-[11.5px] text-stone-300 pl-1">
+                  <div>1. Clique com o botão direito no atalho &rarr; <strong>Propriedades</strong>.</div>
+                  <div>2. No campo <strong>Destino (Target)</strong>, vá até o final e adicione os parâmetros:</div>
+                </div>
+
+                <div className="flex items-center gap-2 pt-1 flex-wrap">
+                  <div className="flex-1 min-w-[240px] px-2.5 py-1.5 rounded-lg bg-stone-950 text-orange-400 font-mono text-[11px] border border-stone-800 truncate select-all">
+                    --kiosk-printing --user-data-dir="%LOCALAPPDATA%\GestorPedidosProfile"
+                  </div>
+                  <button
+                    type="button"
+                    onClick={copyFullCommand}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold bg-stone-700 hover:bg-stone-600 text-stone-200 transition cursor-pointer"
+                  >
+                    {copiedFullCommand ? (
+                      <>
+                        <Check className="w-3.5 h-3.5 text-emerald-400" />
+                        <span className="text-emerald-400">Copiado!</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3.5 h-3.5 text-orange-400" />
+                        <span>Copiar Parâmetros</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {/* Test action & Default Printer tip */}
+            <div className="pt-1 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 border-t border-stone-800/80">
+              <div className="text-[11px] text-stone-400 flex items-center gap-1.5">
+                <ShieldCheck className="w-4 h-4 text-emerald-400 flex-shrink-0" />
+                <span>
+                  <strong>Atenção:</strong> Sua impressora térmica deve estar como a <strong>Impressora Padrão</strong> no painel de controle do Windows.
+                </span>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => printTestTicket(formData)}
+                disabled={isPrinting}
+                className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold bg-stone-800 hover:bg-stone-700 text-stone-200 border border-stone-700 transition-colors cursor-pointer disabled:opacity-50"
+              >
+                <Printer className="w-3.5 h-3.5 text-orange-400" />
+                <span>{isPrinting ? 'Enviando cupom...' : 'Testar Impressão'}</span>
+              </button>
+            </div>
           </div>
 
           {/* Card 2: Proporções de Tamanho do Papel */}

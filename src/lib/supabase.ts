@@ -4429,6 +4429,356 @@ export async function getCustomerCurrentSession(restauranteId: string): Promise<
 }
 
 /**
+ * Solicita recuperação de senha para o cliente via WhatsApp disparando a Edge Function do Supabase "Recupera--o-senha"
+ *
+ * Payload obrigatório:
+ * - "phone": Telefone no formato internacional E.164 (ex: "+5534999999999")
+ * - "restaurant_id": UUID do restaurante
+ */
+export async function requestCustomerPasswordReset(params: {
+  telefone: string;
+  restauranteId: string;
+}): Promise<{ success: boolean; message?: string; error?: string; data?: any }> {
+  if (!supabaseUrl || !supabaseAnonKey) {
+    return {
+      success: false,
+      error: 'Supabase não configurado no sistema.',
+    };
+  }
+
+  if (!params.restauranteId) {
+    return {
+      success: false,
+      error: 'Identificador do restaurante não informado.',
+    };
+  }
+
+  // Higieniza os dígitos do telefone
+  const digits = params.telefone.replace(/\D/g, '');
+  if (!digits || digits.length < 10) {
+    return {
+      success: false,
+      error: 'Informe um número de WhatsApp válido com DDD (mínimo 10 dígitos).',
+    };
+  }
+
+  // Formata o número no padrão internacional com código do país (ex: "+5534999999999")
+  let formattedPhone: string;
+  if (digits.startsWith('55') && (digits.length === 12 || digits.length === 13)) {
+    formattedPhone = `+${digits}`;
+  } else {
+    formattedPhone = `+55${digits}`;
+  }
+
+  const payload = {
+    action: 'send_otp',
+    phone: formattedPhone,
+    restaurant_id: params.restauranteId,
+  };
+
+  const functionName = 'Recupera--o-senha';
+
+  // 1. Tenta a chamada nativa através do SDK do Supabase
+  if (supabase && supabase.functions) {
+    try {
+      const { data, error } = await supabase.functions.invoke(functionName, {
+        body: payload,
+      });
+
+      if (error) {
+        throw error;
+      }
+
+      if (data && typeof data === 'object') {
+        if (data.error) {
+          return {
+            success: false,
+            error: data.error || 'Não foi possível enviar o código para o WhatsApp.',
+            data,
+          };
+        }
+        if (data.success === false) {
+          return {
+            success: false,
+            error: data.message || data.error || 'Falha ao processar solicitação de recuperação.',
+            data,
+          };
+        }
+      }
+
+      return {
+        success: true,
+        message: 'Código enviado com sucesso para o seu WhatsApp!',
+        data,
+      };
+    } catch (invokeErr: any) {
+      console.warn(`[${functionName}] Erro no invoke do Supabase, tentando requisição POST direta:`, invokeErr);
+    }
+  }
+
+  // 2. Requisição POST direta para a Edge Function via resilientFetch
+  try {
+    const edgeFunctionUrl = `${supabaseUrl}/functions/v1/${functionName}`;
+    const response = await resilientFetch(edgeFunctionUrl, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'apikey': supabaseAnonKey,
+        'Authorization': `Bearer ${supabaseAnonKey}`,
+      },
+      body: JSON.stringify(payload),
+    });
+
+    let responseData: any = null;
+    try {
+      responseData = await response.json();
+    } catch {
+      // Ignora caso a resposta não seja JSON
+    }
+
+    if (!response.ok) {
+      const errorMsg =
+        responseData?.error ||
+        responseData?.message ||
+        `Erro ${response.status}: Não foi possível enviar o código de recuperação.`;
+      return {
+        success: false,
+        error: errorMsg,
+        data: responseData,
+      };
+    }
+
+    if (responseData && (responseData.error || responseData.success === false)) {
+      return {
+        success: false,
+        error: responseData.error || responseData.message || 'Erro ao processar recuperação.',
+        data: responseData,
+      };
+    }
+
+    return {
+      success: true,
+      message: 'Código enviado com sucesso para o seu WhatsApp!',
+      data: responseData,
+    };
+  } catch (err: any) {
+    console.error(`[${functionName}] Erro na chamada POST à Edge Function:`, err);
+    return {
+      success: false,
+      error: err?.message || 'Falha na comunicação com o servidor. Tente novamente em instantes.',
+    };
+  }
+}
+
+/**
+ * Valida o código recebido pelo WhatsApp e redefine a nova senha do cliente
+ */
+export async function verifyCustomerResetCodeAndSetPassword(params: {
+  telefone: string;
+  restauranteId: string;
+  code: string;
+  newPassword: string;
+}): Promise<{
+  success: boolean;
+  message?: string;
+  error?: string;
+  customer?: PublicCustomerProfile;
+}> {
+  if (!params.restauranteId) {
+    return { success: false, error: 'Identificador do restaurante não informado.' };
+  }
+
+  const cleanCode = params.code.trim().replace(/\s/g, '');
+  if (!cleanCode) {
+    return { success: false, error: 'Por favor, digite o código de verificação recebido.' };
+  }
+
+  if (params.newPassword.length < 6) {
+    return { success: false, error: 'A nova senha deve ter no mínimo 6 caracteres.' };
+  }
+
+  const digits = params.telefone.replace(/\D/g, '');
+  let formattedPhone: string;
+  if (digits.startsWith('55') && (digits.length === 12 || digits.length === 13)) {
+    formattedPhone = `+${digits}`;
+  } else {
+    formattedPhone = `+55${digits}`;
+  }
+
+  const cleanPhone = digits.startsWith('55') && (digits.length === 12 || digits.length === 13)
+    ? digits.substring(2)
+    : digits;
+
+  const clientAuthEmail = `cliente_${params.restauranteId.replace(/-/g, '')}_${cleanPhone}@delivery.app`;
+  const customerClient = getCustomerSupabaseClient(params.restauranteId);
+
+  // 1. Tenta enviar para a Edge Function Recupera--o-senha com os dados de redefinição
+  const functionPayload = {
+    action: 'reset_password',
+    phone: formattedPhone,
+    restaurant_id: params.restauranteId,
+    code: cleanCode,
+    newPassword: params.newPassword,
+    new_password: params.newPassword,
+    password: params.newPassword,
+    token: cleanCode,
+  };
+
+  let edgeFunctionSucceeded = false;
+  let edgeFunctionError: string | null = null;
+
+  try {
+    if (supabase && supabase.functions) {
+      const { data, error } = await supabase.functions.invoke('Recupera--o-senha', {
+        body: functionPayload,
+      });
+
+      if (!error && data) {
+        if (data.success !== false && !data.error) {
+          edgeFunctionSucceeded = true;
+        } else if (data.error) {
+          edgeFunctionError = data.error;
+        }
+      }
+    }
+  } catch (err: any) {
+    console.warn('[Recupera--o-senha reset invoke error]:', err);
+  }
+
+  if (!edgeFunctionSucceeded && supabaseUrl && supabaseAnonKey) {
+    try {
+      const response = await resilientFetch(`${supabaseUrl}/functions/v1/Recupera--o-senha`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'apikey': supabaseAnonKey,
+          'Authorization': `Bearer ${supabaseAnonKey}`,
+        },
+        body: JSON.stringify(functionPayload),
+      });
+
+      if (response.ok) {
+        const resJson = await response.json().catch(() => null);
+        if (resJson && resJson.error) {
+          edgeFunctionError = resJson.error;
+        } else {
+          edgeFunctionSucceeded = true;
+        }
+      } else {
+        const resJson = await response.json().catch(() => null);
+        if (resJson?.error || resJson?.message) {
+          edgeFunctionError = resJson.error || resJson.message;
+        }
+      }
+    } catch (fetchErr: any) {
+      console.warn('[Recupera--o-senha reset fetch error]:', fetchErr);
+    }
+  }
+
+  // 2. Se a Edge Function concluiu com sucesso
+  if (edgeFunctionSucceeded) {
+    let customer: PublicCustomerProfile | undefined;
+    try {
+      const loginResult = await loginCustomerWithPassword({
+        restauranteId: params.restauranteId,
+        telefone: cleanPhone,
+        password: params.newPassword,
+      });
+      customer = loginResult.customer;
+    } catch {}
+
+    if (!customer) {
+      try {
+        const found = await findCustomerByPhoneOnly({
+          restauranteId: params.restauranteId,
+          telefone: cleanPhone,
+        });
+        if (found) customer = found;
+      } catch {}
+    }
+
+    return {
+      success: true,
+      message: 'Senha redefinida com sucesso!',
+      customer,
+    };
+  }
+
+  // 3. Fallback: Caso a Edge function tenha gerado OTP nativo do Supabase Auth
+  if (customerClient) {
+    try {
+      const { data: verifyData, error: verifyErr } = await customerClient.auth.verifyOtp({
+        email: clientAuthEmail,
+        token: cleanCode,
+        type: 'recovery',
+      });
+
+      if (!verifyErr && verifyData?.session) {
+        const { error: updateErr } = await customerClient.auth.updateUser({
+          password: params.newPassword,
+        });
+
+        if (!updateErr) {
+          const loginResult = await loginCustomerWithPassword({
+            restauranteId: params.restauranteId,
+            telefone: cleanPhone,
+            password: params.newPassword,
+          });
+
+          return {
+            success: true,
+            message: 'Senha redefinida com sucesso!',
+            customer: loginResult.customer,
+          };
+        }
+      }
+    } catch (otpErr) {
+      console.warn('[OTP recovery fallback error]:', otpErr);
+    }
+
+    try {
+      const { data: verifyData2, error: verifyErr2 } = await customerClient.auth.verifyOtp({
+        email: clientAuthEmail,
+        token: cleanCode,
+        type: 'email',
+      });
+
+      if (!verifyErr2 && verifyData2?.session) {
+        const { error: updateErr2 } = await customerClient.auth.updateUser({
+          password: params.newPassword,
+        });
+
+        if (!updateErr2) {
+          const loginResult = await loginCustomerWithPassword({
+            restauranteId: params.restauranteId,
+            telefone: cleanPhone,
+            password: params.newPassword,
+          });
+
+          return {
+            success: true,
+            message: 'Senha redefinida com sucesso!',
+            customer: loginResult.customer,
+          };
+        }
+      }
+    } catch {}
+  }
+
+  if (edgeFunctionError) {
+    return {
+      success: false,
+      error: edgeFunctionError,
+    };
+  }
+
+  return {
+    success: false,
+    error: 'Código inválido ou expirado. Verifique os números digitados e tente novamente.',
+  };
+}
+
+/**
  * Encerra a sessão do cliente exclusivamente para a instância do restaurante informado
  */
 export async function logoutCustomer(restauranteId: string): Promise<void> {

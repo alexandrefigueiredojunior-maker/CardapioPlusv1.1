@@ -44,6 +44,8 @@ import {
   UtensilsCrossed,
   Copy,
   Star,
+  Eye,
+  EyeOff,
 } from 'lucide-react';
 import {
   Restaurante,
@@ -91,6 +93,8 @@ import {
   syncAndReconcileCustomerFidelidade,
   submitClienteAvaliacao,
   fetchRestauranteAvaliacoes,
+  requestCustomerPasswordReset,
+  verifyCustomerResetCodeAndSetPassword,
 } from '../../lib/supabase';
 import {
   formatPhoneNumber,
@@ -346,6 +350,30 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
   const [passwordSuccess, setPasswordSuccess] = useState<string | null>(null);
   const [isSavingPassword, setIsSavingPassword] = useState(false);
   const [isCustomerAuthenticated, setIsCustomerAuthenticated] = useState(false);
+
+  // Esqueci minha senha State (WhatsApp Edge Function)
+  const [isForgotPasswordModalOpen, setIsForgotPasswordModalOpen] = useState(false);
+  const [forgotStep, setForgotStep] = useState<'request' | 'verify'>('request');
+  const [forgotPhone, setForgotPhone] = useState('');
+  const [forgotCode, setForgotCode] = useState('');
+  const [forgotNewPassword, setForgotNewPassword] = useState('');
+  const [forgotConfirmPassword, setForgotConfirmPassword] = useState('');
+  const [showForgotNewPassword, setShowForgotNewPassword] = useState(false);
+  const [showForgotConfirmPassword, setShowForgotConfirmPassword] = useState(false);
+  const [isSendingRecovery, setIsSendingRecovery] = useState(false);
+  const [isResettingPassword, setIsResettingPassword] = useState(false);
+  const [forgotError, setForgotError] = useState<string | null>(null);
+  const [forgotSuccess, setForgotSuccess] = useState<string | null>(null);
+  const [forgotCooldownSeconds, setForgotCooldownSeconds] = useState(0);
+
+  // Contagem regressiva para reenvio de código de recuperação no WhatsApp
+  useEffect(() => {
+    if (forgotCooldownSeconds <= 0) return;
+    const timer = setInterval(() => {
+      setForgotCooldownSeconds((prev) => (prev > 0 ? prev - 1 : 0));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [forgotCooldownSeconds]);
 
   // Taxa de entrega dinâmica por distância & Raio
   const [distanceKm, setDistanceKm] = useState<number | null>(null);
@@ -2110,6 +2138,151 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
       setPasswordError(err?.message || 'Erro ao realizar login.');
     } finally {
       setIsSavingPassword(false);
+    }
+  };
+
+  // Dispara solicitação de recuperação de senha via WhatsApp através da Edge Function do Supabase
+  const handleRequestPasswordRecovery = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    setForgotError(null);
+    setForgotSuccess(null);
+
+    if (!restaurante?.id) {
+      setForgotError('Restaurante não identificado.');
+      return;
+    }
+
+    const phoneVal = validateBrazilianPhone(forgotPhone);
+    if (!phoneVal.isValid) {
+      setForgotError('Informe um número de WhatsApp válido com DDD (ex: 34 99999-9999).');
+      return;
+    }
+
+    if (forgotCooldownSeconds > 0) {
+      setForgotError(`Aguarde ${forgotCooldownSeconds}s para solicitar um novo código.`);
+      return;
+    }
+
+    setIsSendingRecovery(true);
+    try {
+      const res = await requestCustomerPasswordReset({
+        telefone: phoneVal.cleanPhone,
+        restauranteId: restaurante.id,
+      });
+
+      if (!res.success) {
+        setForgotError(res.error || 'Não foi possível enviar o código para o WhatsApp.');
+        return;
+      }
+
+      setForgotStep('verify');
+      setForgotCooldownSeconds(60);
+      setForgotSuccess(res.message || 'Código enviado com sucesso para o seu WhatsApp!');
+    } catch (err: any) {
+      setForgotError(err?.message || 'Erro inesperado ao solicitar recuperação de senha.');
+    } finally {
+      setIsSendingRecovery(false);
+    }
+  };
+
+  // Valida o código digitado pelo cliente e redefine a senha de acesso
+  const handleVerifyAndResetPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setForgotError(null);
+    setForgotSuccess(null);
+
+    if (!restaurante?.id) {
+      setForgotError('Restaurante não identificado.');
+      return;
+    }
+
+    const cleanCode = forgotCode.trim().replace(/\s/g, '');
+    if (!cleanCode) {
+      setForgotError('Por favor, digite o código de verificação recebido no WhatsApp.');
+      return;
+    }
+
+    if (forgotNewPassword.length < 6) {
+      setForgotError('A nova senha deve ter no mínimo 6 caracteres.');
+      return;
+    }
+
+    if (forgotNewPassword !== forgotConfirmPassword) {
+      setForgotError('As senhas digitadas não coincidem.');
+      return;
+    }
+
+    const phoneVal = validateBrazilianPhone(forgotPhone);
+    if (!phoneVal.isValid) {
+      setForgotError('Número de WhatsApp inválido.');
+      return;
+    }
+
+    setIsResettingPassword(true);
+    try {
+      const res = await verifyCustomerResetCodeAndSetPassword({
+        telefone: phoneVal.cleanPhone,
+        restauranteId: restaurante.id,
+        code: cleanCode,
+        newPassword: forgotNewPassword,
+      });
+
+      if (!res.success) {
+        setForgotError(res.error || 'Código inválido ou expirado. Tente novamente.');
+        return;
+      }
+
+      setForgotSuccess('Senha redefinida com sucesso! Você já está conectado.');
+      setIsCustomerAuthenticated(true);
+
+      // Preenche dados do perfil e endereço retornados
+      if (res.customer) {
+        setCustomerProfile(res.customer);
+        if (res.customer.nome) {
+          setCustomerName(res.customer.nome);
+          try {
+            localStorage.setItem('public_customer_name', res.customer.nome);
+          } catch {}
+        }
+        if (res.customer.telefone) {
+          const formatted = formatPhoneNumber(res.customer.telefone);
+          setCustomerPhone(formatted);
+          try {
+            localStorage.setItem('public_customer_phone', formatted);
+          } catch {}
+        }
+        const loginAddr = parseCustomerAddress(res.customer.endereco_entrega || res.customer.enderecoEntrega);
+        if (loginAddr && isAddressValid(loginAddr)) {
+          setCustomerAddress(loginAddr);
+          try {
+            localStorage.setItem(`public_delivery_customer_address_${restaurante.id}`, JSON.stringify(loginAddr));
+          } catch {}
+        }
+        try {
+          localStorage.setItem(`public_customer_profile_${restaurante.id}`, JSON.stringify(res.customer));
+        } catch {}
+      }
+
+      try {
+        localStorage.setItem(`public_customer_authenticated_${restaurante.id}`, 'true');
+      } catch {}
+
+      loadCustomerOrdersList(phoneVal.cleanPhone, res.customer?.id);
+      loadCustomerPontosHistory();
+
+      setTimeout(() => {
+        setIsForgotPasswordModalOpen(false);
+        setForgotStep('request');
+        setForgotCode('');
+        setForgotNewPassword('');
+        setForgotConfirmPassword('');
+        setForgotSuccess(null);
+        setForgotError(null);
+      }, 1500);
+    } catch (err: any) {
+      setForgotError(err?.message || 'Erro inesperado ao redefinir senha.');
+    } finally {
+      setIsResettingPassword(false);
     }
   };
 
@@ -5620,6 +5793,28 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
                 />
               </div>
 
+              <div className="flex justify-end pt-0.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsLoginPasswordModalOpen(false);
+                    setIsForgotPasswordModalOpen(true);
+                    setForgotStep('request');
+                    setForgotPhone(customerPhone || '');
+                    setForgotCode('');
+                    setForgotNewPassword('');
+                    setForgotConfirmPassword('');
+                    setShowForgotNewPassword(false);
+                    setShowForgotConfirmPassword(false);
+                    setForgotError(null);
+                    setForgotSuccess(null);
+                  }}
+                  className="text-xs text-orange-600 hover:text-orange-700 font-semibold hover:underline cursor-pointer"
+                >
+                  Esqueci minha senha
+                </button>
+              </div>
+
               <div className="pt-2 flex gap-2">
                 <button
                   type="button"
@@ -5642,6 +5837,271 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL DE RECUPERAR SENHA (ESQUECI MINHA SENHA VIA WHATSAPP COM DIGITAÇÃO DE CÓDIGO E NOVA SENHA) */}
+      {isForgotPasswordModalOpen && (
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white w-full max-w-sm rounded-2xl p-5 shadow-2xl animate-in zoom-in-95 duration-200 space-y-4">
+            {/* Modal Header */}
+            <div className="flex items-center justify-between border-b border-stone-100 pb-3">
+              <div className="flex items-center gap-2.5">
+                <div className={`w-8 h-8 rounded-xl flex items-center justify-center ${
+                  forgotStep === 'verify' ? 'bg-orange-100 text-orange-600' : 'bg-emerald-100 text-emerald-600'
+                }`}>
+                  {forgotStep === 'verify' ? <KeyRound className="w-4 h-4" /> : <MessageCircle className="w-4 h-4" />}
+                </div>
+                <div>
+                  <h3 className="font-bold text-base text-stone-900">
+                    {forgotStep === 'verify' ? 'Redefinir Senha' : 'Recuperar Senha'}
+                  </h3>
+                  <p className="text-[11px] text-stone-500">
+                    {forgotStep === 'verify' ? 'Digite o código recebido no WhatsApp' : 'Receba um código no WhatsApp'}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setIsForgotPasswordModalOpen(false);
+                  setForgotStep('request');
+                  setForgotError(null);
+                  setForgotSuccess(null);
+                }}
+                className="w-7 h-7 rounded-full hover:bg-stone-100 text-stone-500 flex items-center justify-center cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Error Message Alert */}
+            {forgotError && (
+              <div className="p-2.5 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs flex items-start gap-2 animate-in fade-in">
+                <AlertCircle className="w-4 h-4 text-red-600 flex-shrink-0 mt-0.5" />
+                <span className="leading-tight">{forgotError}</span>
+              </div>
+            )}
+
+            {/* Success Message Alert */}
+            {forgotSuccess && (
+              <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs flex items-start gap-2 animate-in fade-in">
+                <CheckCircle2 className="w-4 h-4 text-emerald-600 flex-shrink-0 mt-0.5" />
+                <div className="space-y-0.5">
+                  <span className="font-bold block">{forgotSuccess}</span>
+                  {forgotStep === 'verify' && (
+                    <p className="text-[11px] text-emerald-700">
+                      O código foi enviado para o seu WhatsApp. Digite-o abaixo junto com a sua nova senha.
+                    </p>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* PASSO 1: SOLICITAR CÓDIGO NO WHATSAPP */}
+            {forgotStep === 'request' && (
+              <form onSubmit={handleRequestPasswordRecovery} className="space-y-3">
+                <p className="text-xs text-stone-600 leading-relaxed">
+                  Informe o número de WhatsApp cadastrado na sua conta deste restaurante para receber o código de recuperação:
+                </p>
+
+                <div>
+                  <label className="block text-xs font-semibold text-stone-700 mb-1">
+                    Número do WhatsApp *
+                  </label>
+                  <input
+                    type="tel"
+                    required
+                    value={forgotPhone}
+                    onChange={(e) => setForgotPhone(formatPhoneNumber(e.target.value))}
+                    placeholder="(00) 00000-0000"
+                    className="w-full p-2.5 bg-stone-50 border border-stone-200 rounded-xl text-xs focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500 font-semibold"
+                  />
+                  <span className="text-[10px] text-stone-400 mt-1 block">
+                    Ex: (34) 99999-9999
+                  </span>
+                </div>
+
+                <div className="pt-2 flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsForgotPasswordModalOpen(false);
+                      setIsLoginPasswordModalOpen(true);
+                      setForgotError(null);
+                      setForgotSuccess(null);
+                    }}
+                    className="py-2.5 px-3 rounded-xl bg-stone-100 hover:bg-stone-200 text-stone-700 font-semibold text-xs transition cursor-pointer"
+                  >
+                    Voltar ao Login
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={isSendingRecovery}
+                    className="flex-1 py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-stone-300 text-white font-bold text-xs shadow-xs transition flex items-center justify-center gap-1.5 cursor-pointer disabled:cursor-not-allowed"
+                  >
+                    {isSendingRecovery ? (
+                      <>
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        <span>Enviando código...</span>
+                      </>
+                    ) : (
+                      <>
+                        <MessageCircle className="w-3.5 h-3.5" />
+                        <span>Recuperar Senha</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              </form>
+            )}
+
+            {/* PASSO 2: DIGITAR O CÓDIGO E A NOVA SENHA */}
+            {forgotStep === 'verify' && (
+              <form onSubmit={handleVerifyAndResetPassword} className="space-y-3">
+                {/* Info badge do WhatsApp com opção de trocar número */}
+                <div className="p-2.5 rounded-xl bg-stone-50 border border-stone-200 flex items-center justify-between text-xs">
+                  <div className="flex items-center gap-2">
+                    <MessageCircle className="w-4 h-4 text-emerald-600" />
+                    <div>
+                      <span className="text-[10px] text-stone-500 block">Enviado para:</span>
+                      <strong className="text-stone-900 font-mono text-xs">{forgotPhone}</strong>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setForgotStep('request');
+                      setForgotError(null);
+                      setForgotSuccess(null);
+                    }}
+                    className="text-[11px] text-orange-600 hover:text-orange-700 font-semibold hover:underline cursor-pointer"
+                  >
+                    Trocar número
+                  </button>
+                </div>
+
+                {/* Campo: Código de Verificação */}
+                <div>
+                  <label className="block text-xs font-semibold text-stone-700 mb-1">
+                    Código de Verificação (WhatsApp) *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    maxLength={10}
+                    autoFocus
+                    value={forgotCode}
+                    onChange={(e) => setForgotCode(e.target.value.replace(/\D/g, ''))}
+                    placeholder="000000"
+                    className="w-full p-2.5 bg-stone-50 border border-stone-300 rounded-xl text-center text-lg font-mono font-bold tracking-widest text-stone-900 focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500"
+                  />
+                  <span className="text-[10px] text-stone-500 mt-1 block text-center">
+                    Digite os números recebidos na mensagem de WhatsApp
+                  </span>
+                </div>
+
+                {/* Campo: Nova Senha */}
+                <div>
+                  <label className="block text-xs font-semibold text-stone-700 mb-1">
+                    Nova Senha (mínimo 6 caracteres) *
+                  </label>
+                  <div className="relative">
+                    <input
+                      type={showForgotNewPassword ? 'text' : 'password'}
+                      required
+                      value={forgotNewPassword}
+                      onChange={(e) => setForgotNewPassword(e.target.value)}
+                      placeholder="Nova senha segura"
+                      className="w-full p-2.5 pr-9 bg-stone-50 border border-stone-200 rounded-xl text-xs focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowForgotNewPassword(!showForgotNewPassword)}
+                      className="absolute right-2.5 top-2.5 text-stone-400 hover:text-stone-600 cursor-pointer"
+                    >
+                      {showForgotNewPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
+                </div>
+
+                {/* Campo: Confirmar Nova Senha */}
+                <div>
+                  <label className="block text-xs font-semibold text-stone-700 mb-1">
+                    Confirmar Nova Senha *
+                  </label>
+                  <div className="relative">
+                    <input
+                      type={showForgotConfirmPassword ? 'text' : 'password'}
+                      required
+                      value={forgotConfirmPassword}
+                      onChange={(e) => setForgotConfirmPassword(e.target.value)}
+                      placeholder="Repita a nova senha"
+                      className="w-full p-2.5 pr-9 bg-stone-50 border border-stone-200 rounded-xl text-xs focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowForgotConfirmPassword(!showForgotConfirmPassword)}
+                      className="absolute right-2.5 top-2.5 text-stone-400 hover:text-stone-600 cursor-pointer"
+                    >
+                      {showForgotConfirmPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
+                </div>
+
+                {/* Link para reenviar código */}
+                <div className="text-center pt-0.5">
+                  <button
+                    type="button"
+                    disabled={forgotCooldownSeconds > 0 || isSendingRecovery}
+                    onClick={() => handleRequestPasswordRecovery()}
+                    className="text-xs text-orange-600 hover:text-orange-700 font-semibold hover:underline disabled:text-stone-400 disabled:no-underline cursor-pointer disabled:cursor-not-allowed inline-flex items-center gap-1"
+                  >
+                    <RefreshCw className={`w-3 h-3 ${isSendingRecovery ? 'animate-spin' : ''}`} />
+                    {forgotCooldownSeconds > 0 ? (
+                      <span>Reenviar código em {forgotCooldownSeconds}s</span>
+                    ) : (
+                      <span>Não recebeu o código? Reenviar</span>
+                    )}
+                  </button>
+                </div>
+
+                {/* Botões de Ação */}
+                <div className="pt-2 flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsForgotPasswordModalOpen(false);
+                      setIsLoginPasswordModalOpen(true);
+                      setForgotStep('request');
+                      setForgotError(null);
+                      setForgotSuccess(null);
+                    }}
+                    className="py-2.5 px-3 rounded-xl bg-stone-100 hover:bg-stone-200 text-stone-700 font-semibold text-xs transition cursor-pointer"
+                  >
+                    Voltar ao Login
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={isResettingPassword}
+                    className="flex-1 py-2.5 px-3 rounded-xl bg-orange-600 hover:bg-orange-700 disabled:bg-stone-300 text-white font-bold text-xs shadow-xs transition flex items-center justify-center gap-1.5 cursor-pointer disabled:cursor-not-allowed"
+                  >
+                    {isResettingPassword ? (
+                      <>
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        <span>Redefinindo senha...</span>
+                      </>
+                    ) : (
+                      <>
+                        <Check className="w-3.5 h-3.5" />
+                        <span>Redefinir Senha e Entrar</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              </form>
+            )}
           </div>
         </div>
       )}
