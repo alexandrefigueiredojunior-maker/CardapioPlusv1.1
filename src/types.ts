@@ -69,6 +69,8 @@ export interface Restaurante {
   avaliacoes_periodo_calculo?: '30_dias' | '60_dias' | '90_dias';
   nota_media?: number;
   total_avaliacoes?: number;
+  dapi_session_id?: string | null;
+  dapi_status?: 'connected' | 'disconnected' | 'connecting' | 'qrcode' | string | null;
   created_at: string;
   updated_at: string;
 }
@@ -234,6 +236,8 @@ export interface RestaurantUser {
   role: UserRole;
   restaurantName: string;
   restaurantLogoUrl?: string;
+  dapi_session_id?: string | null;
+  dapi_status?: string | null;
 }
 
 export type PlanoAssinatura = 'basico' | 'plus';

@@ -418,6 +418,8 @@ export async function fetchUserSessionData(): Promise<{
         role: syntheticVinculo.perfil,
         restaurantName: fallbackRest.nome,
         restaurantLogoUrl: fallbackRest.logo_url,
+        dapi_session_id: fallbackRest.dapi_session_id || fallbackRest.id,
+        dapi_status: fallbackRest.dapi_status || 'disconnected',
       };
 
       return {
@@ -505,6 +507,8 @@ export async function fetchUserSessionData(): Promise<{
     role: vinculo.perfil,
     restaurantName: restauranteData.nome,
     restaurantLogoUrl: restauranteData.logo_url,
+    dapi_session_id: restauranteData.dapi_session_id || restauranteData.id,
+    dapi_status: restauranteData.dapi_status || 'disconnected',
   };
 
   return {

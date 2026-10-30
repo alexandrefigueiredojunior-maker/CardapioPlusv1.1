@@ -19,7 +19,6 @@ import {
   Star,
 } from 'lucide-react';
 import { ActiveTab, RestaurantUser, PlanoAssinatura } from '../types';
-import { PWAInstallButton } from './PWAInstallButton';
 
 interface SidebarProps {
   activeTab: ActiveTab;
@@ -357,12 +356,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
               </div>
               {!isCollapsed && <ExternalLink className="w-3.5 h-3.5" />}
             </button>
-          </div>
-        )}
-
-        {!isCollapsed && (
-          <div className="pt-2">
-            <PWAInstallButton variant="sidebar" />
           </div>
         )}
       </div>
