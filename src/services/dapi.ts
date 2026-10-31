@@ -359,8 +359,8 @@ export async function fetchDapiSessionStatus(sessionId: string): Promise<DapiSta
 }
 
 /**
- * Consulta o status atual de conexão da D-API na tabela restaurantes do Supabase
- * e valida o endpoint da D-API para detectar quando o token expirou
+ * Consulta o status atual de conexão da D-API diretamente no servidor
+ * e valida o status com a D-API ao vivo, sincronizando o estado com o banco
  */
 export async function checkDapiStatus(
   restauranteId: string,
@@ -370,10 +370,51 @@ export async function checkDapiStatus(
     return { connected: false, status: 'disconnected', isExpired: false };
   }
 
-  let dbStatus: string | null = null;
-  let resolvedSessionId: string | null = customSessionId || null;
+  let resolvedSessionId: string | null = customSessionId || restauranteId || null;
 
-  // 1. Consulta rápida via Supabase Client
+  // 1. Sempre verifica o status ao vivo na D-API se tivermos o sessionId
+  if (resolvedSessionId) {
+    try {
+      const sessionResult = await fetchDapiSessionStatus(resolvedSessionId);
+      // Se a D-API retornou status ativo ou erro de comunicação real, respeita a resposta da D-API
+      if (sessionResult.connected) {
+        return sessionResult;
+      }
+      if (sessionResult.isExpired) {
+        return sessionResult;
+      }
+      if (sessionResult.status === 'error') {
+        return sessionResult;
+      }
+      if (sessionResult.status === 'connecting' || sessionResult.status === 'qrcode') {
+        return sessionResult;
+      }
+    } catch (e) {
+      console.warn('[checkDapiStatus] Falha ao consultar D-API ao vivo:', e);
+    }
+  }
+
+  // 2. Consulta via endpoint sincronizado do restaurante (/api/dapi/restaurante-status/:restauranteId)
+  try {
+    const resp = await fetch(`/api/dapi/restaurante-status/${encodeURIComponent(restauranteId)}`);
+    if (resp.ok) {
+      const json = await resp.json();
+      if (json.success) {
+        const isConn = json.connected === true || json.status === 'connected';
+        const isExp = json.expired === true || json.status === 'expired';
+        return {
+          connected: isConn,
+          status: isConn ? 'connected' : isExp ? 'expired' : ((json.status as DapiConnectionState) || 'disconnected'),
+          isExpired: isExp,
+          sessionId: json.dapi_session_id || resolvedSessionId,
+          rawStatus: json.dapi_status,
+        };
+      }
+    }
+  } catch {}
+
+  // 3. Fallback via Supabase Client
+  let dbStatus: string | null = null;
   if (supabase) {
     try {
       const { data, error } = await supabase
@@ -393,69 +434,14 @@ export async function checkDapiStatus(
     }
   }
 
-  // 2. Fallback via endpoint de status do restaurante
-  if (!dbStatus) {
-    try {
-      const resp = await fetch(`/api/dapi/restaurante-status/${encodeURIComponent(restauranteId)}`);
-      if (resp.ok) {
-        const json = await resp.json();
-        if (json.success) {
-          dbStatus = json.dapi_status || json.status;
-          if (!resolvedSessionId && json.dapi_session_id) {
-            resolvedSessionId = json.dapi_session_id;
-          }
-        }
-      }
-    } catch {}
-  }
-
   const normalizedDbStatus = (dbStatus || '').toLowerCase();
-  const isDbExpired = normalizedDbStatus === 'expired' || normalizedDbStatus === 'token_expired';
   const isDbConnected = normalizedDbStatus === 'connected';
-
-  // Se o banco já acusar expired ou connected, temos resposta confiável
-  if (isDbExpired) {
-    return {
-      connected: false,
-      status: 'expired',
-      isExpired: true,
-      sessionId: resolvedSessionId,
-      rawStatus: dbStatus,
-    };
-  }
-
-  if (isDbConnected) {
-    return {
-      connected: true,
-      status: 'connected',
-      isExpired: false,
-      sessionId: resolvedSessionId,
-      rawStatus: dbStatus,
-    };
-  }
-
-  // 3. Se não estiver conectado no banco, consulta o endpoint da D-API diretamente para checar status e expiração
-  if (resolvedSessionId) {
-    try {
-      const sessionResult = await fetchDapiSessionStatus(resolvedSessionId);
-      // Preserva erros reais de autenticação ou comunicação (não converte silenciosamente para disconnected)
-      if (sessionResult.status === 'error') {
-        return sessionResult;
-      }
-      if (sessionResult.isExpired || sessionResult.connected || sessionResult.status === 'qrcode' || sessionResult.status === 'connecting') {
-        return sessionResult;
-      }
-      if (sessionResult.status === 'disconnected') {
-        return sessionResult;
-      }
-      return sessionResult;
-    } catch {}
-  }
+  const isDbExpired = normalizedDbStatus === 'expired' || normalizedDbStatus === 'token_expired';
 
   return {
-    connected: false,
-    status: (normalizedDbStatus as DapiConnectionState) || 'disconnected',
-    isExpired: false,
+    connected: isDbConnected,
+    status: isDbConnected ? 'connected' : isDbExpired ? 'expired' : 'disconnected',
+    isExpired: isDbExpired,
     sessionId: resolvedSessionId,
     rawStatus: dbStatus,
   };
