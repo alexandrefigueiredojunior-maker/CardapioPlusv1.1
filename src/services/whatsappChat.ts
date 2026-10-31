@@ -131,88 +131,94 @@ export async function atualizarStatusConversa(
  * Envia uma mensagem via Edge Function / Endpoint Backend seguro.
  * Não expõe a API Key da D-API no cliente.
  */
+/**
+ * Envia uma mensagem via Edge Function DAPI-SEND-MESSAGE publicada no Supabase.
+ * Parâmetros: conversa_id (ID da conversa selecionada) e text (conteúdo digitado).
+ * Não expõe a API Key da D-API no cliente frontend.
+ */
 export async function enviarMensagemWhatsApp(params: {
   conversaId: string;
-  restauranteId: string;
-  telefone: string;
   texto: string;
+  restauranteId?: string;
+  telefone?: string;
 }): Promise<{ success: boolean; message?: MensagemWhatsApp; error?: string }> {
-  const { conversaId, restauranteId, telefone, texto } = params;
+  const { conversaId, texto } = params;
 
   if (!conversaId || !texto?.trim()) {
     return { success: false, error: 'Mensagem e conversa são obrigatórias.' };
   }
 
-  // 1. Tenta envio através do endpoint backend /api/whatsapp/send-message
-  try {
-    const response = await fetch('/api/whatsapp/send-message', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        conversa_id: conversaId,
-        restaurante_id: restauranteId,
-        telefone,
-        texto: texto.trim(),
-      }),
-    });
+  const trimmedText = texto.trim();
 
-    if (response.ok) {
-      const data = await response.json();
-      return { success: true, message: data.message };
-    }
-  } catch (backendErr) {
-    console.warn('[WhatsAppChat] Backend route indisponível, tentando fallback Edge Function...', backendErr);
-  }
-
-  // 2. Fallback: Edge Function Supabase (se configurada)
   try {
-    const { data, error } = await supabase.functions.invoke('send-whatsapp-message', {
+    // 1. Invoca a Edge Function DAPI-SEND-MESSAGE publicada no Supabase
+    const { data, error } = await supabase.functions.invoke('DAPI-SEND-MESSAGE', {
       body: {
         conversa_id: conversaId,
-        restaurante_id: restauranteId,
-        telefone,
-        texto: texto.trim(),
+        text: trimmedText,
       },
     });
 
-    if (!error && data?.success) {
-      return { success: true, message: data.message };
-    }
-  } catch (fnErr) {
-    console.warn('[WhatsAppChat] Edge function não disponível, inserindo diretamente:', fnErr);
-  }
-
-  // 3. Fallback Direto Supabase DB (caso backend / Edge Function estejam inacessíveis)
-  try {
-    const { data: inserted, error: dbErr } = await supabase
-      .from('mensagens_whatsapp')
-      .insert({
-        conversa_id: conversaId,
-        remetente: 'atendente',
-        conteudo: texto.trim(),
-        tipo: 'texto',
-        created_at: new Date().toISOString(),
-      })
-      .select()
-      .single();
-
-    if (dbErr) {
-      return { success: false, error: dbErr.message };
+    if (error) {
+      let detailedError = error.message || 'Falha ao enviar mensagem via Edge Function.';
+      try {
+        if ((error as any).context && typeof (error as any).context.json === 'function') {
+          const body = await (error as any).context.json();
+          if (body?.error) detailedError = body.error;
+          else if (body?.message) detailedError = body.message;
+        }
+      } catch {}
+      console.error('[WhatsAppChat] Erro na Edge Function DAPI-SEND-MESSAGE:', error);
+      return { success: false, error: detailedError };
     }
 
-    await supabase
-      .from('conversas_whatsapp')
-      .update({
-        ultima_mensagem: texto.trim(),
-        updated_at: new Date().toISOString(),
-      })
-      .eq('id', conversaId);
+    if (data && typeof data === 'object') {
+      if (data.error) {
+        return { success: false, error: String(data.error) };
+      }
+      if (data.success === false) {
+        return { success: false, error: data.error || data.message || 'Erro no envio da mensagem.' };
+      }
+    }
 
-    return { success: true, message: inserted as MensagemWhatsApp };
+    // 2. Extrai o registro oficial da mensagem retornado pelo Supabase
+    let messageRecord: MensagemWhatsApp | undefined = undefined;
+    if (data?.message && typeof data.message === 'object' && data.message.id) {
+      messageRecord = data.message as MensagemWhatsApp;
+    } else if (data?.data && typeof data.data === 'object' && data.data.id) {
+      messageRecord = data.data as MensagemWhatsApp;
+    } else if (data?.id && (data.conteudo || data.conversa_id)) {
+      messageRecord = data as MensagemWhatsApp;
+    }
+
+    // Se a Edge Function não retornou o registro completo da mensagem no payload,
+    // busca a mensagem real mais recente gravada no Supabase para esta conversa
+    if (!messageRecord) {
+      try {
+        const { data: latest } = await supabase
+          .from('mensagens_whatsapp')
+          .select('*')
+          .eq('conversa_id', conversaId)
+          .eq('remetente', 'atendente')
+          .order('created_at', { ascending: false })
+          .limit(1)
+          .maybeSingle();
+
+        if (latest) {
+          messageRecord = latest as MensagemWhatsApp;
+        }
+      } catch (dbErr) {
+        console.warn('[WhatsAppChat] Não foi possível consultar registro pós-envio:', dbErr);
+      }
+    }
+
+    return { success: true, message: messageRecord };
   } catch (err: any) {
-    return { success: false, error: err?.message || 'Erro ao enviar mensagem.' };
+    console.error('[WhatsAppChat] Exceção ao chamar DAPI-SEND-MESSAGE:', err);
+    return {
+      success: false,
+      error: err?.message || 'Erro inesperado ao conectar com o serviço de envio.',
+    };
   }
 }
 

@@ -53,6 +53,7 @@ export const WhatsAppChatView: React.FC<WhatsAppChatViewProps> = ({ user }) => {
   const [isLoadingMensagens, setIsLoadingMensagens] = useState(false);
   const [isSending, setIsSending] = useState(false);
   const [inputTexto, setInputTexto] = useState('');
+  const [sendError, setSendError] = useState<string | null>(null);
 
   // Filtros e Busca
   const [searchTerm, setSearchTerm] = useState('');
@@ -237,53 +238,54 @@ export const WhatsAppChatView: React.FC<WhatsAppChatViewProps> = ({ user }) => {
   }, [selectedConversaId]);
 
   /**
-   * 5. Envio de mensagem pelo atendente
+   * 5. Envio de mensagem pelo atendente via Edge Function DAPI-SEND-MESSAGE
    */
   const handleEnviarMensagem = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     if (!selectedConversa || !inputTexto.trim() || isSending) return;
 
     const texto = inputTexto.trim();
-    setInputTexto('');
     setIsSending(true);
-
-    // Adiciona otimisticamente na tela
-    const tempId = `temp-${Date.now()}`;
-    const tempMsg: MensagemWhatsApp = {
-      id: tempId,
-      conversa_id: selectedConversa.id,
-      remetente: 'atendente',
-      conteudo: texto,
-      tipo: 'texto',
-      created_at: new Date().toISOString(),
-    };
-    setMensagens((prev) => [...prev, tempMsg]);
-    setTimeout(() => scrollToBottom(true), 30);
+    setSendError(null);
 
     try {
       const res = await enviarMensagemWhatsApp({
         conversaId: selectedConversa.id,
-        restauranteId,
-        telefone: selectedConversa.telefone_cliente,
         texto,
       });
 
-      if (res.success && res.message) {
-        // Substitui a mensagem temporária pelo registro oficial do banco
-        setMensagens((prev) =>
-          prev.map((m) => (m.id === tempId ? res.message! : m))
-        );
-        // Atualiza na lista de conversas
-        setConversas((prev) =>
-          prev.map((c) =>
-            c.id === selectedConversa.id
-              ? { ...c, ultima_mensagem: texto, updated_at: new Date().toISOString() }
-              : c
-          )
-        );
+      if (!res.success) {
+        // Se ocorrer um erro, mantém o texto no campo e exibe a mensagem de erro
+        setSendError(res.error || 'Falha ao enviar mensagem pelo WhatsApp.');
+        return;
       }
-    } catch (err) {
+
+      // Se o envio for confirmado, limpa o campo de digitação
+      setInputTexto('');
+
+      // Atualiza o histórico utilizando os dados do Supabase, sem criar mensagens fictícias
+      // Evita duplicar mensagens quando o Realtime receber a confirmação do envio
+      if (res.message) {
+        const msgReal = res.message;
+        setMensagens((prev) => {
+          if (prev.some((m) => m.id === msgReal.id)) return prev;
+          return [...prev, msgReal];
+        });
+      }
+
+      // Atualiza o preview na lista de conversas
+      setConversas((prev) =>
+        prev.map((c) =>
+          c.id === selectedConversa.id
+            ? { ...c, ultima_mensagem: texto, updated_at: new Date().toISOString() }
+            : c
+        )
+      );
+
+      setTimeout(() => scrollToBottom(true), 60);
+    } catch (err: any) {
       console.error('[WhatsAppChatView] Erro ao enviar mensagem:', err);
+      setSendError(err?.message || 'Erro inesperado ao enviar mensagem.');
     } finally {
       setIsSending(false);
       if (textareaRef.current) {
@@ -961,6 +963,26 @@ export const WhatsAppChatView: React.FC<WhatsAppChatViewProps> = ({ user }) => {
 
               {/* Barra de Digitação e Envio */}
               <div className="bg-white border-t border-stone-200 p-3 sm:p-4 flex-shrink-0">
+                {/* Mensagem de Erro no Envio */}
+                {sendError && (
+                  <div className="mb-2.5 max-w-4xl mx-auto px-3.5 py-2 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs flex items-center justify-between gap-2 shadow-2xs">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <AlertTriangle className="w-4 h-4 text-red-600 flex-shrink-0" />
+                      <span className="truncate">
+                        <strong>Erro ao enviar:</strong> {sendError}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setSendError(null)}
+                      className="text-red-500 hover:text-red-700 font-bold px-1.5 py-0.5 rounded text-xs cursor-pointer flex-shrink-0"
+                      title="Fechar aviso de erro"
+                    >
+                      ✕
+                    </button>
+                  </div>
+                )}
+
                 <form
                   onSubmit={handleEnviarMensagem}
                   className="flex items-end gap-2 max-w-4xl mx-auto"
@@ -969,7 +991,10 @@ export const WhatsAppChatView: React.FC<WhatsAppChatViewProps> = ({ user }) => {
                     <textarea
                       ref={textareaRef}
                       value={inputTexto}
-                      onChange={(e) => setInputTexto(e.target.value)}
+                      onChange={(e) => {
+                        setInputTexto(e.target.value);
+                        if (sendError) setSendError(null);
+                      }}
                       onKeyDown={(e) => {
                         if (e.key === 'Enter' && !e.shiftKey) {
                           e.preventDefault();
@@ -978,7 +1003,8 @@ export const WhatsAppChatView: React.FC<WhatsAppChatViewProps> = ({ user }) => {
                       }}
                       placeholder="Digite uma mensagem como atendente... (Pressione Enter para enviar)"
                       rows={1}
-                      className="w-full bg-transparent resize-none text-xs sm:text-sm text-stone-800 placeholder-stone-400 focus:outline-none max-h-24 scrollbar-thin"
+                      disabled={isSending}
+                      className="w-full bg-transparent resize-none text-xs sm:text-sm text-stone-800 placeholder-stone-400 focus:outline-none max-h-24 scrollbar-thin disabled:opacity-70"
                     />
                   </div>
 
