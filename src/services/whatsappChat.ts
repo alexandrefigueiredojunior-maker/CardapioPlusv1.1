@@ -142,7 +142,7 @@ export async function enviarMensagemWhatsApp(params: {
   restauranteId?: string;
   telefone?: string;
 }): Promise<{ success: boolean; message?: MensagemWhatsApp; error?: string }> {
-  const { conversaId, texto } = params;
+  const { conversaId, texto, restauranteId, telefone } = params;
 
   if (!conversaId || !texto?.trim()) {
     return { success: false, error: 'Mensagem e conversa são obrigatórias.' };
@@ -150,8 +150,8 @@ export async function enviarMensagemWhatsApp(params: {
 
   const trimmedText = texto.trim();
 
+  // 1. Invoca prioritariamente a Edge Function DAPI-SEND-MESSAGE no Supabase
   try {
-    // 1. Invoca a Edge Function DAPI-SEND-MESSAGE publicada no Supabase
     const { data, error } = await supabase.functions.invoke('DAPI-SEND-MESSAGE', {
       body: {
         conversa_id: conversaId,
@@ -159,65 +159,89 @@ export async function enviarMensagemWhatsApp(params: {
       },
     });
 
-    if (error) {
-      let detailedError = error.message || 'Falha ao enviar mensagem via Edge Function.';
-      try {
-        if ((error as any).context && typeof (error as any).context.json === 'function') {
-          const body = await (error as any).context.json();
-          if (body?.error) detailedError = body.error;
-          else if (body?.message) detailedError = body.message;
-        }
-      } catch {}
-      console.error('[WhatsAppChat] Erro na Edge Function DAPI-SEND-MESSAGE:', error);
-      return { success: false, error: detailedError };
-    }
-
-    if (data && typeof data === 'object') {
-      if (data.error) {
-        return { success: false, error: String(data.error) };
-      }
-      if (data.success === false) {
+    if (!error && data) {
+      if (data.error || data.success === false) {
         return { success: false, error: data.error || data.message || 'Erro no envio da mensagem.' };
       }
-    }
 
-    // 2. Extrai o registro oficial da mensagem retornado pelo Supabase
-    let messageRecord: MensagemWhatsApp | undefined = undefined;
-    if (data?.message && typeof data.message === 'object' && data.message.id) {
-      messageRecord = data.message as MensagemWhatsApp;
-    } else if (data?.data && typeof data.data === 'object' && data.data.id) {
-      messageRecord = data.data as MensagemWhatsApp;
-    } else if (data?.id && (data.conteudo || data.conversa_id)) {
-      messageRecord = data as MensagemWhatsApp;
-    }
-
-    // Se a Edge Function não retornou o registro completo da mensagem no payload,
-    // busca a mensagem real mais recente gravada no Supabase para esta conversa
-    if (!messageRecord) {
-      try {
-        const { data: latest } = await supabase
-          .from('mensagens_whatsapp')
-          .select('*')
-          .eq('conversa_id', conversaId)
-          .eq('remetente', 'atendente')
-          .order('created_at', { ascending: false })
-          .limit(1)
-          .maybeSingle();
-
-        if (latest) {
-          messageRecord = latest as MensagemWhatsApp;
-        }
-      } catch (dbErr) {
-        console.warn('[WhatsAppChat] Não foi possível consultar registro pós-envio:', dbErr);
+      // 2. Extrai o registro oficial da mensagem retornado pelo Supabase
+      let messageRecord: MensagemWhatsApp | undefined = undefined;
+      if (data?.message && typeof data.message === 'object' && data.message.id) {
+        messageRecord = data.message as MensagemWhatsApp;
+      } else if (data?.data && typeof data.data === 'object' && data.data.id) {
+        messageRecord = data.data as MensagemWhatsApp;
+      } else if (data?.id && (data.conteudo || data.conversa_id)) {
+        messageRecord = data as MensagemWhatsApp;
       }
+
+      // Se a Edge Function não retornou o registro completo da mensagem no payload,
+      // busca a mensagem real mais recente gravada no Supabase para esta conversa
+      if (!messageRecord) {
+        try {
+          const { data: latest } = await supabase
+            .from('mensagens_whatsapp')
+            .select('*')
+            .eq('conversa_id', conversaId)
+            .eq('remetente', 'atendente')
+            .order('created_at', { ascending: false })
+            .limit(1)
+            .maybeSingle();
+
+          if (latest) {
+            messageRecord = latest as MensagemWhatsApp;
+          }
+        } catch (dbErr) {
+          console.warn('[WhatsAppChat] Não foi possível consultar registro pós-envio:', dbErr);
+        }
+      }
+
+      return { success: true, message: messageRecord };
     }
 
-    return { success: true, message: messageRecord };
+    if (error) {
+      console.warn('[WhatsAppChat] Edge Function DAPI-SEND-MESSAGE retornou erro:', error.message);
+    }
   } catch (err: any) {
-    console.error('[WhatsAppChat] Exceção ao chamar DAPI-SEND-MESSAGE:', err);
+    console.warn('[WhatsAppChat] Falha ao invocar DAPI-SEND-MESSAGE:', err?.message);
+  }
+
+  // 2. Fallback Seguro: rota /api/whatsapp/send-message do servidor backend
+  try {
+    const { data: sessionData } = await supabase.auth.getSession();
+    const token = sessionData?.session?.access_token;
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+    };
+    if (token) {
+      headers['Authorization'] = `Bearer ${token}`;
+    }
+
+    const resp = await fetch('/api/whatsapp/send-message', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        conversa_id: conversaId,
+        texto: trimmedText,
+        text: trimmedText,
+        restaurante_id: restauranteId,
+        telefone,
+      }),
+    });
+
+    if (resp.ok) {
+      const respJson = await resp.json();
+      if (respJson.success) {
+        return { success: true, message: respJson.message };
+      }
+      return { success: false, error: respJson.error || 'Erro no processamento do envio.' };
+    }
+
+    const errJson = await resp.json().catch(() => null);
+    return { success: false, error: errJson?.error || `Falha no envio (HTTP ${resp.status}).` };
+  } catch (fallbackErr: any) {
     return {
       success: false,
-      error: err?.message || 'Erro inesperado ao conectar com o serviço de envio.',
+      error: fallbackErr?.message || 'Erro inesperado ao conectar com o serviço de envio.',
     };
   }
 }

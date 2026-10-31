@@ -64,7 +64,15 @@ export const resilientFetch = async (input: RequestInfo | URL, init?: RequestIni
   }
 
   try {
-    return await fetch(input, init);
+    const directResp = await fetch(input, init);
+    // Se a chamada direta para Edge Function retornar 404 (ex: DAPI-SEND-MESSAGE ainda não publicada no Supabase),
+    // tenta através do proxy do backend onde há resolução garantida
+    if (directResp.status === 404 && supabaseUrl && urlStr.includes('DAPI-SEND-MESSAGE')) {
+      const proxiedUrl = urlStr.replace(supabaseUrl, '/api/supabase');
+      console.warn(`[Supabase Resilient Fetch] DAPI-SEND-MESSAGE retornou 404 direto. Alternando para proxy ${proxiedUrl}...`);
+      return fetch(proxiedUrl, init);
+    }
+    return directResp;
   } catch (err: any) {
     if (supabaseUrl && urlStr.startsWith(supabaseUrl)) {
       preferProxy = true;

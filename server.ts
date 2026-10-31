@@ -86,6 +86,33 @@ app.all('/api/supabase/*', async (req, res) => {
       body: bodyBuffer,
     });
 
+    // Se a Edge Function DAPI-SEND-MESSAGE ainda não estiver publicada no cluster do Supabase (404),
+    // executa o envio seguro diretamente pelo backend sem quebrar o cliente
+    if (response.status === 404 && /DAPI-SEND-MESSAGE/i.test(rawSubPath)) {
+      console.warn('[Proxy /api/supabase] DAPI-SEND-MESSAGE retornou 404 upstream no Supabase. Executando processamento local seguro...');
+      let parsedBody: any = {};
+      if (bodyBuffer) {
+        try {
+          parsedBody = JSON.parse(bodyBuffer.toString('utf-8'));
+        } catch {}
+      }
+      const conversa_id = parsedBody.conversa_id || req.body?.conversa_id;
+      const text = parsedBody.text || parsedBody.texto || req.body?.text || req.body?.texto;
+
+      if (conversa_id && text) {
+        try {
+          const sendResult = await executeSendMessageInternal({
+            conversa_id,
+            texto: text,
+            authHeader: forwardHeaders['authorization'],
+          });
+          return res.status(200).json(sendResult);
+        } catch (innerErr: any) {
+          return res.status(500).json({ error: innerErr?.message || 'Falha ao processar envio.' });
+        }
+      }
+    }
+
     res.status(response.status);
     response.headers.forEach((val, name) => {
       const lower = name.toLowerCase();
@@ -739,61 +766,85 @@ app.all(['/api/dapi/connections/cloud-api/:id', '/api/dapi/connections/:id'], as
   }
 });
 
-// Endpoint seguro para envio de mensagem no WhatsApp (sem expor API key no frontend)
-app.post(['/api/whatsapp/send-message', '/api/dapi/messages/send'], async (req, res) => {
-  res.setHeader('Content-Type', 'application/json');
-  try {
-    const { conversa_id, restaurante_id, telefone, texto } = req.body || {};
+// Função central para envio e gravação oficial de mensagens do WhatsApp
+export async function executeSendMessageInternal(params: {
+  conversa_id: string;
+  texto: string;
+  restaurante_id?: string;
+  telefone?: string;
+  authHeader?: string;
+}) {
+  const { conversa_id } = params;
+  const texto = (params.texto || '').trim();
+  let { restaurante_id, telefone } = params;
 
-    if (!conversa_id || !texto?.trim()) {
-      return res.status(400).json({ success: false, error: 'conversa_id e texto são obrigatórios.' });
-    }
+  if (!conversa_id || !texto) {
+    throw new Error('conversa_id e texto são obrigatórios.');
+  }
 
-    const authHeader = req.headers.authorization;
-    const supabaseClient = getBackendSupabase(authHeader);
+  const supabaseClient = getBackendSupabase(params.authHeader);
 
-    // 1. Grava a mensagem na tabela mensagens_whatsapp
-    const { data: insertedMsg, error: insertError } = await supabaseClient
-      .from('mensagens_whatsapp')
-      .insert({
-        conversa_id,
-        remetente: 'atendente',
-        conteudo: texto.trim(),
-        tipo: 'texto',
-        created_at: new Date().toISOString(),
-      })
-      .select()
-      .single();
+  // 1. Busca dados da conversa caso telefone ou restaurante_id não tenham sido informados
+  if ((!telefone || !restaurante_id) && conversa_id) {
+    try {
+      const { data: conv } = await supabaseClient
+        .from('conversas_whatsapp')
+        .select('restaurante_id, telefone_cliente')
+        .eq('id', conversa_id)
+        .maybeSingle();
 
-    if (insertError) {
-      console.error('[API send-message] Erro ao inserir mensagem no Supabase:', insertError);
-      return res.status(500).json({ success: false, error: insertError.message });
-    }
-
-    // 2. Atualiza conversas_whatsapp (ultima_mensagem, updated_at)
-    await supabaseClient
-      .from('conversas_whatsapp')
-      .update({
-        ultima_mensagem: texto.trim(),
-        updated_at: new Date().toISOString(),
-      })
-      .eq('id', conversa_id);
-
-    // 3. Envia para a D-API (se configurada)
-    const dapiApiKey = (process.env.DAPI_API_KEY || process.env.VITE_DAPI_API_KEY || '').trim();
-    let dapiMessageId: string | null = null;
-    let dapiSent = false;
-
-    if (dapiApiKey && telefone) {
-      // Normaliza telefone (adiciona DDI 55 se ausente)
-      let cleanPhone = String(telefone).replace(/\D/g, '');
-      if (cleanPhone.length >= 10 && !cleanPhone.startsWith('55')) {
-        cleanPhone = `55${cleanPhone}`;
+      if (conv) {
+        if (!telefone) telefone = conv.telefone_cliente;
+        if (!restaurante_id) restaurante_id = conv.restaurante_id;
       }
+    } catch (e) {
+      console.warn('[executeSendMessageInternal] Aviso ao buscar conversa:', e);
+    }
+  }
 
-      // Busca dapi_session_id do restaurante
-      let sessionId = restaurante_id;
-      if (restaurante_id) {
+  // 2. Grava a mensagem na tabela mensagens_whatsapp
+  const { data: insertedMsg, error: insertError } = await supabaseClient
+    .from('mensagens_whatsapp')
+    .insert({
+      conversa_id,
+      remetente: 'atendente',
+      conteudo: texto,
+      tipo: 'texto',
+      created_at: new Date().toISOString(),
+    })
+    .select()
+    .single();
+
+  if (insertError) {
+    console.error('[executeSendMessageInternal] Erro ao inserir mensagem no Supabase:', insertError);
+    throw new Error(insertError.message);
+  }
+
+  // 3. Atualiza conversas_whatsapp (ultima_mensagem, updated_at)
+  await supabaseClient
+    .from('conversas_whatsapp')
+    .update({
+      ultima_mensagem: texto,
+      updated_at: new Date().toISOString(),
+    })
+    .eq('id', conversa_id);
+
+  // 4. Envia para a D-API (se configurada)
+  const dapiApiKey = (process.env.DAPI_API_KEY || process.env.VITE_DAPI_API_KEY || '').trim();
+  let dapiMessageId: string | null = null;
+  let dapiSent = false;
+
+  if (dapiApiKey && telefone) {
+    // Normaliza telefone (adiciona DDI 55 se ausente)
+    let cleanPhone = String(telefone).replace(/\D/g, '');
+    if (cleanPhone.length >= 10 && !cleanPhone.startsWith('55')) {
+      cleanPhone = `55${cleanPhone}`;
+    }
+
+    // Busca dapi_session_id do restaurante
+    let sessionId = restaurante_id;
+    if (restaurante_id) {
+      try {
         const { data: rest } = await supabaseClient
           .from('restaurantes')
           .select('dapi_session_id')
@@ -802,60 +853,80 @@ app.post(['/api/whatsapp/send-message', '/api/dapi/messages/send'], async (req, 
         if (rest?.dapi_session_id) {
           sessionId = rest.dapi_session_id;
         }
-      }
-
-      if (sessionId) {
-        const headers: Record<string, string> = {
-          'Content-Type': 'application/json',
-          'Authorization': dapiApiKey.startsWith('Bearer ') ? dapiApiKey : `Bearer ${dapiApiKey}`,
-          'Accept': 'application/json',
-        };
-
-        const payloads = [
-          { phone: cleanPhone, message: texto.trim() },
-          { number: cleanPhone, message: texto.trim() },
-          { to: cleanPhone, text: texto.trim() },
-        ];
-
-        const endpoints = [
-          `https://api.d-api.cloud/api/v1/sessions/${encodeURIComponent(sessionId)}/send-message`,
-          `https://api.d-api.cloud/api/v1/messages/send-text`,
-          `https://api.d-api.cloud/api/v1/sessions/${encodeURIComponent(sessionId)}/messages`,
-        ];
-
-        for (const ep of endpoints) {
-          try {
-            const dapiResp = await fetch(ep, {
-              method: 'POST',
-              headers,
-              body: JSON.stringify(payloads[0]),
-            });
-            if (dapiResp.ok) {
-              const resJson: any = await dapiResp.json().catch(() => null);
-              dapiMessageId = resJson?.messageId || resJson?.id || resJson?.key?.id || null;
-              dapiSent = true;
-              break;
-            }
-          } catch (e) {
-            // tenta o próximo
-          }
-        }
-
-        if (dapiMessageId && insertedMsg?.id) {
-          await supabaseClient
-            .from('mensagens_whatsapp')
-            .update({ dapi_message_id: dapiMessageId })
-            .eq('id', insertedMsg.id);
-        }
-      }
+      } catch {}
     }
 
-    return res.status(200).json({
-      success: true,
-      message: insertedMsg,
-      dapiSent,
-      dapiMessageId,
+    if (sessionId) {
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        'Authorization': dapiApiKey.startsWith('Bearer ') ? dapiApiKey : `Bearer ${dapiApiKey}`,
+        'Accept': 'application/json',
+      };
+
+      const payloads = [
+        { phone: cleanPhone, message: texto },
+        { number: cleanPhone, message: texto },
+        { to: cleanPhone, text: texto },
+      ];
+
+      const endpoints = [
+        `https://api.d-api.cloud/api/v1/sessions/${encodeURIComponent(sessionId)}/send-message`,
+        `https://api.d-api.cloud/api/v1/messages/send-text`,
+        `https://api.d-api.cloud/api/v1/sessions/${encodeURIComponent(sessionId)}/messages`,
+      ];
+
+      for (const ep of endpoints) {
+        try {
+          const dapiResp = await fetch(ep, {
+            method: 'POST',
+            headers,
+            body: JSON.stringify(payloads[0]),
+          });
+          if (dapiResp.ok) {
+            const resJson: any = await dapiResp.json().catch(() => null);
+            dapiMessageId = resJson?.messageId || resJson?.id || resJson?.key?.id || null;
+            dapiSent = true;
+            break;
+          }
+        } catch (e) {
+          // tenta o próximo
+        }
+      }
+
+      if (dapiMessageId && insertedMsg?.id) {
+        await supabaseClient
+          .from('mensagens_whatsapp')
+          .update({ dapi_message_id: dapiMessageId })
+          .eq('id', insertedMsg.id);
+      }
+    }
+  }
+
+  return {
+    success: true,
+    message: insertedMsg,
+    data: insertedMsg,
+    dapiSent,
+    dapiMessageId,
+  };
+}
+
+// Endpoint seguro para envio de mensagem no WhatsApp (sem expor API key no frontend)
+app.post(['/api/whatsapp/send-message', '/api/dapi/messages/send'], async (req, res) => {
+  res.setHeader('Content-Type', 'application/json');
+  try {
+    const { conversa_id, restaurante_id, telefone, texto, text } = req.body || {};
+    const finalTexto = text || texto;
+
+    const result = await executeSendMessageInternal({
+      conversa_id,
+      texto: finalTexto,
+      restaurante_id,
+      telefone,
+      authHeader: req.headers.authorization,
     });
+
+    return res.status(200).json(result);
   } catch (err: any) {
     console.error('[API send-message] Erro interno:', err);
     return res.status(500).json({ success: false, error: err?.message || 'Erro ao enviar mensagem.' });

@@ -252,6 +252,8 @@ export const WhatsAppChatView: React.FC<WhatsAppChatViewProps> = ({ user }) => {
       const res = await enviarMensagemWhatsApp({
         conversaId: selectedConversa.id,
         texto,
+        restauranteId: selectedConversa.restaurante_id || restauranteId,
+        telefone: selectedConversa.telefone_cliente,
       });
 
       if (!res.success) {
