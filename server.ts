@@ -364,13 +364,20 @@ app.get(['/api/dapi/sessions/:sessionId/status', '/api/dapi/sessions/:sessionId'
     return res.status(400).json({ success: false, error: 'sessionId é obrigatório.' });
   }
 
-  const dapiApiKey = (process.env.DAPI_API_KEY || process.env.VITE_DAPI_API_KEY || '').trim();
+  const dapiApiKey = (process.env.DAPI_API_KEY || '').trim();
+  if (!dapiApiKey) {
+    return res.status(500).json({
+      success: false,
+      error: 'DAPI_API_KEY não configurada no servidor.',
+      status: 'error',
+      sessionId,
+    });
+  }
+
   const headers: Record<string, string> = {
     'Accept': 'application/json, text/plain, */*',
+    'Authorization': dapiApiKey.startsWith('Bearer ') ? dapiApiKey : `Bearer ${dapiApiKey}`,
   };
-  if (dapiApiKey) {
-    headers['Authorization'] = dapiApiKey.startsWith('Bearer ') ? dapiApiKey : `Bearer ${dapiApiKey}`;
-  }
 
   try {
     const dapiResp = await fetch(`https://api.d-api.cloud/api/v1/sessions/${encodeURIComponent(sessionId)}`, {
@@ -379,9 +386,48 @@ app.get(['/api/dapi/sessions/:sessionId/status', '/api/dapi/sessions/:sessionId'
     });
 
     const data = await dapiResp.json().catch(() => null);
-    const sessionObj = data?.session || data;
 
-    const rawStatus = (sessionObj?.status || data?.status || '').toString().toLowerCase();
+    // Se a D-API retornou erro HTTP (ex: 401, 403, 404, 500)
+    // NÃO transforma silenciosamente falhas de autenticação ou comunicação em status 'disconnected'
+    if (!dapiResp.ok) {
+      if (dapiResp.status === 401 || dapiResp.status === 403) {
+        return res.status(dapiResp.status).json({
+          success: false,
+          error: data?.message || data?.error || 'Erro de autenticação na D-API (chave de API inválida ou não autorizada).',
+          status: 'error',
+          statusCode: dapiResp.status,
+          sessionId,
+          details: data,
+        });
+      }
+
+      if (dapiResp.status === 404) {
+        return res.status(404).json({
+          success: false,
+          error: data?.message || data?.error || 'Sessão não encontrada na D-API.',
+          status: 'not_found',
+          notFound: true,
+          statusCode: 404,
+          sessionId,
+          details: data,
+        });
+      }
+
+      return res.status(dapiResp.status).json({
+        success: false,
+        error: data?.message || data?.error || `Erro ${dapiResp.status} retornado pela D-API.`,
+        status: 'error',
+        statusCode: dapiResp.status,
+        sessionId,
+        details: data,
+      });
+    }
+
+    // Estrutura oficial da D-API: { success: true, data: { status, ... } } ou { session: { status, ... } } ou objeto raiz
+    const sessionObj = data?.data || data?.session || data;
+    const rawStatus = (sessionObj?.status || '').toString().toLowerCase();
+
+    const isConnected = rawStatus === 'connected' || sessionObj?.connected === true;
     const isExpired =
       sessionObj?.expired === true ||
       data?.expired === true ||
@@ -391,29 +437,38 @@ app.get(['/api/dapi/sessions/:sessionId/status', '/api/dapi/sessions/:sessionId'
       data?.error === 'TOKEN_EXPIRED' ||
       (typeof data?.message === 'string' && data.message.toLowerCase().includes('token expired'));
 
-    const isConnected =
-      !isExpired &&
-      (sessionObj?.connected === true ||
-        data?.connected === true ||
-        rawStatus === 'connected');
+    let resolvedStatus = 'disconnected';
+    if (isConnected) {
+      resolvedStatus = 'connected';
+    } else if (isExpired) {
+      resolvedStatus = 'expired';
+    } else if (rawStatus === 'connecting') {
+      resolvedStatus = 'connecting';
+    } else if (rawStatus === 'qrcode') {
+      resolvedStatus = 'qrcode';
+    } else if (rawStatus === 'logged_out' || rawStatus === 'disconnected') {
+      resolvedStatus = 'disconnected';
+    } else if (rawStatus) {
+      resolvedStatus = rawStatus;
+    }
 
-    const status = isConnected ? 'connected' : isExpired ? 'expired' : (rawStatus || 'disconnected');
-
-    return res.status(dapiResp.ok ? 200 : dapiResp.status).json({
-      success: dapiResp.ok,
+    return res.status(200).json({
+      success: true,
       sessionId,
-      status,
+      status: resolvedStatus,
       connected: isConnected,
       expired: isExpired,
+      session: sessionObj,
       details: data,
     });
   } catch (err: any) {
     console.error('[API /api/dapi/sessions/:sessionId/status Error]:', err);
-    return res.status(500).json({
+    return res.status(502).json({
       success: false,
-      error: err?.message || 'Falha ao consultar status da sessão na D-API.',
+      error: err?.message || 'Falha de comunicação com os servidores da D-API.',
       sessionId,
-      status: 'disconnected',
+      status: 'error',
+      statusCode: 502,
       connected: false,
       expired: false,
     });
@@ -421,6 +476,7 @@ app.get(['/api/dapi/sessions/:sessionId/status', '/api/dapi/sessions/:sessionId'
 });
 
 // Endpoint dedicado para desconectar / encerrar sessão na D-API (método DELETE)
+// Utiliza estritamente o endpoint oficial documentado: DELETE https://api.d-api.cloud/api/v1/sessions/{sessionId}
 const handleDapiDisconnect = async (req: any, res: any) => {
   res.setHeader('Content-Type', 'application/json');
   const sessionId = req.params.sessionId || req.body?.sessionId || req.query?.sessionId;
@@ -430,87 +486,83 @@ const handleDapiDisconnect = async (req: any, res: any) => {
     return res.status(400).json({ success: false, error: 'sessionId é obrigatório.' });
   }
 
-  const dapiApiKey = (process.env.DAPI_API_KEY || process.env.VITE_DAPI_API_KEY || '').trim();
+  const dapiApiKey = (process.env.DAPI_API_KEY || '').trim();
+  if (!dapiApiKey) {
+    return res.status(500).json({
+      success: false,
+      error: 'DAPI_API_KEY não configurada no servidor.',
+    });
+  }
+
   const headers: Record<string, string> = {
     'Accept': 'application/json, text/plain, */*',
     'Content-Type': 'application/json',
+    'Authorization': dapiApiKey.startsWith('Bearer ') ? dapiApiKey : `Bearer ${dapiApiKey}`,
   };
-  if (dapiApiKey) {
-    headers['Authorization'] = dapiApiKey.startsWith('Bearer ') ? dapiApiKey : `Bearer ${dapiApiKey}`;
-  }
 
-  let dapiSuccess = false;
-  let dapiResponseData: any = null;
-
-  // 1. Tenta DELETE https://api.d-api.cloud/api/v1/sessions/:sessionId
   try {
-    console.log(`[Proxy DELETE /api/dapi/sessions] Encerrando sessão D-API: ${sessionId}`);
+    console.log(`[Proxy DELETE /api/dapi/sessions] Encerrando sessão D-API via endpoint oficial DELETE: ${sessionId}`);
     const deleteResp = await fetch(`https://api.d-api.cloud/api/v1/sessions/${encodeURIComponent(sessionId)}`, {
       method: 'DELETE',
       headers,
     });
 
-    dapiResponseData = await deleteResp.json().catch(() => null);
+    const dapiResponseData = await deleteResp.json().catch(() => null);
+
+    // Só atualiza o Supabase quando a D-API confirmar a operação com status 2xx
     if (deleteResp.ok) {
-      dapiSuccess = true;
-    } else {
-      console.warn(`[Proxy DELETE /api/dapi/sessions] Retornou ${deleteResp.status}, tentando rotas alternativas...`);
-    }
-  } catch (err: any) {
-    console.warn('[Proxy DELETE /api/dapi/sessions] Falha na rota principal:', err?.message);
-  }
-
-  // 2. Se a rota principal não retornou ok, tenta rota de logout ou disconnect
-  if (!dapiSuccess) {
-    const alternativeUrls = [
-      { url: `https://api.d-api.cloud/api/v1/sessions/${encodeURIComponent(sessionId)}/logout`, method: 'POST' },
-      { url: `https://api.d-api.cloud/api/v1/sessions/${encodeURIComponent(sessionId)}/disconnect`, method: 'POST' },
-      { url: `https://api.d-api.cloud/api/v1/sessions/${encodeURIComponent(sessionId)}/disconnect`, method: 'DELETE' },
-      { url: `https://api.d-api.cloud/api/v1/connections/cloud-api/${encodeURIComponent(sessionId)}`, method: 'DELETE' },
-    ];
-
-    for (const alt of alternativeUrls) {
       try {
-        const altResp = await fetch(alt.url, { method: alt.method, headers });
-        if (altResp.ok) {
-          dapiSuccess = true;
-          dapiResponseData = await altResp.json().catch(() => ({ success: true }));
-          break;
+        const supabaseClient = getBackendSupabase();
+        if (restauranteId) {
+          await supabaseClient
+            .from('restaurantes')
+            .update({ dapi_status: 'disconnected', updated_at: new Date().toISOString() })
+            .eq('id', restauranteId);
+        } else {
+          await supabaseClient
+            .from('restaurantes')
+            .update({ dapi_status: 'disconnected', updated_at: new Date().toISOString() })
+            .eq('dapi_session_id', sessionId);
         }
-      } catch {}
-    }
-  }
+      } catch (dbErr) {
+        console.warn('[Proxy DELETE /api/dapi/sessions] Erro ao atualizar dapi_status no banco:', dbErr);
+      }
 
-  // 3. Atualiza dapi_status no Supabase para 'disconnected'
-  try {
-    const supabaseClient = getBackendSupabase();
-    if (restauranteId) {
-      await supabaseClient
-        .from('restaurantes')
-        .update({ dapi_status: 'disconnected', updated_at: new Date().toISOString() })
-        .eq('id', restauranteId);
-    } else {
-      await supabaseClient
-        .from('restaurantes')
-        .update({ dapi_status: 'disconnected', updated_at: new Date().toISOString() })
-        .eq('dapi_session_id', sessionId);
+      return res.status(200).json({
+        success: true,
+        message: 'WhatsApp desconectado com sucesso na D-API.',
+        sessionId,
+        details: dapiResponseData,
+      });
     }
-  } catch (dbErr) {
-    console.warn('[Proxy DELETE /api/dapi/sessions] Aviso ao atualizar dapi_status no banco:', dbErr);
-  }
 
-  return res.status(200).json({
-    success: true,
-    message: 'Sessão desconectada com sucesso.',
-    dapiSuccess,
-    details: dapiResponseData,
-    sessionId,
-  });
+    // Se a D-API falhou, retorna erro real e o código HTTP da D-API sem atualizar o banco
+    console.error(`[Proxy DELETE /api/dapi/sessions] D-API retornou erro HTTP ${deleteResp.status}:`, dapiResponseData);
+    const dapiErrorMsg =
+      dapiResponseData?.message ||
+      dapiResponseData?.error ||
+      `Falha ao desconectar na D-API (HTTP ${deleteResp.status}).`;
+
+    return res.status(deleteResp.status).json({
+      success: false,
+      error: dapiErrorMsg,
+      statusCode: deleteResp.status,
+      sessionId,
+      details: dapiResponseData,
+    });
+  } catch (err: any) {
+    console.error('[Proxy DELETE /api/dapi/sessions] Erro de comunicação com D-API:', err);
+    return res.status(502).json({
+      success: false,
+      error: err?.message || 'Falha de comunicação ao conectar com a D-API.',
+      statusCode: 502,
+      sessionId,
+    });
+  }
 };
 
 app.delete(['/api/dapi/sessions/:sessionId', '/api/dapi/sessions/:sessionId/disconnect'], handleDapiDisconnect);
-app.post(['/api/dapi/sessions/:sessionId/disconnect', '/api/dapi/sessions/:sessionId/logout'], handleDapiDisconnect);
-
+app.post(['/api/dapi/sessions/:sessionId/disconnect'], handleDapiDisconnect);
 
 // Proxy de Conexão e QR Code com a D-API
 app.all(['/api/dapi/sessions/:sessionId/qr', '/api/dapi/sessions/:sessionId/connect', '/api/dapi/connect'], async (req, res) => {
@@ -523,201 +575,163 @@ app.all(['/api/dapi/sessions/:sessionId/qr', '/api/dapi/sessions/:sessionId/conn
     });
   }
 
-  let rawBase = (process.env.DAPI_BASE_URL || process.env.VITE_DAPI_BASE_URL || 'https://api.d-api.cloud/api/v1').trim();
-  // Remove verbos HTTP caso tenham sido colados na variável (ex: "GET /api/v1/sessions/{sessionId}/qr")
-  rawBase = rawBase.replace(/^(GET|POST|PUT|DELETE|PATCH)\s+/i, '').trim();
-
-  // Garante URL absoluta caso tenha sido configurado apenas o path relativo
-  if (!rawBase.startsWith('http://') && !rawBase.startsWith('https://')) {
-    rawBase = `https://api.d-api.cloud${rawBase.startsWith('/') ? '' : '/'}${rawBase}`;
+  const cleanSessionId = String(sessionId).trim();
+  const dapiApiKey = (process.env.DAPI_API_KEY || '').trim();
+  if (!dapiApiKey) {
+    return res.status(500).json({
+      success: false,
+      error: 'DAPI_API_KEY não configurada no servidor.',
+    });
   }
-
-  // Monta a URL correta da D-API substituindo {sessionId} se presente ou compondo /sessions/:id/qr
-  let qrUrl = '';
-  if (rawBase.includes('{sessionId}')) {
-    qrUrl = rawBase.replace('{sessionId}', encodeURIComponent(sessionId));
-  } else {
-    const normalized = rawBase.replace(/\/+$/, '');
-    if (normalized.endsWith('/qr')) {
-      qrUrl = normalized;
-    } else if (normalized.endsWith('/sessions')) {
-      qrUrl = `${normalized}/${encodeURIComponent(sessionId)}/qr`;
-    } else {
-      qrUrl = `${normalized}/sessions/${encodeURIComponent(sessionId)}/qr`;
-    }
-  }
-
-  const dapiApiKey = (process.env.DAPI_API_KEY || process.env.VITE_DAPI_API_KEY || '').trim();
 
   const headers: Record<string, string> = {
     'Accept': 'application/json, image/png, text/plain, */*',
+    'Authorization': dapiApiKey.startsWith('Bearer ') ? dapiApiKey : `Bearer ${dapiApiKey}`,
   };
 
-  if (dapiApiKey) {
-    headers['Authorization'] = dapiApiKey.startsWith('Bearer ') ? dapiApiKey : `Bearer ${dapiApiKey}`;
-  }
+  const qrUrl = `https://api.d-api.cloud/api/v1/sessions/${encodeURIComponent(cleanSessionId)}/qr`;
+  const connectUrl = `https://api.d-api.cloud/api/v1/sessions/${encodeURIComponent(cleanSessionId)}/connect`;
 
-  try {
-    let dapiResp = await fetch(qrUrl, {
-      method: 'GET',
-      headers,
-    });
-
-    let contentType = dapiResp.headers.get('content-type') || '';
+  // Helper para buscar o QR Code da D-API
+  const fetchQrFromDapi = async () => {
+    const resp = await fetch(qrUrl, { method: 'GET', headers });
+    const contentType = resp.headers.get('content-type') || '';
 
     // Se retornar imagem direta (PNG/JPEG)
     if (contentType.includes('image/')) {
-      const arrayBuffer = await dapiResp.arrayBuffer();
+      const arrayBuffer = await resp.arrayBuffer();
+      if (!arrayBuffer || arrayBuffer.byteLength === 0) {
+        return { ok: false, status: 502, error: 'Imagem binária do QR Code recebida vazia.' };
+      }
       const base64 = Buffer.from(arrayBuffer).toString('base64');
       const dataUri = `data:${contentType};base64,${base64}`;
-      return res.status(200).json({
-        success: true,
+      return {
+        ok: true,
+        status: 200,
         qrcode: dataUri,
-        base64: dataUri,
-        status: 'qrcode',
-        sessionId,
-      });
+        qrCodeImage: dataUri,
+        qrCode: null,
+        qrCodeUpdatedAt: new Date().toISOString(),
+      };
     }
 
-    let text = await dapiResp.text();
+    const text = await resp.text();
     let json: any = null;
     try {
       json = JSON.parse(text);
-    } catch {
-      // Retorno em texto puro
-    }
-
-    // Se a D-API retornou 404 ou NOT_FOUND, a sessão pode estar dormindo ou desconectada no cluster
-    if (!dapiResp.ok && (dapiResp.status === 404 || json?.error === 'NOT_FOUND')) {
-      console.warn(`[Proxy /api/dapi] Sessão ${sessionId} retornou NOT_FOUND no QR. Acionando conexão do pod...`);
-      try {
-        // Tenta acordar/reconectar o pod na D-API
-        await fetch(`https://api.d-api.cloud/api/v1/sessions/${encodeURIComponent(sessionId)}/connect`, {
-          method: 'GET',
-          headers,
-        });
-
-        // Consulta a sessão para ver se já retornou o qrCode
-        const detailResp = await fetch(`https://api.d-api.cloud/api/v1/sessions/${encodeURIComponent(sessionId)}`, {
-          method: 'GET',
-          headers,
-        });
-
-        if (detailResp.ok) {
-          const detailJson = await detailResp.json().catch(() => null);
-          const sessionObj = detailJson?.session;
-          const extractedQr =
-            sessionObj?.qrCodeImage ||
-            sessionObj?.qrCode ||
-            sessionObj?.metadata?.qrCode;
-
-          if (extractedQr) {
-            return res.status(200).json({
-              success: true,
-              qrcode: extractedQr,
-              base64: extractedQr,
-              status: sessionObj?.status || 'qrcode',
-              connected: sessionObj?.status === 'connected',
-              sessionId,
-              ...sessionObj,
-            });
-          }
-        }
-
-        // Tenta novamente a rota do QR após a reconexão do pod
-        const retryResp = await fetch(qrUrl, { method: 'GET', headers });
-        if (retryResp.ok) {
-          const retryContentType = retryResp.headers.get('content-type') || '';
-          if (retryContentType.includes('image/')) {
-            const arrayBuffer = await retryResp.arrayBuffer();
-            const base64 = Buffer.from(arrayBuffer).toString('base64');
-            const dataUri = `data:${retryContentType};base64,${base64}`;
-            return res.status(200).json({
-              success: true,
-              qrcode: dataUri,
-              base64: dataUri,
-              status: 'qrcode',
-              sessionId,
-            });
-          }
-
-          const retryJson = await retryResp.json().catch(() => null);
-          if (retryJson) {
-            const retryQr =
-              retryJson.qrCodeImage ||
-              retryJson.qrcode ||
-              retryJson.base64 ||
-              retryJson.qr ||
-              retryJson.data;
-
-            if (retryQr) {
-              return res.status(200).json({
-                success: true,
-                qrcode: retryQr,
-                base64: retryQr,
-                status: retryJson.status || 'qrcode',
-                connected: retryJson.connected || retryJson.status === 'connected',
-                sessionId,
-                ...retryJson,
-              });
-            }
-          }
-        }
-      } catch (wakeErr) {
-        console.warn('[Proxy /api/dapi] Falha ao tentar acordar sessão:', wakeErr);
-      }
-    }
+    } catch {}
 
     if (json) {
-      if (!dapiResp.ok && json.error) {
-        const friendlyError =
-          json.error === 'NOT_FOUND'
-            ? 'Sessão não encontrada ou aguardando inicialização na D-API.'
-            : json.error;
-        return res.status(dapiResp.status).json({
-          success: false,
-          error: friendlyError,
-          dapiError: json,
-          sessionId,
+      const qrPayload = json?.data || json?.session || json;
+      const qrCodeImage = qrPayload?.qrCodeImage || json?.qrCodeImage || null;
+      const qrCode = qrPayload?.qrCode || json?.qrCode || qrPayload?.qrcode || json?.qrcode || null;
+      const qrCodeUpdatedAt = qrPayload?.qrCodeUpdatedAt || json?.qrCodeUpdatedAt || null;
+      const rawQr = qrCodeImage || qrCode || json?.base64;
+
+      // Se a sessão já estiver conectada
+      if (qrPayload?.status === 'connected' || json?.connected === true) {
+        return { ok: true, status: 200, connected: true, statusText: 'connected' };
+      }
+
+      // Se a sessão expirou
+      if (qrPayload?.status === 'expired' || json?.expired === true || json?.error === 'EXPIRED') {
+        return { ok: false, status: 400, expired: true, error: json?.message || 'Token da sessão expirado.' };
+      }
+
+      if (resp.ok && rawQr && typeof rawQr === 'string' && rawQr.trim() !== '') {
+        return {
+          ok: true,
+          status: 200,
+          qrcode: rawQr.trim(),
+          qrCodeImage: qrCodeImage ? String(qrCodeImage).trim() : null,
+          qrCode: qrCode ? String(qrCode).trim() : null,
+          qrCodeUpdatedAt,
+          rawJson: json,
+        };
+      }
+
+      return {
+        ok: false,
+        status: resp.status,
+        error: json?.message || json?.error || `Erro ${resp.status} da D-API ao obter QR Code.`,
+        notFound: resp.status === 404 || json?.error === 'NOT_FOUND',
+        rawJson: json,
+      };
+    }
+
+    if (resp.ok && text && text.trim() !== '') {
+      return {
+        ok: true,
+        status: 200,
+        qrcode: text.trim(),
+        qrCodeImage: null,
+        qrCode: text.trim(),
+        qrCodeUpdatedAt: new Date().toISOString(),
+      };
+    }
+
+    return {
+      ok: false,
+      status: resp.status,
+      error: `Resposta inválida da D-API (HTTP ${resp.status}).`,
+    };
+  };
+
+  try {
+    let result = await fetchQrFromDapi();
+
+    // Se a sessão estiver desconectada ou necessitar de reconexão (ex: 404 / NOT_FOUND ou QR ainda não gerado)
+    // Utiliza o endpoint oficial de conexão (GET /api/v1/sessions/{sessionId}/connect)
+    if (!result.ok && (result.notFound || result.status === 404 || !result.qrcode)) {
+      console.log(`[Proxy /api/dapi/qr] Sessão ${cleanSessionId} necessita de inicialização/reconexão. Chamando endpoint oficial /connect...`);
+      try {
+        await fetch(connectUrl, { method: 'GET', headers });
+        // Aguarda breve instante e consulta o QR Code novamente
+        result = await fetchQrFromDapi();
+      } catch (connectErr) {
+        console.warn('[Proxy /api/dapi/qr] Aviso ao acionar /connect:', connectErr);
+      }
+    }
+
+    if (result.ok) {
+      if (result.connected) {
+        return res.status(200).json({
+          success: true,
+          connected: true,
+          status: 'connected',
+          sessionId: cleanSessionId,
         });
       }
 
-      // Normaliza campos do QR retornado pela D-API (qrcode, qrCodeImage, base64, qr)
-      const rawQr = json.qrCodeImage || json.qrcode || json.base64 || json.qr || json.data || json.image;
-      return res.status(dapiResp.status).json({
-        success: dapiResp.ok && json.success !== false,
-        qrcode: rawQr || null,
-        base64: rawQr || null,
-        status: json.status || 'qrcode',
-        connected: json.connected || json.status === 'connected',
-        sessionId,
-        ...json,
-      });
+      // Não retorna QR Code vazio como sucesso
+      if (result.qrcode && typeof result.qrcode === 'string' && result.qrcode.trim() !== '') {
+        return res.status(200).json({
+          success: true,
+          qrcode: result.qrcode,
+          qrCodeImage: result.qrCodeImage,
+          qrCode: result.qrCode,
+          qrCodeUpdatedAt: result.qrCodeUpdatedAt,
+          base64: result.qrcode,
+          status: 'qrcode',
+          connected: false,
+          sessionId: cleanSessionId,
+        });
+      }
     }
 
-    // Se retornou texto/string direta
-    if (dapiResp.ok && text) {
-      return res.status(200).json({
-        success: true,
-        qrcode: text,
-        base64: text,
-        status: 'qrcode',
-        sessionId,
-      });
-    }
-
-    return res.status(dapiResp.status).json({
+    // Se não há QR Code válido ou a D-API retornou erro, não retorna sucesso
+    return res.status(result.status || 400).json({
       success: false,
-      error: `Erro ${dapiResp.status} da D-API`,
-      raw: text,
-      sessionId,
+      error: result.error || 'QR Code não disponível na D-API. A sessão pode estar inicializando. Tente novamente em instantes.',
+      expired: result.expired || false,
+      sessionId: cleanSessionId,
     });
   } catch (err: any) {
-    console.error('[Proxy /api/dapi Error]:', err);
-    return res.status(500).json({
+    console.error('[Proxy /api/dapi/qr Error]:', err);
+    return res.status(502).json({
       success: false,
-      error: err?.message || 'Falha ao conectar com a D-API.',
-      sessionId,
+      error: err?.message || 'Falha de comunicação ao conectar com a D-API.',
+      sessionId: cleanSessionId,
     });
   }
 });
@@ -729,14 +743,16 @@ app.all(['/api/dapi/connections/cloud-api/:id', '/api/dapi/connections/:id'], as
     return res.status(400).json({ success: false, error: 'ID da conexão é obrigatório.' });
   }
 
-  const dapiApiKey = (process.env.DAPI_API_KEY || process.env.VITE_DAPI_API_KEY || '').trim();
+  const dapiApiKey = (process.env.DAPI_API_KEY || '').trim();
+  if (!dapiApiKey) {
+    return res.status(500).json({ success: false, error: 'DAPI_API_KEY não configurada no servidor.' });
+  }
+
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     'Accept': 'application/json, image/png, text/plain, */*',
+    'Authorization': dapiApiKey.startsWith('Bearer ') ? dapiApiKey : `Bearer ${dapiApiKey}`,
   };
-  if (dapiApiKey) {
-    headers['Authorization'] = dapiApiKey.startsWith('Bearer ') ? dapiApiKey : `Bearer ${dapiApiKey}`;
-  }
 
   const patchUrl = `https://api.d-api.cloud/api/v1/connections/cloud-api/${encodeURIComponent(id)}`;
 
@@ -759,7 +775,7 @@ app.all(['/api/dapi/connections/cloud-api/:id', '/api/dapi/connections/:id'], as
     );
   } catch (err: any) {
     console.error('[Proxy PATCH cloud-api Error]:', err);
-    return res.status(500).json({
+    return res.status(502).json({
       success: false,
       error: err?.message || 'Falha ao atualizar conexão cloud-api na D-API.',
     });

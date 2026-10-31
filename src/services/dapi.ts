@@ -4,6 +4,9 @@ import { supabase } from '../lib/supabase';
 export interface DapiConnectionResponse {
   success: boolean;
   qrcode?: string | null;
+  qrCodeImage?: string | null;
+  qrCode?: string | null;
+  qrCodeUpdatedAt?: string | null;
   base64?: string | null;
   status?: DapiConnectionState | string | null;
   connected?: boolean;
@@ -11,6 +14,7 @@ export interface DapiConnectionResponse {
   message?: string | null;
   error?: string | null;
   sessionId?: string | null;
+  statusCode?: number;
 }
 
 export type DapiConnectionState =
@@ -86,42 +90,8 @@ export async function formatQrCodeSource(rawQr?: string | null): Promise<string 
 }
 
 /**
- * Constrói a URL do endpoint de QR Code da D-API utilizando import.meta.env.VITE_DAPI_BASE_URL
- * substituindo {sessionId} pelo ID da sessão do restaurante logado.
- */
-export function buildDapiQrUrl(sessionId: string): string {
-  const cleanSessionId = sessionId?.trim() || '';
-  let configuredBase = (
-    import.meta.env.VITE_DAPI_BASE_URL ||
-    'https://api.d-api.cloud/api/v1/sessions/{sessionId}/qr'
-  ).trim();
-
-  // Remove qualquer prefixo de verbo HTTP colado acidentalmente (ex: "GET /api/v1/sessions/{sessionId}/qr")
-  configuredBase = configuredBase.replace(/^(GET|POST|PUT|DELETE|PATCH)\s+/i, '').trim();
-
-  // Se for relativo (ex: /api/v1/...), prefixa https://api.d-api.cloud para que a URL seja válida
-  if (!configuredBase.startsWith('http://') && !configuredBase.startsWith('https://')) {
-    configuredBase = `https://api.d-api.cloud${configuredBase.startsWith('/') ? '' : '/'}${configuredBase}`;
-  }
-
-  // Substitui {sessionId} pelo ID da sessão do restaurante logado
-  if (configuredBase.includes('{sessionId}')) {
-    return configuredBase.replace('{sessionId}', encodeURIComponent(cleanSessionId));
-  }
-
-  // Caso seja fornecida a base sem {sessionId}
-  const normalized = configuredBase.replace(/\/+$/, '');
-  if (normalized.endsWith('/qr')) {
-    return normalized;
-  }
-  if (normalized.endsWith('/sessions')) {
-    return `${normalized}/${encodeURIComponent(cleanSessionId)}/qr`;
-  }
-  return `${normalized}/sessions/${encodeURIComponent(cleanSessionId)}/qr`;
-}
-
-/**
- * Chama a rota de conexão da D-API utilizando o dapi_session_id do restaurante
+ * Chama a rota de conexão da D-API utilizando exclusivamente o backend seguro (/api/dapi/sessions/:sessionId/qr).
+ * A DAPI_API_KEY permanece isolada no servidor, sem exposição no frontend.
  */
 export async function connectDapiWhatsApp(sessionId: string): Promise<DapiConnectionResponse> {
   const cleanSessionId = sessionId?.trim();
@@ -132,93 +102,6 @@ export async function connectDapiWhatsApp(sessionId: string): Promise<DapiConnec
     };
   }
 
-  // Monta a requisição do QR Code utilizando import.meta.env.VITE_DAPI_BASE_URL
-  // substituindo {sessionId} pelo ID da sessão do restaurante logado
-  const qrUrl = buildDapiQrUrl(cleanSessionId);
-
-  const dapiApiKey = (import.meta.env.VITE_DAPI_API_KEY || '').trim();
-  const headers: Record<string, string> = {
-    'Accept': 'application/json, image/png, text/plain, */*',
-  };
-  if (dapiApiKey) {
-    headers['Authorization'] = dapiApiKey.startsWith('Bearer ') ? dapiApiKey : `Bearer ${dapiApiKey}`;
-  }
-
-  // 1. Executa a requisição montada via VITE_DAPI_BASE_URL substituindo {sessionId}
-  // Se a chave do cliente estiver configurada, tenta chamada direta
-  if (dapiApiKey) {
-    try {
-      const directResp = await fetch(qrUrl, {
-        method: 'GET',
-        headers,
-      });
-
-      if (directResp.ok) {
-        const contentType = directResp.headers.get('content-type') || '';
-        if (contentType.includes('image/')) {
-          const blob = await directResp.blob();
-          const objectUrl = URL.createObjectURL(blob);
-          return {
-            success: true,
-            qrcode: objectUrl,
-            base64: objectUrl,
-            status: 'qrcode',
-            sessionId: cleanSessionId,
-          };
-        }
-
-        const directJson = await directResp.json().catch(() => null);
-        if (directJson) {
-          const isDirectExpired =
-            directJson.expired === true ||
-            directJson.status === 'expired' ||
-            directJson.error === 'EXPIRED' ||
-            directJson.error === 'TOKEN_EXPIRED' ||
-            (typeof directJson.message === 'string' && directJson.message.toLowerCase().includes('token expired'));
-
-          if (isDirectExpired) {
-            return {
-              success: false,
-              connected: false,
-              expired: true,
-              status: 'expired',
-              error: 'O token da sessão D-API expirou. Atualize o QR Code para restabelecer o acesso.',
-              sessionId: cleanSessionId,
-            };
-          }
-
-          if (directJson.connected === true || directJson.status === 'connected') {
-            return {
-              success: true,
-              connected: true,
-              expired: false,
-              status: 'connected',
-              sessionId: cleanSessionId,
-            };
-          }
-
-          const rawQr = directJson.qrCodeImage || directJson.qrcode || directJson.base64 || directJson.qr || directJson.data;
-          if (rawQr) {
-            const formatted = await formatQrCodeSource(rawQr);
-            return {
-              success: true,
-              qrcode: formatted,
-              base64: formatted,
-              status: directJson.status || 'qrcode',
-              sessionId: cleanSessionId,
-            };
-          }
-        }
-      } else {
-        console.warn(`[D-API Service] Chamada direta retornou HTTP ${directResp.status}. Utilizando rota proxy do servidor.`);
-      }
-    } catch (directErr: any) {
-      console.warn(`[D-API Service] Chamada direta para ${qrUrl} falhou, recorrendo ao proxy do servidor:`, directErr?.message);
-    }
-  }
-
-  // 2. Fallback de alta disponibilidade pelo proxy backend (/api/dapi/sessions/:sessionId/qr)
-  // Possui a DAPI_API_KEY do servidor, contorna CORS e reativa pods desconectados
   try {
     const resp = await fetch(`/api/dapi/sessions/${encodeURIComponent(cleanSessionId)}/qr`, {
       method: 'GET',
@@ -230,10 +113,18 @@ export async function connectDapiWhatsApp(sessionId: string): Promise<DapiConnec
     const contentType = resp.headers.get('content-type') || '';
     if (contentType.includes('image/')) {
       const blob = await resp.blob();
+      if (!blob || blob.size === 0) {
+        return {
+          success: false,
+          error: 'Imagem binária do QR Code recebida vazia da D-API.',
+          sessionId: cleanSessionId,
+        };
+      }
       const objectUrl = URL.createObjectURL(blob);
       return {
         success: true,
         qrcode: objectUrl,
+        qrCodeImage: objectUrl,
         base64: objectUrl,
         status: 'qrcode',
         sessionId: cleanSessionId,
@@ -241,21 +132,15 @@ export async function connectDapiWhatsApp(sessionId: string): Promise<DapiConnec
     }
 
     const json = await resp.json().catch(() => null);
-    if (json) {
-      const isProxyExpired =
-        json.expired === true ||
-        json.status === 'expired' ||
-        json.error === 'EXPIRED' ||
-        json.error === 'TOKEN_EXPIRED' ||
-        (typeof json.message === 'string' && json.message.toLowerCase().includes('token expired'));
 
-      if (isProxyExpired) {
+    if (json) {
+      if (json.expired === true || json.status === 'expired') {
         return {
           success: false,
           connected: false,
           expired: true,
           status: 'expired',
-          error: 'O token da sessão D-API expirou. Clique em Atualizar QR Code para renovar a conexão.',
+          error: json.error || 'O token da sessão D-API expirou. Clique em Atualizar QR Code para renovar.',
           sessionId: cleanSessionId,
         };
       }
@@ -270,78 +155,57 @@ export async function connectDapiWhatsApp(sessionId: string): Promise<DapiConnec
         };
       }
 
-      const rawQr = json.qrCodeImage || json.qrcode || json.base64 || json.qr || json.data;
-      if (rawQr) {
+      // Extrai campos documentados pela D-API (qrCodeImage, qrCode, qrcode, qrCodeUpdatedAt)
+      const rawQr = json.qrcode || json.qrCodeImage || json.qrCode || json.base64 || json.qr || json.data;
+      if (rawQr && typeof rawQr === 'string' && rawQr.trim() !== '') {
         const formatted = await formatQrCodeSource(rawQr);
-        return {
-          success: true,
-          qrcode: formatted,
-          base64: formatted,
-          status: json.status || 'qrcode',
-          sessionId: cleanSessionId,
-        };
+        if (formatted) {
+          return {
+            success: true,
+            qrcode: formatted,
+            qrCodeImage: json.qrCodeImage || formatted,
+            qrCode: json.qrCode || null,
+            qrCodeUpdatedAt: json.qrCodeUpdatedAt || null,
+            base64: formatted,
+            status: json.status || 'qrcode',
+            sessionId: cleanSessionId,
+          };
+        }
       }
 
       if (!resp.ok) {
-        const friendlyMsg =
-          json.error === 'NOT_FOUND'
-            ? 'Sessão ainda não inicializada na D-API. Clique em Gerar Novo QR Code.'
-            : json.error || json.message || `Erro ${resp.status} ao conectar à D-API.`;
         return {
           success: false,
-          error: friendlyMsg,
+          error: json.error || json.message || `Erro ${resp.status} da D-API ao obter QR Code.`,
+          statusCode: resp.status,
           sessionId: cleanSessionId,
         };
       }
     }
-  } catch (proxyErr) {
-    console.warn('[D-API Service] Erro no fallback do proxy:', proxyErr);
+  } catch (err: any) {
+    console.warn('[D-API Service] Falha ao solicitar QR Code pelo servidor:', err);
+    return {
+      success: false,
+      error: err?.message || 'Falha de comunicação ao obter QR Code da D-API.',
+      sessionId: cleanSessionId,
+    };
   }
 
   return {
     success: false,
-    error: 'Não foi possível carregar o QR Code da D-API. Verifique se o dapi_session_id está correto ou tente novamente.',
+    error: 'QR Code não disponível na D-API no momento. Tente novamente em instantes.',
     sessionId: cleanSessionId,
   };
 }
 
 /**
  * Dispara a chamada PATCH https://api.d-api.cloud/api/v1/connections/cloud-api/{id}
- * para atualizar a conexão na D-API
+ * através do backend seguro, para atualizar a conexão na D-API
  */
 export async function updateDapiCloudConnection(id: string): Promise<any> {
   const cleanId = id?.trim();
   if (!cleanId) return null;
 
-  const patchUrl = `https://api.d-api.cloud/api/v1/connections/cloud-api/${encodeURIComponent(cleanId)}`;
-  const dapiApiKey = (import.meta.env.VITE_DAPI_API_KEY || '').trim();
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
-    'Accept': 'application/json, image/png, text/plain, */*',
-  };
-  if (dapiApiKey) {
-    headers['Authorization'] = dapiApiKey.startsWith('Bearer ') ? dapiApiKey : `Bearer ${dapiApiKey}`;
-  }
-
-  // 1. Tenta a chamada direta em PATCH https://api.d-api.cloud/api/v1/connections/cloud-api/{id}
-  if (dapiApiKey) {
-    try {
-      const directResp = await fetch(patchUrl, {
-        method: 'PATCH',
-        headers,
-        body: JSON.stringify({}),
-      });
-      const data = await directResp.json().catch(() => null);
-      if (directResp.ok) {
-        return data;
-      }
-      console.warn('[D-API Service] PATCH cloud-api direto retornou:', directResp.status, data);
-    } catch (directErr) {
-      console.warn('[D-API Service] PATCH cloud-api direto falhou, usando proxy:', directErr);
-    }
-  }
-
-  // 2. Fallback via proxy backend com a DAPI_API_KEY do servidor
   try {
     const proxyResp = await fetch(`/api/dapi/connections/cloud-api/${encodeURIComponent(cleanId)}`, {
       method: 'PATCH',
@@ -351,12 +215,12 @@ export async function updateDapiCloudConnection(id: string): Promise<any> {
     return await proxyResp.json().catch(() => null);
   } catch (proxyErr) {
     console.warn('[D-API Service] PATCH cloud-api proxy falhou:', proxyErr);
+    return null;
   }
-  return null;
 }
 
 /**
- * Atualiza o QR Code: aciona a chamada em PATCH https://api.d-api.cloud/api/v1/connections/cloud-api/{id}
+ * Atualiza o QR Code: aciona a chamada em PATCH /api/dapi/connections/cloud-api/{id}
  * e em seguida obtém o QR Code atualizado da D-API
  */
 export async function refreshDapiQrCode(id: string): Promise<DapiConnectionResponse> {
@@ -368,7 +232,7 @@ export async function refreshDapiQrCode(id: string): Promise<DapiConnectionRespo
     };
   }
 
-  // 1. Executa a chamada em PATCH solicitada para atualizar a conexão na D-API
+  // 1. Executa a chamada em PATCH pelo backend para atualizar a conexão na D-API
   try {
     await updateDapiCloudConnection(cleanId);
   } catch (patchErr) {
@@ -380,46 +244,19 @@ export async function refreshDapiQrCode(id: string): Promise<DapiConnectionRespo
 }
 
 /**
- * Dispara requisição (método DELETE) para a D-API usando o dapi_session_id do restaurante
+ * Dispara requisição DELETE para a D-API através do backend (/api/dapi/sessions/:sessionId)
  * para encerrar a sessão do WhatsApp.
- * Suporta chamada direta e rota proxy do servidor.
+ * Só confirma a desconexão se a D-API responder com sucesso.
  */
 export async function disconnectDapiWhatsApp(
   sessionId: string,
   restauranteId?: string
-): Promise<{ success: boolean; message?: string; error?: string }> {
+): Promise<{ success: boolean; message?: string; error?: string; statusCode?: number }> {
   const cleanSessionId = sessionId?.trim();
   if (!cleanSessionId) {
     return { success: false, error: 'ID da sessão não informado.' };
   }
 
-  const dapiApiKey = (import.meta.env.VITE_DAPI_API_KEY || '').trim();
-  const headers: Record<string, string> = {
-    'Accept': 'application/json, text/plain, */*',
-    'Content-Type': 'application/json',
-  };
-  if (dapiApiKey) {
-    headers['Authorization'] = dapiApiKey.startsWith('Bearer ') ? dapiApiKey : `Bearer ${dapiApiKey}`;
-  }
-
-  let disconnected = false;
-
-  // 1. Tenta requisição DELETE direta para https://api.d-api.cloud/api/v1/sessions/{sessionId}
-  if (dapiApiKey) {
-    try {
-      const directResp = await fetch(
-        `https://api.d-api.cloud/api/v1/sessions/${encodeURIComponent(cleanSessionId)}`,
-        { method: 'DELETE', headers }
-      );
-      if (directResp.ok) {
-        disconnected = true;
-      }
-    } catch (directErr) {
-      console.warn('[D-API Service] DELETE direto falhou, usando proxy:', directErr);
-    }
-  }
-
-  // 2. Fallback via proxy backend com método DELETE (/api/dapi/sessions/:sessionId)
   try {
     const proxyResp = await fetch(`/api/dapi/sessions/${encodeURIComponent(cleanSessionId)}`, {
       method: 'DELETE',
@@ -428,44 +265,32 @@ export async function disconnectDapiWhatsApp(
     });
 
     const json = await proxyResp.json().catch(() => null);
-    if (proxyResp.ok || json?.success) {
-      disconnected = true;
-    }
-  } catch (proxyErr) {
-    console.warn('[D-API Service] Erro no proxy DELETE:', proxyErr);
-  }
 
-  // 3. Proativamente atualiza a tabela restaurantes no Supabase para 'disconnected'
-  if (supabase && (restauranteId || cleanSessionId)) {
-    try {
-      if (restauranteId) {
-        await supabase
-          .from('restaurantes')
-          .update({ dapi_status: 'disconnected' })
-          .eq('id', restauranteId);
-      } else {
-        await supabase
-          .from('restaurantes')
-          .update({ dapi_status: 'disconnected' })
-          .eq('dapi_session_id', cleanSessionId);
-      }
-    } catch (err) {
-      console.warn('[D-API Service] Erro ao atualizar status no Supabase:', err);
+    if (proxyResp.ok && json?.success) {
+      return {
+        success: true,
+        message: json.message || 'WhatsApp desconectado com sucesso na D-API.',
+      };
     }
-  }
 
-  return {
-    success: true,
-    message: disconnected
-      ? 'WhatsApp desconectado com sucesso.'
-      : 'Comando de desconexão enviado para a D-API.',
-  };
+    const errorMsg = json?.error || json?.message || `Falha ao desconectar na D-API (HTTP ${proxyResp.status}).`;
+    return {
+      success: false,
+      error: errorMsg,
+      statusCode: proxyResp.status,
+    };
+  } catch (proxyErr: any) {
+    console.error('[D-API Service] Erro ao desconectar sessão:', proxyErr);
+    return {
+      success: false,
+      error: proxyErr?.message || 'Falha de comunicação ao desconectar sessão da D-API.',
+    };
+  }
 }
 
-
 /**
- * Consulta o status da sessão diretamente no endpoint da D-API
- * Detecta se a sessão está Conectada, Desconectada ou Expired (token expirado)
+ * Consulta o status da sessão diretamente no endpoint da D-API através do backend (/api/dapi/sessions/:sessionId/status)
+ * Detecta se a sessão está Conectada, Desconectada, Expired (token expirado) ou com Erro
  */
 export async function fetchDapiSessionStatus(sessionId: string): Promise<DapiStatusResult> {
   const cleanSessionId = sessionId?.trim();
@@ -484,42 +309,53 @@ export async function fetchDapiSessionStatus(sessionId: string): Promise<DapiSta
       headers: { 'Accept': 'application/json' },
     });
 
-    if (resp.ok) {
-      const json = await resp.json();
-      const rawStatus = (json.status || '').toLowerCase();
-      const isExpired =
-        json.expired === true ||
-        rawStatus === 'expired' ||
-        rawStatus === 'token_expired' ||
-        json.error === 'EXPIRED' ||
-        json.error === 'TOKEN_EXPIRED';
+    const json = await resp.json().catch(() => null);
 
-      const isConnected = !isExpired && (json.connected === true || rawStatus === 'connected');
-      const resolvedStatus: DapiConnectionState = isConnected
-        ? 'connected'
-        : isExpired
-        ? 'expired'
-        : 'disconnected';
-
+    // Se o backend/D-API retornou erro HTTP, não mascara silenciosamente como 'disconnected'
+    if (!resp.ok || json?.success === false) {
+      const errorMsg = json?.error || json?.message || `Erro ${resp.status} retornado pela D-API.`;
       return {
-        connected: isConnected,
-        status: resolvedStatus,
-        isExpired,
+        connected: false,
+        status: (json?.status as DapiConnectionState) || 'error',
+        isExpired: json?.expired === true,
         sessionId: cleanSessionId,
-        rawStatus: json.status,
-        details: json.details || json,
+        message: errorMsg,
+        rawStatus: json?.status || 'error',
+        details: json,
       };
     }
+
+    const rawStatus = (json?.status || '').toLowerCase();
+    const isExpired = json?.expired === true || rawStatus === 'expired' || rawStatus === 'token_expired';
+    const isConnected = !isExpired && (json?.connected === true || rawStatus === 'connected');
+    const resolvedStatus: DapiConnectionState = isConnected
+      ? 'connected'
+      : isExpired
+      ? 'expired'
+      : rawStatus === 'connecting'
+      ? 'connecting'
+      : rawStatus === 'qrcode'
+      ? 'qrcode'
+      : 'disconnected';
+
+    return {
+      connected: isConnected,
+      status: resolvedStatus,
+      isExpired,
+      sessionId: cleanSessionId,
+      rawStatus: json?.status,
+      details: json?.details || json,
+    };
   } catch (err: any) {
     console.warn('[D-API fetchDapiSessionStatus] Erro ao consultar sessão:', err);
+    return {
+      connected: false,
+      status: 'error',
+      isExpired: false,
+      message: err?.message || 'Falha de comunicação com o servidor ao consultar status.',
+      sessionId: cleanSessionId,
+    };
   }
-
-  return {
-    connected: false,
-    status: 'disconnected',
-    isExpired: false,
-    sessionId: cleanSessionId,
-  };
 }
 
 /**
@@ -598,16 +434,21 @@ export async function checkDapiStatus(
     };
   }
 
-  // 3. Se não estiver conectado no banco, consulta o endpoint da D-API diretamente para checar se o token expirou
+  // 3. Se não estiver conectado no banco, consulta o endpoint da D-API diretamente para checar status e expiração
   if (resolvedSessionId) {
     try {
       const sessionResult = await fetchDapiSessionStatus(resolvedSessionId);
-      if (sessionResult.isExpired) {
+      // Preserva erros reais de autenticação ou comunicação (não converte silenciosamente para disconnected)
+      if (sessionResult.status === 'error') {
         return sessionResult;
       }
-      if (sessionResult.connected) {
+      if (sessionResult.isExpired || sessionResult.connected || sessionResult.status === 'qrcode' || sessionResult.status === 'connecting') {
         return sessionResult;
       }
+      if (sessionResult.status === 'disconnected') {
+        return sessionResult;
+      }
+      return sessionResult;
     } catch {}
   }
 

@@ -185,7 +185,10 @@ export const WhatsAppView: React.FC<WhatsAppViewProps> = ({ user }) => {
       const res = await checkDapiStatus(restauranteId, initialSessionId);
       setLastCheckedTime(new Date().toLocaleTimeString('pt-BR'));
 
-      if (res.isExpired || res.status === 'expired') {
+      if (res.status === 'error') {
+        setConnectionState('error');
+        setErrorMessage(res.message || 'Erro ao consultar status da sessão na D-API.');
+      } else if (res.isExpired || res.status === 'expired') {
         setConnectionState('expired');
       } else if (res.connected) {
         setConnectionState('connected');
@@ -218,7 +221,10 @@ export const WhatsAppView: React.FC<WhatsAppViewProps> = ({ user }) => {
         const statusRes = await checkDapiStatus(restauranteId, initialSessionId);
         setLastCheckedTime(new Date().toLocaleTimeString('pt-BR'));
 
-        if (statusRes.isExpired || statusRes.status === 'expired') {
+        if (statusRes.status === 'error') {
+          console.warn('[WhatsAppView Polling] Erro da D-API no polling:', statusRes.message);
+          setErrorMessage(statusRes.message || 'Erro na comunicação com a D-API.');
+        } else if (statusRes.isExpired || statusRes.status === 'expired') {
           console.log('[WhatsAppView Polling] Token expirado detectado na D-API!');
           setConnectionState('expired');
           setErrorMessage('O token da sessão D-API expirou. Clique em Atualizar QR Code para renovar.');
@@ -352,6 +358,9 @@ export const WhatsAppView: React.FC<WhatsAppViewProps> = ({ user }) => {
           if (restaurante) {
             updateRestaurante({ ...restaurante, dapi_status: 'connected' });
           }
+        } else if (response.expired || response.status === 'expired') {
+          setConnectionState('expired');
+          setErrorMessage(response.error || 'O token da sessão D-API expirou. Clique em Atualizar QR Code para renovar.');
         } else if (response.qrcode) {
           setQrCodeData(response.qrcode);
           setConnectionState('qrcode');
@@ -500,7 +509,11 @@ export const WhatsAppView: React.FC<WhatsAppViewProps> = ({ user }) => {
       console.log(`[WhatsAppView] Disparando DELETE para encerrar sessão ${initialSessionId} na D-API...`);
       const result = await disconnectDapiWhatsApp(initialSessionId, restauranteId);
 
-      // Atualiza imediatamente a interface para o estado desconectado
+      if (!result.success) {
+        throw new Error(result.error || 'Falha ao desconectar na D-API. A sessão permanece inalterada.');
+      }
+
+      // Só atualiza a interface para desconectado após confirmação da D-API
       setConnectionState('disconnected');
       setQrCodeData(null);
       setIsQrModalOpen(false);
@@ -521,7 +534,7 @@ export const WhatsAppView: React.FC<WhatsAppViewProps> = ({ user }) => {
         });
       }
 
-      console.log('[WhatsAppView] Sessão desconectada:', result);
+      console.log('[WhatsAppView] Sessão desconectada com sucesso:', result);
     } catch (err: any) {
       console.error('[WhatsAppView] Erro ao desconectar sessão da D-API:', err);
       setErrorMessage(err?.message || 'Falha ao desconectar da D-API. Tente novamente.');
