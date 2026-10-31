@@ -10,6 +10,7 @@ import { NewOrderModal } from './components/NewOrderModal';
 import { CardapioView } from './components/cardapio/CardapioView';
 import { ConfiguracoesView } from './components/configuracoes/ConfiguracoesView';
 import { WhatsAppView } from './components/whatsapp/WhatsAppView';
+import { WhatsAppChatView } from './components/whatsapp/WhatsAppChatView';
 import { PromocoesFidelidadeView } from './components/promocoes/PromocoesFidelidadeView';
 import { ClientesView } from './components/clientes/ClientesView';
 import { FinalizadosView } from './components/pedidos/FinalizadosView';
@@ -1172,7 +1173,7 @@ function AppContent() {
               onNavigateToPlanos={() => setActiveTab('planos')}
             />
           ) : (
-            <WhatsAppView user={currentUser} />
+            <WhatsAppChatView user={currentUser} />
           )
         ) : activeTab === 'planos' ? (
           <PlanosView

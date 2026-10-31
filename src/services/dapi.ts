@@ -380,6 +380,90 @@ export async function refreshDapiQrCode(id: string): Promise<DapiConnectionRespo
 }
 
 /**
+ * Dispara requisição (método DELETE) para a D-API usando o dapi_session_id do restaurante
+ * para encerrar a sessão do WhatsApp.
+ * Suporta chamada direta e rota proxy do servidor.
+ */
+export async function disconnectDapiWhatsApp(
+  sessionId: string,
+  restauranteId?: string
+): Promise<{ success: boolean; message?: string; error?: string }> {
+  const cleanSessionId = sessionId?.trim();
+  if (!cleanSessionId) {
+    return { success: false, error: 'ID da sessão não informado.' };
+  }
+
+  const dapiApiKey = (import.meta.env.VITE_DAPI_API_KEY || '').trim();
+  const headers: Record<string, string> = {
+    'Accept': 'application/json, text/plain, */*',
+    'Content-Type': 'application/json',
+  };
+  if (dapiApiKey) {
+    headers['Authorization'] = dapiApiKey.startsWith('Bearer ') ? dapiApiKey : `Bearer ${dapiApiKey}`;
+  }
+
+  let disconnected = false;
+
+  // 1. Tenta requisição DELETE direta para https://api.d-api.cloud/api/v1/sessions/{sessionId}
+  if (dapiApiKey) {
+    try {
+      const directResp = await fetch(
+        `https://api.d-api.cloud/api/v1/sessions/${encodeURIComponent(cleanSessionId)}`,
+        { method: 'DELETE', headers }
+      );
+      if (directResp.ok) {
+        disconnected = true;
+      }
+    } catch (directErr) {
+      console.warn('[D-API Service] DELETE direto falhou, usando proxy:', directErr);
+    }
+  }
+
+  // 2. Fallback via proxy backend com método DELETE (/api/dapi/sessions/:sessionId)
+  try {
+    const proxyResp = await fetch(`/api/dapi/sessions/${encodeURIComponent(cleanSessionId)}`, {
+      method: 'DELETE',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ restauranteId }),
+    });
+
+    const json = await proxyResp.json().catch(() => null);
+    if (proxyResp.ok || json?.success) {
+      disconnected = true;
+    }
+  } catch (proxyErr) {
+    console.warn('[D-API Service] Erro no proxy DELETE:', proxyErr);
+  }
+
+  // 3. Proativamente atualiza a tabela restaurantes no Supabase para 'disconnected'
+  if (supabase && (restauranteId || cleanSessionId)) {
+    try {
+      if (restauranteId) {
+        await supabase
+          .from('restaurantes')
+          .update({ dapi_status: 'disconnected' })
+          .eq('id', restauranteId);
+      } else {
+        await supabase
+          .from('restaurantes')
+          .update({ dapi_status: 'disconnected' })
+          .eq('dapi_session_id', cleanSessionId);
+      }
+    } catch (err) {
+      console.warn('[D-API Service] Erro ao atualizar status no Supabase:', err);
+    }
+  }
+
+  return {
+    success: true,
+    message: disconnected
+      ? 'WhatsApp desconectado com sucesso.'
+      : 'Comando de desconexão enviado para a D-API.',
+  };
+}
+
+
+/**
  * Consulta o status da sessão diretamente no endpoint da D-API
  * Detecta se a sessão está Conectada, Desconectada ou Expired (token expirado)
  */

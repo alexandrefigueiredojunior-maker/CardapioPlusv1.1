@@ -33,6 +33,12 @@ interface SidebarProps {
   onToggleCollapse?: () => void;
 }
 
+export const WhatsAppIcon: React.FC<{ className?: string }> = ({ className = 'w-5 h-5' }) => (
+  <svg viewBox="0 0 24 24" fill="currentColor" className={className}>
+    <path d="M12.04 2C6.58 2 2.13 6.45 2.13 11.91C2.13 13.66 2.59 15.36 3.45 16.86L2.05 22L7.3 20.62C8.75 21.41 10.38 21.83 12.04 21.83C17.5 21.83 21.95 17.38 21.95 11.92C21.95 9.27 20.92 6.78 19.05 4.91C17.18 3.03 14.69 2 12.04 2ZM12.04 20.15C10.56 20.15 9.11 19.76 7.85 19.01L7.55 18.83L4.43 19.65L5.26 16.61L5.06 16.29C4.24 14.99 3.8 13.47 3.8 11.91C3.8 7.37 7.5 3.67 12.05 3.67C14.25 3.67 16.31 4.53 17.87 6.09C19.42 7.65 20.28 9.72 20.28 11.92C20.28 16.46 16.58 20.15 12.04 20.15ZM16.56 14.39C16.31 14.27 15.09 13.67 14.86 13.58C14.64 13.5 14.47 13.46 14.31 13.71C14.14 13.96 13.67 14.51 13.52 14.68C13.38 14.84 13.23 14.87 12.98 14.74C12.73 14.62 11.93 14.35 10.98 13.51C10.24 12.85 9.74 12.04 9.6 11.79C9.45 11.54 9.58 11.41 9.71 11.28C9.82 11.17 9.96 10.99 10.09 10.84C10.21 10.69 10.26 10.59 10.34 10.42C10.42 10.26 10.38 10.11 10.32 9.99C10.26 9.86 9.76 8.64 9.56 8.13C9.36 7.64 9.15 7.7 9 7.7C8.86 7.7 8.7 7.69 8.53 7.69C8.36 7.69 8.09 7.75 7.86 8C7.64 8.25 7 8.85 7 10.07C7 11.29 7.89 12.46 8.01 12.63C8.14 12.79 9.75 15.28 12.23 16.35C12.82 16.6 13.28 16.76 13.64 16.87C14.23 17.06 14.78 17.03 15.2 16.97C15.68 16.9 16.67 16.37 16.88 15.79C17.08 15.2 17.08 14.7 17.02 14.6C16.96 14.5 16.81 14.44 16.56 14.39Z" />
+  </svg>
+);
+
 export const Sidebar: React.FC<SidebarProps> = ({
   activeTab,
   onTabChange,
@@ -111,7 +117,34 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </div>
         )}
 
-        {/* 1. Pedidos */}
+        {/* 1. WhatsApp (Primeiro Item do Menu) */}
+        <button
+          type="button"
+          onClick={() => onTabChange('whatsapp')}
+          title={isCollapsed ? (currentPlan === 'basico' ? 'WhatsApp (Bloqueado no Plano Básico)' : 'WhatsApp') : undefined}
+          className={`w-full flex items-center ${
+            isCollapsed ? 'justify-center p-2.5' : 'justify-between px-3.5 py-2.5'
+          } rounded-xl text-sm font-medium transition-colors cursor-pointer relative ${
+            activeTab === 'whatsapp'
+              ? 'bg-emerald-600 text-white font-semibold shadow-sm shadow-emerald-950/40'
+              : 'text-stone-300 hover:bg-stone-800/70 hover:text-white'
+          }`}
+        >
+          <div className={`flex items-center ${isCollapsed ? 'justify-center' : 'gap-3'}`}>
+            <WhatsAppIcon className={`w-5 h-5 flex-shrink-0 ${activeTab === 'whatsapp' ? 'text-white' : 'text-emerald-400'}`} />
+            {!isCollapsed && <span>WhatsApp</span>}
+          </div>
+          {currentPlan === 'basico' && (
+            <span
+              title="Bloqueado no Plano Básico"
+              className={isCollapsed ? 'absolute -top-1 -right-1 p-0.5 rounded-full bg-stone-800 text-amber-400 border border-stone-700' : 'p-1 rounded bg-stone-800 text-stone-400'}
+            >
+              <Lock className="w-3 h-3 text-amber-500/80" />
+            </span>
+          )}
+        </button>
+
+        {/* 2. Pedidos */}
         <button
           type="button"
           onClick={() => onTabChange('pedidos')}
@@ -280,34 +313,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </div>
         </button>
 
-        {/* 6. WhatsApp */}
-        <button
-          type="button"
-          onClick={() => onTabChange('whatsapp')}
-          title={isCollapsed ? (currentPlan === 'basico' ? 'WhatsApp (Bloqueado no Plano Básico)' : 'WhatsApp') : undefined}
-          className={`w-full flex items-center ${
-            isCollapsed ? 'justify-center p-2.5' : 'justify-between px-3.5 py-2.5'
-          } rounded-xl text-sm font-medium transition-colors cursor-pointer relative ${
-            activeTab === 'whatsapp'
-              ? 'bg-orange-600 text-white font-semibold shadow-sm shadow-orange-950/40'
-              : 'text-stone-300 hover:bg-stone-800/70 hover:text-white'
-          }`}
-        >
-          <div className={`flex items-center ${isCollapsed ? 'justify-center' : 'gap-3'}`}>
-            <MessageCircle className={`w-5 h-5 flex-shrink-0 ${activeTab === 'whatsapp' ? 'text-white' : 'text-stone-400'}`} />
-            {!isCollapsed && <span>WhatsApp</span>}
-          </div>
-          {currentPlan === 'basico' && (
-            <span
-              title="Bloqueado no Plano Básico"
-              className={isCollapsed ? 'absolute -top-1 -right-1 p-0.5 rounded-full bg-stone-800 text-amber-400 border border-stone-700' : 'p-1 rounded bg-stone-800 text-stone-400'}
-            >
-              <Lock className="w-3 h-3 text-amber-500/80" />
-            </span>
-          )}
-        </button>
-
-        {/* 7. Planos (em baixo da aba WhatsApp) */}
+        {/* 7. Planos */}
         <button
           type="button"
           onClick={() => onTabChange('planos')}

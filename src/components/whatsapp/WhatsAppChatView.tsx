@@ -1,0 +1,1082 @@
+import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
+import {
+  Search,
+  Send,
+  Bot,
+  User,
+  Clock,
+  Phone,
+  Check,
+  CheckCheck,
+  AlertTriangle,
+  QrCode,
+  Volume2,
+  VolumeX,
+  ArrowLeft,
+  RefreshCw,
+  Sparkles,
+  UserCheck,
+  MessageSquare,
+  ShieldCheck,
+  CheckCircle2,
+  WifiOff,
+  Radio,
+  ExternalLink,
+} from 'lucide-react';
+import { RestaurantUser, ConversaWhatsApp, MensagemWhatsApp, ModoAtendimentoWhatsApp } from '../../types';
+import { useRestaurant } from '../../context/RestaurantContext';
+import { supabase } from '../../lib/supabase';
+import {
+  fetchConversasWhatsApp,
+  fetchMensagensWhatsApp,
+  marcarConversaComoLida,
+  toggleModoAtendimento,
+  atualizarStatusConversa,
+  enviarMensagemWhatsApp,
+  whatsAppSoundManager,
+} from '../../services/whatsappChat';
+import { WhatsAppView } from './WhatsAppView';
+
+interface WhatsAppChatViewProps {
+  user: RestaurantUser;
+}
+
+export const WhatsAppChatView: React.FC<WhatsAppChatViewProps> = ({ user }) => {
+  const { restaurante } = useRestaurant();
+  const restauranteId = restaurante?.id || user.restauranteId;
+
+  // Estados de Dados
+  const [conversas, setConversas] = useState<ConversaWhatsApp[]>([]);
+  const [selectedConversaId, setSelectedConversaId] = useState<string | null>(null);
+  const [mensagens, setMensagens] = useState<MensagemWhatsApp[]>([]);
+  const [isLoadingConversas, setIsLoadingConversas] = useState(true);
+  const [isLoadingMensagens, setIsLoadingMensagens] = useState(false);
+  const [isSending, setIsSending] = useState(false);
+  const [inputTexto, setInputTexto] = useState('');
+
+  // Filtros e Busca
+  const [searchTerm, setSearchTerm] = useState('');
+  const [filterMode, setFilterMode] = useState<'todos' | 'aguardando' | 'manual' | 'automatico'>('todos');
+
+  // Modal de Conexão D-API / QR Code
+  const [isConnectionModalOpen, setIsConnectionModalOpen] = useState(false);
+
+  // Alerta sonoro ativado/desativado
+  const [soundEnabled, setSoundEnabled] = useState(true);
+
+  // Status da conexão do restaurante
+  const connectionStatus = (restaurante?.dapi_status || user.dapi_status || '').toLowerCase();
+  const isConnected = connectionStatus === 'connected';
+  const isExpired = connectionStatus === 'expired' || connectionStatus === 'token_expired';
+
+  // Referência para auto-scroll das mensagens
+  const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+
+  // Conversa atualmente selecionada
+  const selectedConversa = useMemo(() => {
+    return conversas.find((c) => c.id === selectedConversaId) || null;
+  }, [conversas, selectedConversaId]);
+
+  const scrollToBottom = (smooth = true) => {
+    if (messagesEndRef.current) {
+      messagesEndRef.current.scrollIntoView({ behavior: smooth ? 'smooth' : 'auto' });
+    }
+  };
+
+  /**
+   * 1. Carga inicial das conversas do restaurante autenticado
+   */
+  const loadConversas = useCallback(async () => {
+    if (!restauranteId) return;
+    setIsLoadingConversas(true);
+    try {
+      const data = await fetchConversasWhatsApp(restauranteId);
+      setConversas(data);
+
+      // Se há conversas e nenhuma selecionada em desktop, seleciona a primeira
+      if (data.length > 0 && !selectedConversaId && window.innerWidth >= 768) {
+        setSelectedConversaId(data[0].id);
+      }
+    } catch (err) {
+      console.warn('[WhatsAppChatView] Falha ao carregar conversas:', err);
+    } finally {
+      setIsLoadingConversas(false);
+    }
+  }, [restauranteId, selectedConversaId]);
+
+  useEffect(() => {
+    loadConversas();
+  }, [loadConversas]);
+
+  /**
+   * 2. Supabase Realtime para a tabela `conversas_whatsapp`
+   * Monitora novas conversas, atualizações de status e mensagens não lidas
+   */
+  useEffect(() => {
+    if (!restauranteId) return;
+
+    const channel = supabase
+      .channel(`conversas_whatsapp_realtime_${restauranteId}`)
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'conversas_whatsapp',
+          filter: `restaurante_id=eq.${restauranteId}`,
+        },
+        (payload) => {
+          if (payload.eventType === 'INSERT') {
+            const nova = payload.new as ConversaWhatsApp;
+            setConversas((prev) => {
+              if (prev.some((c) => c.id === nova.id)) return prev;
+              return [nova, ...prev];
+            });
+
+            // Dispara alerta se entrar aguardando atendente
+            if (nova.status === 'aguardando_atendente' && soundEnabled) {
+              whatsAppSoundManager.triggerAlertIfNew(nova.id);
+            }
+          } else if (payload.eventType === 'UPDATE') {
+            const atualizada = payload.new as ConversaWhatsApp;
+            setConversas((prev) =>
+              prev.map((c) => (c.id === atualizada.id ? { ...c, ...atualizada } : c))
+            );
+
+            // Dispara alerta se entrar em aguardando_atendente
+            if (atualizada.status === 'aguardando_atendente' && soundEnabled) {
+              whatsAppSoundManager.triggerAlertIfNew(atualizada.id);
+            }
+          } else if (payload.eventType === 'DELETE') {
+            const removida = payload.old as { id: string };
+            setConversas((prev) => prev.filter((c) => c.id !== removida.id));
+            if (selectedConversaId === removida.id) {
+              setSelectedConversaId(null);
+            }
+          }
+        }
+      )
+      .subscribe();
+
+    return () => {
+      supabase.removeChannel(channel);
+    };
+  }, [restauranteId, soundEnabled, selectedConversaId]);
+
+  /**
+   * 3. Carrega as mensagens ao selecionar uma conversa
+   */
+  useEffect(() => {
+    if (!selectedConversaId) {
+      setMensagens([]);
+      return;
+    }
+
+    let isCancelled = false;
+    setIsLoadingMensagens(true);
+
+    fetchMensagensWhatsApp(selectedConversaId)
+      .then((data) => {
+        if (!isCancelled) {
+          setMensagens(data);
+          setTimeout(() => scrollToBottom(false), 50);
+        }
+      })
+      .finally(() => {
+        if (!isCancelled) setIsLoadingMensagens(false);
+      });
+
+    // Marca mensagens como lidas
+    marcarConversaComoLida(selectedConversaId).then((success) => {
+      if (success) {
+        setConversas((prev) =>
+          prev.map((c) => (c.id === selectedConversaId ? { ...c, mensagens_nao_lidas: 0 } : c))
+        );
+      }
+    });
+
+    return () => {
+      isCancelled = true;
+    };
+  }, [selectedConversaId]);
+
+  /**
+   * 4. Supabase Realtime para a tabela `mensagens_whatsapp` da conversa selecionada
+   */
+  useEffect(() => {
+    if (!selectedConversaId) return;
+
+    const channel = supabase
+      .channel(`mensagens_whatsapp_${selectedConversaId}`)
+      .on(
+        'postgres_changes',
+        {
+          event: 'INSERT',
+          schema: 'public',
+          table: 'mensagens_whatsapp',
+          filter: `conversa_id=eq.${selectedConversaId}`,
+        },
+        (payload) => {
+          const novaMsg = payload.new as MensagemWhatsApp;
+          setMensagens((prev) => {
+            if (prev.some((m) => m.id === novaMsg.id)) return prev;
+            return [...prev, novaMsg];
+          });
+          setTimeout(() => scrollToBottom(true), 60);
+
+          // Ao receber nova mensagem enquanto a conversa está aberta, zera lidas
+          marcarConversaComoLida(selectedConversaId);
+        }
+      )
+      .subscribe();
+
+    return () => {
+      supabase.removeChannel(channel);
+    };
+  }, [selectedConversaId]);
+
+  /**
+   * 5. Envio de mensagem pelo atendente
+   */
+  const handleEnviarMensagem = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    if (!selectedConversa || !inputTexto.trim() || isSending) return;
+
+    const texto = inputTexto.trim();
+    setInputTexto('');
+    setIsSending(true);
+
+    // Adiciona otimisticamente na tela
+    const tempId = `temp-${Date.now()}`;
+    const tempMsg: MensagemWhatsApp = {
+      id: tempId,
+      conversa_id: selectedConversa.id,
+      remetente: 'atendente',
+      conteudo: texto,
+      tipo: 'texto',
+      created_at: new Date().toISOString(),
+    };
+    setMensagens((prev) => [...prev, tempMsg]);
+    setTimeout(() => scrollToBottom(true), 30);
+
+    try {
+      const res = await enviarMensagemWhatsApp({
+        conversaId: selectedConversa.id,
+        restauranteId,
+        telefone: selectedConversa.telefone_cliente,
+        texto,
+      });
+
+      if (res.success && res.message) {
+        // Substitui a mensagem temporária pelo registro oficial do banco
+        setMensagens((prev) =>
+          prev.map((m) => (m.id === tempId ? res.message! : m))
+        );
+        // Atualiza na lista de conversas
+        setConversas((prev) =>
+          prev.map((c) =>
+            c.id === selectedConversa.id
+              ? { ...c, ultima_mensagem: texto, updated_at: new Date().toISOString() }
+              : c
+          )
+        );
+      }
+    } catch (err) {
+      console.error('[WhatsAppChatView] Erro ao enviar mensagem:', err);
+    } finally {
+      setIsSending(false);
+      if (textareaRef.current) {
+        textareaRef.current.focus();
+      }
+    }
+  };
+
+  /**
+   * 6. Alterna modo de atendimento entre automático (robô) e manual
+   */
+  const handleToggleRobo = async (conversa: ConversaWhatsApp) => {
+    const novoModo: ModoAtendimentoWhatsApp =
+      conversa.modo_atendimento === 'automatico' ? 'manual' : 'automatico';
+
+    // Se estiver ativando o modo manual, remove também da lista de espera 'aguardando_atendente'
+    const novoStatus =
+      novoModo === 'manual' && conversa.status === 'aguardando_atendente'
+        ? 'em_atendimento'
+        : conversa.status;
+
+    // Atualização otimista
+    setConversas((prev) =>
+      prev.map((c) =>
+        c.id === conversa.id
+          ? { ...c, modo_atendimento: novoModo, status: novoStatus }
+          : c
+      )
+    );
+
+    await toggleModoAtendimento(conversa.id, novoModo);
+    if (novoStatus !== conversa.status) {
+      await atualizarStatusConversa(conversa.id, novoStatus);
+      whatsAppSoundManager.clearNotification(conversa.id);
+    }
+  };
+
+  /**
+   * 7. Marca status da conversa como finalizada ou em atendimento
+   */
+  const handleAlterarStatus = async (novoStatus: string) => {
+    if (!selectedConversa) return;
+    setConversas((prev) =>
+      prev.map((c) => (c.id === selectedConversa.id ? { ...c, status: novoStatus } : c))
+    );
+    await atualizarStatusConversa(selectedConversa.id, novoStatus);
+    if (novoStatus !== 'aguardando_atendente') {
+      whatsAppSoundManager.clearNotification(selectedConversa.id);
+    }
+  };
+
+  // Filtragem das conversas
+  const conversasFiltradas = useMemo(() => {
+    return conversas.filter((c) => {
+      // Filtro de aba
+      if (filterMode === 'aguardando' && c.status !== 'aguardando_atendente') return false;
+      if (filterMode === 'manual' && c.modo_atendimento !== 'manual') return false;
+      if (filterMode === 'automatico' && c.modo_atendimento !== 'automatico') return false;
+
+      // Filtro de busca
+      if (!searchTerm.trim()) return true;
+      const term = searchTerm.toLowerCase();
+      const matchNome = (c.nome_cliente || '').toLowerCase().includes(term);
+      const matchTel = (c.telefone_cliente || '').toLowerCase().includes(term);
+      const matchMsg = (c.ultima_mensagem || '').toLowerCase().includes(term);
+      return matchNome || matchTel || matchMsg;
+    });
+  }, [conversas, filterMode, searchTerm]);
+
+  // Contadores
+  const aguardandoCount = useMemo(() => {
+    return conversas.filter((c) => c.status === 'aguardando_atendente').length;
+  }, [conversas]);
+
+  const totalNaoLidas = useMemo(() => {
+    return conversas.reduce((acc, c) => acc + (c.mensagens_nao_lidas || 0), 0);
+  }, [conversas]);
+
+  // Formata hora/data amigável para lista de mensagens
+  const formatTime = (isoString?: string) => {
+    if (!isoString) return '';
+    try {
+      const date = new Date(isoString);
+      return date.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+    } catch {
+      return '';
+    }
+  };
+
+  // Formata data amigável para cabeçalho do item da lista
+  const formatListTimestamp = (isoString?: string) => {
+    if (!isoString) return '';
+    try {
+      const date = new Date(isoString);
+      const now = new Date();
+      const isToday =
+        date.getDate() === now.getDate() &&
+        date.getMonth() === now.getMonth() &&
+        date.getFullYear() === now.getFullYear();
+
+      if (isToday) {
+        return date.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+      }
+
+      const ontem = new Date();
+      ontem.setDate(ontem.getDate() - 1);
+      const isOntem =
+        date.getDate() === ontem.getDate() &&
+        date.getMonth() === ontem.getMonth() &&
+        date.getFullYear() === ontem.getFullYear();
+
+      if (isOntem) return 'Ontem';
+
+      return date.toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' });
+    } catch {
+      return '';
+    }
+  };
+
+  // Formata número de telefone
+  const formatPhone = (phone?: string) => {
+    if (!phone) return '';
+    const clean = phone.replace(/\D/g, '');
+    if (clean.length === 11) {
+      return `(${clean.slice(0, 2)}) ${clean.slice(2, 7)}-${clean.slice(7)}`;
+    }
+    if (clean.length === 13 && clean.startsWith('55')) {
+      return `+55 (${clean.slice(2, 4)}) ${clean.slice(4, 9)}-${clean.slice(9)}`;
+    }
+    return phone;
+  };
+
+  return (
+    <div className="flex-1 flex flex-col h-[calc(100vh-65px)] bg-stone-100 overflow-hidden select-none">
+      
+      {/* ===================================================================== */}
+      {/* BARRA SUPERIOR DE STATUS E CONTROLE DE CONEXÃO D-API */}
+      {/* ===================================================================== */}
+      <div className="bg-white border-b border-stone-200 px-4 py-2.5 flex items-center justify-between flex-shrink-0 z-10 shadow-xs">
+        <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2">
+            <div className="w-8 h-8 rounded-lg bg-emerald-600 flex items-center justify-center text-white shadow-xs">
+              <svg viewBox="0 0 24 24" fill="currentColor" className="w-5 h-5">
+                <path d="M12.04 2C6.58 2 2.13 6.45 2.13 11.91C2.13 13.66 2.59 15.36 3.45 16.86L2.05 22L7.3 20.62C8.75 21.41 10.38 21.83 12.04 21.83C17.5 21.83 21.95 17.38 21.95 11.92C21.95 9.27 20.92 6.78 19.05 4.91C17.18 3.03 14.69 2 12.04 2ZM12.04 20.15C10.56 20.15 9.11 19.76 7.85 19.01L7.55 18.83L4.43 19.65L5.26 16.61L5.06 16.29C4.24 14.99 3.8 13.47 3.8 11.91C3.8 7.37 7.5 3.67 12.05 3.67C14.25 3.67 16.31 4.53 17.87 6.09C19.42 7.65 20.28 9.72 20.28 11.92C20.28 16.46 16.58 20.15 12.04 20.15Z" />
+              </svg>
+            </div>
+            <div>
+              <div className="flex items-center gap-2">
+                <span className="font-bold text-stone-900 text-sm">WhatsApp Web</span>
+                {aguardandoCount > 0 && (
+                  <span className="px-2 py-0.5 rounded-full bg-amber-500 text-white font-extrabold text-[11px] animate-pulse flex items-center gap-1 shadow-xs">
+                    <AlertTriangle className="w-3 h-3" />
+                    <span>{aguardandoCount} aguardando</span>
+                  </span>
+                )}
+              </div>
+              <p className="text-[11px] text-stone-500 hidden sm:block">
+                Atendimento em tempo real com controle individual do Robô
+              </p>
+            </div>
+          </div>
+        </div>
+
+        {/* Status da Sessão + Botão de Configuração de QR Code */}
+        <div className="flex items-center gap-2">
+          {/* Botão de Som */}
+          <button
+            type="button"
+            onClick={() => setSoundEnabled((prev) => !prev)}
+            title={soundEnabled ? 'Silenciar alertas sonoros' : 'Ativar alertas sonoros'}
+            className={`p-2 rounded-lg border text-xs font-medium transition cursor-pointer flex items-center gap-1.5 ${
+              soundEnabled
+                ? 'bg-stone-50 border-stone-200 text-stone-700 hover:bg-stone-100'
+                : 'bg-stone-100 border-stone-300 text-stone-400 line-through'
+            }`}
+          >
+            {soundEnabled ? (
+              <Volume2 className="w-4 h-4 text-emerald-600" />
+            ) : (
+              <VolumeX className="w-4 h-4 text-stone-400" />
+            )}
+            <span className="hidden md:inline">{soundEnabled ? 'Som Ativo' : 'Mudo'}</span>
+          </button>
+
+          {/* Badge de Conexão */}
+          {isConnected ? (
+            <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-50 text-emerald-800 border border-emerald-200 shadow-2xs">
+              <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+              <span className="hidden sm:inline">Conectado à D-API</span>
+            </span>
+          ) : isExpired ? (
+            <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold bg-amber-50 text-amber-900 border border-amber-300 shadow-2xs animate-pulse">
+              <AlertTriangle className="w-3.5 h-3.5 text-amber-600" />
+              <span>Token Expirado</span>
+            </span>
+          ) : (
+            <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-stone-100 text-stone-600 border border-stone-200">
+              <WifiOff className="w-3.5 h-3.5 text-stone-400" />
+              <span>Desconectado</span>
+            </span>
+          )}
+
+          {/* Abrir Modal de QR Code / Conexão */}
+          <button
+            type="button"
+            onClick={() => setIsConnectionModalOpen(true)}
+            className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 active:scale-95 text-white font-semibold text-xs transition flex items-center gap-1.5 cursor-pointer shadow-xs"
+          >
+            <QrCode className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">{isConnected ? 'Gerenciar Conexão' : 'Conectar QR Code'}</span>
+          </button>
+        </div>
+      </div>
+
+      {/* ===================================================================== */}
+      {/* ÁREA PRINCIPAL: LAYOUT DE 2 COLUNAS (LISTA À ESQUERDA, CHAT À DIREITA) */}
+      {/* ===================================================================== */}
+      <div className="flex-1 flex overflow-hidden relative">
+
+        {/* ----------------------------------------------------------------- */}
+        {/* COLUNA ESQUERDA: LISTA DE CONVERSAS */}
+        {/* ----------------------------------------------------------------- */}
+        <div
+          className={`w-full md:w-80 lg:w-96 bg-white border-r border-stone-200 flex flex-col flex-shrink-0 transition-all duration-200 z-10 ${
+            selectedConversaId ? 'hidden md:flex' : 'flex'
+          }`}
+        >
+          {/* Campo de Busca */}
+          <div className="p-3 border-b border-stone-100 bg-stone-50/70 space-y-2">
+            <div className="relative">
+              <Search className="w-4 h-4 text-stone-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={searchTerm}
+                onChange={(e) => setSearchTerm(e.target.value)}
+                placeholder="Pesquisar cliente ou conversa..."
+                className="w-full pl-9 pr-3 py-2 bg-white rounded-lg border border-stone-200 text-xs text-stone-800 placeholder-stone-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500 transition"
+              />
+              {searchTerm && (
+                <button
+                  type="button"
+                  onClick={() => setSearchTerm('')}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-stone-400 hover:text-stone-600 text-xs px-1"
+                >
+                  ✕
+                </button>
+              )}
+            </div>
+
+            {/* Abas de Filtros Rápidos */}
+            <div className="flex items-center gap-1 overflow-x-auto pb-0.5 scrollbar-none text-[11px] font-medium">
+              <button
+                type="button"
+                onClick={() => setFilterMode('todos')}
+                className={`px-2.5 py-1 rounded-md transition cursor-pointer whitespace-nowrap ${
+                  filterMode === 'todos'
+                    ? 'bg-emerald-600 text-white font-bold shadow-2xs'
+                    : 'bg-white text-stone-600 border border-stone-200 hover:bg-stone-100'
+                }`}
+              >
+                Todas ({conversas.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setFilterMode('aguardando')}
+                className={`px-2.5 py-1 rounded-md transition cursor-pointer whitespace-nowrap flex items-center gap-1 ${
+                  filterMode === 'aguardando'
+                    ? 'bg-amber-500 text-white font-bold shadow-2xs'
+                    : 'bg-white text-stone-600 border border-stone-200 hover:bg-stone-100'
+                }`}
+              >
+                <span>Aguardando</span>
+                {aguardandoCount > 0 && (
+                  <span className="w-4 h-4 rounded-full bg-amber-600 text-white text-[9px] font-black flex items-center justify-center">
+                    {aguardandoCount}
+                  </span>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => setFilterMode('manual')}
+                className={`px-2.5 py-1 rounded-md transition cursor-pointer whitespace-nowrap ${
+                  filterMode === 'manual'
+                    ? 'bg-orange-600 text-white font-bold shadow-2xs'
+                    : 'bg-white text-stone-600 border border-stone-200 hover:bg-stone-100'
+                }`}
+              >
+                Manual
+              </button>
+              <button
+                type="button"
+                onClick={() => setFilterMode('automatico')}
+                className={`px-2.5 py-1 rounded-md transition cursor-pointer whitespace-nowrap ${
+                  filterMode === 'automatico'
+                    ? 'bg-blue-600 text-white font-bold shadow-2xs'
+                    : 'bg-white text-stone-600 border border-stone-200 hover:bg-stone-100'
+                }`}
+              >
+                Robô
+              </button>
+            </div>
+          </div>
+
+          {/* Lista de Conversas com Scroll */}
+          <div className="flex-1 overflow-y-auto divide-y divide-stone-100">
+            {isLoadingConversas ? (
+              <div className="p-8 text-center text-stone-400 space-y-2">
+                <RefreshCw className="w-6 h-6 animate-spin mx-auto text-emerald-600" />
+                <p className="text-xs">Carregando conversas do WhatsApp...</p>
+              </div>
+            ) : conversasFiltradas.length === 0 ? (
+              <div className="p-8 text-center text-stone-400 space-y-2">
+                <MessageSquare className="w-8 h-8 mx-auto text-stone-300" />
+                <p className="text-xs font-medium text-stone-600">Nenhuma conversa encontrada</p>
+                <p className="text-[11px] text-stone-400">
+                  {searchTerm ? 'Tente buscar por outro termo' : 'Novas conversas de clientes aparecerão aqui automaticamente via Realtime.'}
+                </p>
+              </div>
+            ) : (
+              conversasFiltradas.map((conversa) => {
+                const isSelected = conversa.id === selectedConversaId;
+                const isAguardando = conversa.status === 'aguardando_atendente';
+                const isRoboAtivo = conversa.modo_atendimento === 'automatico';
+                const hasUnread = (conversa.mensagens_nao_lidas || 0) > 0;
+
+                // Iniciais do cliente
+                const initials = (conversa.nome_cliente || 'Cliente')
+                  .split(' ')
+                  .map((n) => n[0])
+                  .filter(Boolean)
+                  .slice(0, 2)
+                  .join('')
+                  .toUpperCase();
+
+                return (
+                  <div
+                    key={conversa.id}
+                    onClick={() => setSelectedConversaId(conversa.id)}
+                    className={`p-3.5 transition-all cursor-pointer relative group ${
+                      isSelected
+                        ? 'bg-emerald-50/70 border-l-4 border-emerald-600'
+                        : isAguardando
+                        ? 'bg-amber-50/60 hover:bg-amber-50 border-l-4 border-amber-500'
+                        : 'hover:bg-stone-50'
+                    }`}
+                  >
+                    <div className="flex items-start gap-3">
+                      {/* Avatar do Cliente com Badge de Modo */}
+                      <div className="relative flex-shrink-0">
+                        <div
+                          className={`w-11 h-11 rounded-full flex items-center justify-center font-bold text-sm shadow-2xs ${
+                            isAguardando
+                              ? 'bg-amber-500 text-white ring-2 ring-amber-300'
+                              : isSelected
+                              ? 'bg-emerald-600 text-white'
+                              : 'bg-stone-200 text-stone-700'
+                          }`}
+                        >
+                          {initials}
+                        </div>
+                        {/* Indicador de Modo de Atendimento (Robô vs Manual) */}
+                        <span
+                          title={isRoboAtivo ? 'Robô ativo nesta conversa' : 'Atendimento manual ativo'}
+                          className={`absolute -bottom-1 -right-1 w-5 h-5 rounded-full flex items-center justify-center border-2 border-white shadow-xs ${
+                            isRoboAtivo ? 'bg-indigo-600 text-white' : 'bg-orange-500 text-white'
+                          }`}
+                        >
+                          {isRoboAtivo ? <Bot className="w-2.5 h-2.5" /> : <User className="w-2.5 h-2.5" />}
+                        </span>
+                      </div>
+
+                      {/* Informações da Conversa */}
+                      <div className="flex-1 min-w-0">
+                        <div className="flex items-center justify-between gap-1 mb-0.5">
+                          <h4
+                            className={`text-xs font-bold truncate ${
+                              isSelected ? 'text-emerald-950 font-extrabold' : 'text-stone-900'
+                            }`}
+                          >
+                            {conversa.nome_cliente || 'Cliente WhatsApp'}
+                          </h4>
+                          <span className="text-[10px] text-stone-400 font-medium whitespace-nowrap">
+                            {formatListTimestamp(conversa.updated_at || conversa.created_at)}
+                          </span>
+                        </div>
+
+                        {/* Telefone */}
+                        <p className="text-[11px] text-stone-500 font-mono mb-1 truncate">
+                          {formatPhone(conversa.telefone_cliente)}
+                        </p>
+
+                        {/* Snippet da Última Mensagem */}
+                        <p
+                          className={`text-xs line-clamp-1 leading-snug ${
+                            hasUnread
+                              ? 'text-stone-900 font-bold'
+                              : 'text-stone-500'
+                          }`}
+                        >
+                          {conversa.ultima_mensagem || 'Conversa iniciada'}
+                        </p>
+
+                        {/* Badges de Status e Não Lidas */}
+                        <div className="mt-2 flex items-center justify-between gap-1">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            {isAguardando && (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black bg-amber-500 text-white animate-pulse shadow-2xs">
+                                <AlertTriangle className="w-2.5 h-2.5" />
+                                Aguardando Atendente
+                              </span>
+                            )}
+                            <span
+                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-semibold ${
+                                isRoboAtivo
+                                  ? 'bg-indigo-50 text-indigo-700 border border-indigo-200'
+                                  : 'bg-orange-50 text-orange-700 border border-orange-200'
+                              }`}
+                            >
+                              {isRoboAtivo ? <Bot className="w-2.5 h-2.5 text-indigo-600" /> : <User className="w-2.5 h-2.5 text-orange-600" />}
+                              <span>{isRoboAtivo ? 'Robô' : 'Manual'}</span>
+                            </span>
+                          </div>
+
+                          {/* Contador de Não Lidas */}
+                          {hasUnread && (
+                            <span className="w-5 h-5 rounded-full bg-emerald-600 text-white font-black text-[11px] flex items-center justify-center flex-shrink-0 shadow-xs animate-bounce">
+                              {conversa.mensagens_nao_lidas}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </div>
+
+        {/* ----------------------------------------------------------------- */}
+        {/* COLUNA DIREITA: HISTÓRICO DA CONVERSA E ENVIO */}
+        {/* ----------------------------------------------------------------- */}
+        <div
+          className={`flex-1 flex flex-col bg-[#efeae2] overflow-hidden ${
+            !selectedConversaId ? 'hidden md:flex' : 'flex'
+          }`}
+          style={{
+            backgroundImage: `radial-gradient(#d1d7db 1px, transparent 1px)`,
+            backgroundSize: '24px 24px',
+          }}
+        >
+          {selectedConversa ? (
+            <>
+              {/* Cabeçalho do Chat Selecionado */}
+              <div className="bg-white border-b border-stone-200 px-4 py-3 flex items-center justify-between flex-shrink-0 shadow-xs">
+                <div className="flex items-center gap-3 min-w-0">
+                  {/* Botão Voltar (Mobile) */}
+                  <button
+                    type="button"
+                    onClick={() => setSelectedConversaId(null)}
+                    className="md:hidden p-1.5 -ml-1 text-stone-600 hover:text-stone-900 rounded-lg hover:bg-stone-100 cursor-pointer"
+                  >
+                    <ArrowLeft className="w-5 h-5" />
+                  </button>
+
+                  {/* Avatar do Cliente */}
+                  <div className="w-10 h-10 rounded-full bg-emerald-600 text-white font-bold flex items-center justify-center text-sm shadow-xs flex-shrink-0">
+                    {(selectedConversa.nome_cliente || 'C')[0]?.toUpperCase()}
+                  </div>
+
+                  {/* Nome e Telefone */}
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <h3 className="font-bold text-stone-900 text-sm truncate">
+                        {selectedConversa.nome_cliente || 'Cliente'}
+                      </h3>
+                      {selectedConversa.status === 'aguardando_atendente' && (
+                        <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[10px] font-bold border border-amber-300 animate-pulse">
+                          Aguardando
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-2 text-xs text-stone-500 font-mono">
+                      <span>{formatPhone(selectedConversa.telefone_cliente)}</span>
+                    </div>
+                  </div>
+                </div>
+
+                {/* CONTROLE DO ROBÔ: Botão individual para ligar/desligar */}
+                <div className="flex items-center gap-2">
+                  {/* Botão de Controle do Robô */}
+                  <div className="flex items-center gap-1.5 bg-stone-50 border border-stone-200 rounded-xl p-1 shadow-2xs">
+                    <span
+                      className={`text-[11px] font-bold px-2 py-1 rounded-lg flex items-center gap-1 transition ${
+                        selectedConversa.modo_atendimento === 'automatico'
+                          ? 'bg-emerald-100 text-emerald-800'
+                          : 'text-stone-400'
+                      }`}
+                    >
+                      <Bot className="w-3.5 h-3.5" />
+                      <span className="hidden sm:inline">Robô</span>
+                    </span>
+
+                    <button
+                      type="button"
+                      onClick={() => handleToggleRobo(selectedConversa)}
+                      className={`px-3 py-1 rounded-lg text-xs font-bold transition flex items-center gap-1.5 cursor-pointer active:scale-95 shadow-xs ${
+                        selectedConversa.modo_atendimento === 'automatico'
+                          ? 'bg-indigo-600 text-white hover:bg-indigo-700'
+                          : 'bg-orange-600 text-white hover:bg-orange-700'
+                      }`}
+                      title={
+                        selectedConversa.modo_atendimento === 'automatico'
+                          ? 'Clique para assumir a conversa manualmente'
+                          : 'Clique para reativar as respostas automáticas do robô'
+                      }
+                    >
+                      {selectedConversa.modo_atendimento === 'automatico' ? (
+                        <>
+                          <User className="w-3.5 h-3.5" />
+                          <span>Pausar Robô (Assumir)</span>
+                        </>
+                      ) : (
+                        <>
+                          <Bot className="w-3.5 h-3.5" />
+                          <span>Ativar Robô</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+
+                  {/* Ação de Finalizar Atendimento */}
+                  {selectedConversa.status !== 'finalizada' ? (
+                    <button
+                      type="button"
+                      onClick={() => handleAlterarStatus('finalizada')}
+                      title="Marcar conversa como finalizada"
+                      className="px-2.5 py-1.5 rounded-lg border border-stone-200 text-stone-600 hover:text-stone-900 hover:bg-stone-100 text-xs font-medium cursor-pointer transition hidden lg:inline-flex items-center gap-1"
+                    >
+                      <Check className="w-3.5 h-3.5 text-stone-500" />
+                      <span>Concluir</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => handleAlterarStatus('em_atendimento')}
+                      className="px-2.5 py-1.5 rounded-lg border border-stone-200 text-stone-600 hover:text-stone-900 hover:bg-stone-100 text-xs font-medium cursor-pointer transition hidden lg:inline-flex"
+                    >
+                      <span>Reabrir</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* Banner de Aviso de Modo de Atendimento */}
+              <div
+                className={`px-4 py-2 text-xs flex items-center justify-between border-b ${
+                  selectedConversa.modo_atendimento === 'automatico'
+                    ? 'bg-indigo-50/90 text-indigo-900 border-indigo-100'
+                    : 'bg-orange-50/90 text-orange-950 border-orange-200'
+                }`}
+              >
+                <div className="flex items-center gap-2">
+                  {selectedConversa.modo_atendimento === 'automatico' ? (
+                    <>
+                      <Bot className="w-4 h-4 text-indigo-600 animate-pulse flex-shrink-0" />
+                      <span>
+                        <strong>Atendimento Automático:</strong> O Robô Inteligente do Cardápio Plus está respondendo as dúvidas e recebendo pedidos deste cliente.
+                      </span>
+                    </>
+                  ) : (
+                    <>
+                      <UserCheck className="w-4 h-4 text-orange-600 flex-shrink-0" />
+                      <span>
+                        <strong>Atendimento Manual:</strong> O robô está pausado. Você ou sua equipe assumiram o controle desta conversa.
+                      </span>
+                    </>
+                  )}
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => handleToggleRobo(selectedConversa)}
+                  className="font-bold underline cursor-pointer hover:opacity-80 ml-2 whitespace-nowrap text-xs"
+                >
+                  {selectedConversa.modo_atendimento === 'automatico' ? 'Pausar e Atender' : 'Reativar Robô'}
+                </button>
+              </div>
+
+              {/* Área de Histórico de Mensagens com Scroll */}
+              <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-3">
+                {isLoadingMensagens ? (
+                  <div className="flex items-center justify-center h-full text-stone-500 text-xs gap-2">
+                    <RefreshCw className="w-5 h-5 animate-spin text-emerald-600" />
+                    <span>Carregando histórico de mensagens...</span>
+                  </div>
+                ) : mensagens.length === 0 ? (
+                  <div className="flex flex-col items-center justify-center h-full text-center text-stone-500 space-y-2">
+                    <div className="w-12 h-12 rounded-full bg-white/80 shadow-xs flex items-center justify-center text-stone-400">
+                      <MessageSquare className="w-6 h-6" />
+                    </div>
+                    <p className="text-sm font-semibold text-stone-700">Nenhuma mensagem registrada</p>
+                    <p className="text-xs text-stone-500 max-w-sm">
+                      Envie uma mensagem abaixo para iniciar o diálogo com o cliente no WhatsApp.
+                    </p>
+                  </div>
+                ) : (
+                  mensagens.map((msg) => {
+                    const isCliente = msg.remetente === 'cliente';
+                    const isRobo = msg.remetente === 'robo';
+                    const isAtendente = msg.remetente === 'atendente';
+
+                    return (
+                      <div
+                        key={msg.id}
+                        className={`flex flex-col ${
+                          isCliente ? 'items-start' : 'items-end'
+                        }`}
+                      >
+                        <div
+                          className={`max-w-[85%] sm:max-w-[70%] rounded-2xl px-4 py-2.5 shadow-xs relative transition-all ${
+                            isCliente
+                              ? 'bg-white text-stone-900 rounded-tl-xs border border-stone-200/60'
+                              : isRobo
+                              ? 'bg-indigo-50/95 text-stone-900 rounded-tr-xs border border-indigo-200/90'
+                              : 'bg-[#d9fdd3] text-stone-900 rounded-tr-xs border border-emerald-300/60'
+                          }`}
+                        >
+                          {/* Badge de Identificação do Remetente */}
+                          <div className="flex items-center justify-between gap-3 mb-1 text-[10px] font-bold pb-1 border-b border-black/5">
+                            {isCliente && (
+                              <span className="text-stone-600 flex items-center gap-1">
+                                <User className="w-3 h-3 text-stone-500" />
+                                <span>{selectedConversa.nome_cliente || 'Cliente'}</span>
+                              </span>
+                            )}
+                            {isRobo && (
+                              <span className="text-indigo-700 flex items-center gap-1 font-extrabold">
+                                <Bot className="w-3 h-3 text-indigo-600" />
+                                <span>Robô Cardápio Plus</span>
+                              </span>
+                            )}
+                            {isAtendente && (
+                              <span className="text-emerald-800 flex items-center gap-1 font-extrabold">
+                                <UserCheck className="w-3 h-3 text-emerald-700" />
+                                <span>Atendente Humano</span>
+                              </span>
+                            )}
+
+                            {/* Hora */}
+                            <span className="text-[10px] font-medium text-stone-400">
+                              {formatTime(msg.created_at)}
+                            </span>
+                          </div>
+
+                          {/* Conteúdo da Mensagem */}
+                          <div className="text-sm whitespace-pre-wrap break-words leading-relaxed">
+                            {msg.conteudo}
+                          </div>
+
+                          {/* Indicador de Status de Entrega para Atendente */}
+                          {!isCliente && (
+                            <div className="flex items-center justify-end gap-1 mt-1">
+                              <CheckCheck className="w-3.5 h-3.5 text-emerald-600" />
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+                <div ref={messagesEndRef} />
+              </div>
+
+              {/* Barra de Digitação e Envio */}
+              <div className="bg-white border-t border-stone-200 p-3 sm:p-4 flex-shrink-0">
+                <form
+                  onSubmit={handleEnviarMensagem}
+                  className="flex items-end gap-2 max-w-4xl mx-auto"
+                >
+                  <div className="flex-1 bg-stone-100 rounded-2xl border border-stone-200 px-3 py-2 focus-within:ring-2 focus-within:ring-emerald-500/30 focus-within:border-emerald-500 focus-within:bg-white transition flex items-center">
+                    <textarea
+                      ref={textareaRef}
+                      value={inputTexto}
+                      onChange={(e) => setInputTexto(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && !e.shiftKey) {
+                          e.preventDefault();
+                          handleEnviarMensagem();
+                        }
+                      }}
+                      placeholder="Digite uma mensagem como atendente... (Pressione Enter para enviar)"
+                      rows={1}
+                      className="w-full bg-transparent resize-none text-xs sm:text-sm text-stone-800 placeholder-stone-400 focus:outline-none max-h-24 scrollbar-thin"
+                    />
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={!inputTexto.trim() || isSending}
+                    className="h-10 w-10 sm:w-auto sm:px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed text-white font-bold text-xs flex items-center justify-center gap-1.5 transition shadow-xs cursor-pointer flex-shrink-0"
+                  >
+                    {isSending ? (
+                      <RefreshCw className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <>
+                        <Send className="w-4 h-4" />
+                        <span className="hidden sm:inline">Enviar</span>
+                      </>
+                    )}
+                  </button>
+                </form>
+
+                <div className="flex items-center justify-between text-[11px] text-stone-400 mt-2 px-1">
+                  <span>Enviando como <strong>Atendente</strong> para {formatPhone(selectedConversa.telefone_cliente)}</span>
+                  <span className="hidden sm:inline">Shift + Enter para quebra de linha</span>
+                </div>
+              </div>
+            </>
+          ) : (
+            /* Tela Vazia: Nenhuma Conversa Selecionada */
+            <div className="flex-1 flex flex-col items-center justify-center p-8 text-center bg-white/70 backdrop-blur-xs">
+              <div className="max-w-md space-y-4">
+                <div className="w-20 h-20 rounded-3xl bg-emerald-50 border border-emerald-200 text-emerald-600 flex items-center justify-center mx-auto shadow-sm">
+                  <svg viewBox="0 0 24 24" fill="currentColor" className="w-10 h-10">
+                    <path d="M12.04 2C6.58 2 2.13 6.45 2.13 11.91C2.13 13.66 2.59 15.36 3.45 16.86L2.05 22L7.3 20.62C8.75 21.41 10.38 21.83 12.04 21.83C17.5 21.83 21.95 17.38 21.95 11.92C21.95 9.27 20.92 6.78 19.05 4.91C17.18 3.03 14.69 2 12.04 2ZM12.04 20.15C10.56 20.15 9.11 19.76 7.85 19.01L7.55 18.83L4.43 19.65L5.26 16.61L5.06 16.29C4.24 14.99 3.8 13.47 3.8 11.91C3.8 7.37 7.5 3.67 12.05 3.67C14.25 3.67 16.31 4.53 17.87 6.09C19.42 7.65 20.28 9.72 20.28 11.92C20.28 16.46 16.58 20.15 12.04 20.15Z" />
+                  </svg>
+                </div>
+
+                <div>
+                  <h2 className="text-xl font-bold text-stone-900">
+                    WhatsApp Cardápio Plus
+                  </h2>
+                  <p className="text-xs text-stone-500 mt-1 leading-relaxed">
+                    Selecione uma conversa ao lado para visualizar o histórico de mensagens, atender chamados de suporte e controlar o robô de autoatendimento.
+                  </p>
+                </div>
+
+                <div className="pt-2 grid grid-cols-2 gap-2 text-left">
+                  <div className="p-3 rounded-xl bg-stone-50 border border-stone-200">
+                    <div className="flex items-center gap-1.5 text-xs font-bold text-stone-800">
+                      <Bot className="w-4 h-4 text-indigo-600" />
+                      <span>Robô Automático</span>
+                    </div>
+                    <p className="text-[11px] text-stone-500 mt-1">
+                      Responde clientes e monta pedidos automaticamente pelo WhatsApp.
+                    </p>
+                  </div>
+                  <div className="p-3 rounded-xl bg-stone-50 border border-stone-200">
+                    <div className="flex items-center gap-1.5 text-xs font-bold text-stone-800">
+                      <UserCheck className="w-4 h-4 text-orange-600" />
+                      <span>Atendimento Manual</span>
+                    </div>
+                    <p className="text-[11px] text-stone-500 mt-1">
+                      Pause o robô a qualquer momento para conversar com seu cliente.
+                    </p>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* ===================================================================== */}
+      {/* MODAL DE GERENCIAMENTO DA CONEXÃO D-API & QR CODE */}
+      {/* ===================================================================== */}
+      {isConnectionModalOpen && (
+        <div className="fixed inset-0 z-50 bg-stone-900/60 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
+          <div className="bg-white rounded-3xl max-w-4xl w-full max-h-[90vh] overflow-y-auto shadow-2xl border border-stone-200">
+            <div className="sticky top-0 bg-white border-b border-stone-200 px-6 py-4 flex items-center justify-between z-10">
+              <div className="flex items-center gap-2">
+                <QrCode className="w-5 h-5 text-emerald-600" />
+                <h3 className="font-bold text-stone-900 text-base">
+                  Configurações de Conexão WhatsApp (D-API)
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsConnectionModalOpen(false)}
+                className="w-8 h-8 rounded-full bg-stone-100 hover:bg-stone-200 flex items-center justify-center text-stone-600 transition cursor-pointer"
+              >
+                ✕
+              </button>
+            </div>
+
+            <div className="p-4 sm:p-6">
+              <WhatsAppView user={user} />
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

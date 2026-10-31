@@ -19,11 +19,13 @@ import {
   X,
   Radio,
   Timer,
+  LogOut,
 } from 'lucide-react';
 import { RestaurantUser } from '../../types';
 import { useRestaurant } from '../../context/RestaurantContext';
 import {
   connectDapiWhatsApp,
+  disconnectDapiWhatsApp,
   refreshDapiQrCode,
   updateDapiCloudConnection,
   checkDapiStatus,
@@ -59,6 +61,7 @@ export const WhatsAppView: React.FC<WhatsAppViewProps> = ({ user }) => {
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [isVerifying, setIsVerifying] = useState(false);
   const [isRefreshingQr, setIsRefreshingQr] = useState(false);
+  const [isDisconnecting, setIsDisconnecting] = useState(false);
   const [isCheckingStatusLive, setIsCheckingStatusLive] = useState(false);
   const [lastCheckedTime, setLastCheckedTime] = useState<string | null>(null);
 
@@ -123,8 +126,26 @@ export const WhatsAppView: React.FC<WhatsAppViewProps> = ({ user }) => {
             ...(updatedRow || {}),
           });
         }
-      } else if (normalized === 'disconnected' || normalized === 'inativo') {
+      } else if (
+        normalized === 'disconnected' ||
+        normalized === 'logged_out' ||
+        normalized === 'inativo' ||
+        normalized === 'desconectado'
+      ) {
         setConnectionState('disconnected');
+        setQrCodeData(null);
+        setIsQrModalOpen(false);
+        if (pollTimerRef.current) {
+          clearInterval(pollTimerRef.current);
+          pollTimerRef.current = null;
+        }
+        if (restaurante) {
+          updateRestaurante({
+            ...restaurante,
+            dapi_status: 'disconnected',
+            ...(updatedRow || {}),
+          });
+        }
       }
     });
 
@@ -459,6 +480,56 @@ export const WhatsAppView: React.FC<WhatsAppViewProps> = ({ user }) => {
     }
   };
 
+  /**
+   * Dispara a requisição (método DELETE) para a D-API usando o dapi_session_id do restaurante.
+   * Quando a D-API processa a desconexão, o webhook atualiza o status no banco e a interface
+   * retorna para o estado desconectado exibindo a opção de gerar um novo QR Code.
+   */
+  const handleDisconnectWhatsApp = async () => {
+    if (isDisconnecting) return;
+
+    const confirmed = window.confirm(
+      'Deseja realmente desconectar o WhatsApp do restaurante? O envio de mensagens automáticas será pausado até a conexão de um novo aparelho.'
+    );
+    if (!confirmed) return;
+
+    setIsDisconnecting(true);
+    setErrorMessage(null);
+
+    try {
+      console.log(`[WhatsAppView] Disparando DELETE para encerrar sessão ${initialSessionId} na D-API...`);
+      const result = await disconnectDapiWhatsApp(initialSessionId, restauranteId);
+
+      // Atualiza imediatamente a interface para o estado desconectado
+      setConnectionState('disconnected');
+      setQrCodeData(null);
+      setIsQrModalOpen(false);
+
+      if (pollTimerRef.current) {
+        clearInterval(pollTimerRef.current);
+        pollTimerRef.current = null;
+      }
+      if (expiryTimerRef.current) {
+        clearInterval(expiryTimerRef.current);
+        expiryTimerRef.current = null;
+      }
+
+      if (restaurante) {
+        updateRestaurante({
+          ...restaurante,
+          dapi_status: 'disconnected',
+        });
+      }
+
+      console.log('[WhatsAppView] Sessão desconectada:', result);
+    } catch (err: any) {
+      console.error('[WhatsAppView] Erro ao desconectar sessão da D-API:', err);
+      setErrorMessage(err?.message || 'Falha ao desconectar da D-API. Tente novamente.');
+    } finally {
+      setIsDisconnecting(false);
+    }
+  };
+
   return (
     <div className="flex-1 overflow-y-auto bg-stone-50/50 p-4 sm:p-6 lg:p-8 min-h-0">
       <div className="max-w-4xl mx-auto space-y-6">
@@ -760,8 +831,26 @@ export const WhatsAppView: React.FC<WhatsAppViewProps> = ({ user }) => {
               <div className="pt-2 flex flex-col sm:flex-row items-center justify-center gap-3">
                 <button
                   type="button"
+                  id="btn-desconectar-whatsapp"
+                  onClick={handleDisconnectWhatsApp}
+                  disabled={isDisconnecting}
+                  className="w-full sm:w-auto px-6 py-2.5 rounded-xl bg-rose-50 hover:bg-rose-100 active:bg-rose-200 text-rose-700 border border-rose-200/90 text-xs font-bold transition flex items-center justify-center gap-2 cursor-pointer shadow-xs disabled:opacity-50"
+                  title="Encerrar sessão do WhatsApp na D-API via método DELETE"
+                >
+                  {isDisconnecting ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-rose-600" />
+                  ) : (
+                    <LogOut className="w-3.5 h-3.5 text-rose-600" />
+                  )}
+                  <span>{isDisconnecting ? 'Desconectando...' : 'Desconectar WhatsApp'}</span>
+                </button>
+
+                <button
+                  type="button"
                   onClick={handleOpenConnectModal}
-                  className="w-full sm:w-auto px-6 py-2.5 rounded-xl bg-stone-100 hover:bg-stone-200 active:bg-stone-300 text-stone-700 text-xs font-bold transition flex items-center justify-center gap-2 cursor-pointer"
+                  disabled={isDisconnecting}
+                  className="w-full sm:w-auto px-6 py-2.5 rounded-xl bg-stone-100 hover:bg-stone-200 active:bg-stone-300 text-stone-700 text-xs font-bold transition flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+                  title="Trocar aparelho escaneando um novo QR Code"
                 >
                   <RefreshCw className="w-3.5 h-3.5" />
                   <span>Reconectar / Trocar Aparelho</span>

@@ -505,3 +505,30 @@ export interface AvaliacoesConfig {
   avaliacoes_periodo_calculo: '30_dias' | '60_dias' | '90_dias';
 }
 
+export type ModoAtendimentoWhatsApp = 'automatico' | 'manual';
+export type StatusConversaWhatsApp = 'aguardando_atendente' | 'em_atendimento' | 'finalizada' | string;
+export type RemetenteMensagemWhatsApp = 'cliente' | 'robo' | 'atendente' | string;
+
+export interface ConversaWhatsApp {
+  id: string;
+  restaurante_id: string;
+  nome_cliente: string;
+  telefone_cliente: string;
+  ultima_mensagem?: string | null;
+  mensagens_nao_lidas: number;
+  modo_atendimento: ModoAtendimentoWhatsApp;
+  status: StatusConversaWhatsApp;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface MensagemWhatsApp {
+  id: string;
+  conversa_id: string;
+  remetente: RemetenteMensagemWhatsApp;
+  conteudo: string;
+  tipo?: string;
+  created_at: string;
+  dapi_message_id?: string | null;
+}
+

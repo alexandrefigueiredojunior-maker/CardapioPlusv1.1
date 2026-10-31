@@ -393,6 +393,98 @@ app.get(['/api/dapi/sessions/:sessionId/status', '/api/dapi/sessions/:sessionId'
   }
 });
 
+// Endpoint dedicado para desconectar / encerrar sessão na D-API (método DELETE)
+const handleDapiDisconnect = async (req: any, res: any) => {
+  res.setHeader('Content-Type', 'application/json');
+  const sessionId = req.params.sessionId || req.body?.sessionId || req.query?.sessionId;
+  const restauranteId = req.body?.restauranteId || req.query?.restauranteId;
+
+  if (!sessionId) {
+    return res.status(400).json({ success: false, error: 'sessionId é obrigatório.' });
+  }
+
+  const dapiApiKey = (process.env.DAPI_API_KEY || process.env.VITE_DAPI_API_KEY || '').trim();
+  const headers: Record<string, string> = {
+    'Accept': 'application/json, text/plain, */*',
+    'Content-Type': 'application/json',
+  };
+  if (dapiApiKey) {
+    headers['Authorization'] = dapiApiKey.startsWith('Bearer ') ? dapiApiKey : `Bearer ${dapiApiKey}`;
+  }
+
+  let dapiSuccess = false;
+  let dapiResponseData: any = null;
+
+  // 1. Tenta DELETE https://api.d-api.cloud/api/v1/sessions/:sessionId
+  try {
+    console.log(`[Proxy DELETE /api/dapi/sessions] Encerrando sessão D-API: ${sessionId}`);
+    const deleteResp = await fetch(`https://api.d-api.cloud/api/v1/sessions/${encodeURIComponent(sessionId)}`, {
+      method: 'DELETE',
+      headers,
+    });
+
+    dapiResponseData = await deleteResp.json().catch(() => null);
+    if (deleteResp.ok) {
+      dapiSuccess = true;
+    } else {
+      console.warn(`[Proxy DELETE /api/dapi/sessions] Retornou ${deleteResp.status}, tentando rotas alternativas...`);
+    }
+  } catch (err: any) {
+    console.warn('[Proxy DELETE /api/dapi/sessions] Falha na rota principal:', err?.message);
+  }
+
+  // 2. Se a rota principal não retornou ok, tenta rota de logout ou disconnect
+  if (!dapiSuccess) {
+    const alternativeUrls = [
+      { url: `https://api.d-api.cloud/api/v1/sessions/${encodeURIComponent(sessionId)}/logout`, method: 'POST' },
+      { url: `https://api.d-api.cloud/api/v1/sessions/${encodeURIComponent(sessionId)}/disconnect`, method: 'POST' },
+      { url: `https://api.d-api.cloud/api/v1/sessions/${encodeURIComponent(sessionId)}/disconnect`, method: 'DELETE' },
+      { url: `https://api.d-api.cloud/api/v1/connections/cloud-api/${encodeURIComponent(sessionId)}`, method: 'DELETE' },
+    ];
+
+    for (const alt of alternativeUrls) {
+      try {
+        const altResp = await fetch(alt.url, { method: alt.method, headers });
+        if (altResp.ok) {
+          dapiSuccess = true;
+          dapiResponseData = await altResp.json().catch(() => ({ success: true }));
+          break;
+        }
+      } catch {}
+    }
+  }
+
+  // 3. Atualiza dapi_status no Supabase para 'disconnected'
+  try {
+    const supabaseClient = getBackendSupabase();
+    if (restauranteId) {
+      await supabaseClient
+        .from('restaurantes')
+        .update({ dapi_status: 'disconnected', updated_at: new Date().toISOString() })
+        .eq('id', restauranteId);
+    } else {
+      await supabaseClient
+        .from('restaurantes')
+        .update({ dapi_status: 'disconnected', updated_at: new Date().toISOString() })
+        .eq('dapi_session_id', sessionId);
+    }
+  } catch (dbErr) {
+    console.warn('[Proxy DELETE /api/dapi/sessions] Aviso ao atualizar dapi_status no banco:', dbErr);
+  }
+
+  return res.status(200).json({
+    success: true,
+    message: 'Sessão desconectada com sucesso.',
+    dapiSuccess,
+    details: dapiResponseData,
+    sessionId,
+  });
+};
+
+app.delete(['/api/dapi/sessions/:sessionId', '/api/dapi/sessions/:sessionId/disconnect'], handleDapiDisconnect);
+app.post(['/api/dapi/sessions/:sessionId/disconnect', '/api/dapi/sessions/:sessionId/logout'], handleDapiDisconnect);
+
+
 // Proxy de Conexão e QR Code com a D-API
 app.all(['/api/dapi/sessions/:sessionId/qr', '/api/dapi/sessions/:sessionId/connect', '/api/dapi/connect'], async (req, res) => {
   const sessionId = req.params.sessionId || req.query.sessionId || req.body?.sessionId || req.body?.dapi_session_id;
@@ -644,6 +736,129 @@ app.all(['/api/dapi/connections/cloud-api/:id', '/api/dapi/connections/:id'], as
       success: false,
       error: err?.message || 'Falha ao atualizar conexão cloud-api na D-API.',
     });
+  }
+});
+
+// Endpoint seguro para envio de mensagem no WhatsApp (sem expor API key no frontend)
+app.post(['/api/whatsapp/send-message', '/api/dapi/messages/send'], async (req, res) => {
+  res.setHeader('Content-Type', 'application/json');
+  try {
+    const { conversa_id, restaurante_id, telefone, texto } = req.body || {};
+
+    if (!conversa_id || !texto?.trim()) {
+      return res.status(400).json({ success: false, error: 'conversa_id e texto são obrigatórios.' });
+    }
+
+    const authHeader = req.headers.authorization;
+    const supabaseClient = getBackendSupabase(authHeader);
+
+    // 1. Grava a mensagem na tabela mensagens_whatsapp
+    const { data: insertedMsg, error: insertError } = await supabaseClient
+      .from('mensagens_whatsapp')
+      .insert({
+        conversa_id,
+        remetente: 'atendente',
+        conteudo: texto.trim(),
+        tipo: 'texto',
+        created_at: new Date().toISOString(),
+      })
+      .select()
+      .single();
+
+    if (insertError) {
+      console.error('[API send-message] Erro ao inserir mensagem no Supabase:', insertError);
+      return res.status(500).json({ success: false, error: insertError.message });
+    }
+
+    // 2. Atualiza conversas_whatsapp (ultima_mensagem, updated_at)
+    await supabaseClient
+      .from('conversas_whatsapp')
+      .update({
+        ultima_mensagem: texto.trim(),
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', conversa_id);
+
+    // 3. Envia para a D-API (se configurada)
+    const dapiApiKey = (process.env.DAPI_API_KEY || process.env.VITE_DAPI_API_KEY || '').trim();
+    let dapiMessageId: string | null = null;
+    let dapiSent = false;
+
+    if (dapiApiKey && telefone) {
+      // Normaliza telefone (adiciona DDI 55 se ausente)
+      let cleanPhone = String(telefone).replace(/\D/g, '');
+      if (cleanPhone.length >= 10 && !cleanPhone.startsWith('55')) {
+        cleanPhone = `55${cleanPhone}`;
+      }
+
+      // Busca dapi_session_id do restaurante
+      let sessionId = restaurante_id;
+      if (restaurante_id) {
+        const { data: rest } = await supabaseClient
+          .from('restaurantes')
+          .select('dapi_session_id')
+          .eq('id', restaurante_id)
+          .maybeSingle();
+        if (rest?.dapi_session_id) {
+          sessionId = rest.dapi_session_id;
+        }
+      }
+
+      if (sessionId) {
+        const headers: Record<string, string> = {
+          'Content-Type': 'application/json',
+          'Authorization': dapiApiKey.startsWith('Bearer ') ? dapiApiKey : `Bearer ${dapiApiKey}`,
+          'Accept': 'application/json',
+        };
+
+        const payloads = [
+          { phone: cleanPhone, message: texto.trim() },
+          { number: cleanPhone, message: texto.trim() },
+          { to: cleanPhone, text: texto.trim() },
+        ];
+
+        const endpoints = [
+          `https://api.d-api.cloud/api/v1/sessions/${encodeURIComponent(sessionId)}/send-message`,
+          `https://api.d-api.cloud/api/v1/messages/send-text`,
+          `https://api.d-api.cloud/api/v1/sessions/${encodeURIComponent(sessionId)}/messages`,
+        ];
+
+        for (const ep of endpoints) {
+          try {
+            const dapiResp = await fetch(ep, {
+              method: 'POST',
+              headers,
+              body: JSON.stringify(payloads[0]),
+            });
+            if (dapiResp.ok) {
+              const resJson: any = await dapiResp.json().catch(() => null);
+              dapiMessageId = resJson?.messageId || resJson?.id || resJson?.key?.id || null;
+              dapiSent = true;
+              break;
+            }
+          } catch (e) {
+            // tenta o próximo
+          }
+        }
+
+        if (dapiMessageId && insertedMsg?.id) {
+          await supabaseClient
+            .from('mensagens_whatsapp')
+            .update({ dapi_message_id: dapiMessageId })
+            .eq('id', insertedMsg.id);
+        }
+      }
+    }
+
+    return res.status(200).json({
+      success: true,
+      message: insertedMsg,
+      dapiSent,
+      dapiMessageId,
+    });
+  } catch (err: any) {
+    console.error('[API send-message] Erro interno:', err);
+    return res.status(500).json({ success: false, error: err?.message || 'Erro ao enviar mensagem.' });
   }
 });
 
