@@ -1,0 +1,222 @@
+{
+  "feb02497-b6be-4a68-9013-e417da19bdfb": {
+    "saudacao": {
+      "id": "feb02497-b6be-4a68-9013-e417da19bdfb-saudacao",
+      "restaurante_id": "feb02497-b6be-4a68-9013-e417da19bdfb",
+      "intencao": "saudacao",
+      "nome": "Saudação",
+      "mensagem_padrao": "Olá, {nome}! Tudo bem? Seja bem-vindo ao {restaurante}! Como posso te ajudar hoje?",
+      "mensagem_personalizada": null,
+      "exemplos": [
+        "Olá",
+        "Oi",
+        "Boa tarde",
+        "Gostaria de falar com alguém",
+        "Bom dia",
+        "Boa noite"
+      ],
+      "ativo": true,
+      "created_at": "2026-11-01T15:22:43.032Z",
+      "updated_at": "2026-11-01T15:26:11.277Z"
+    },
+    "agradecimento": {
+      "id": "feb02497-b6be-4a68-9013-e417da19bdfb-agradecimento",
+      "restaurante_id": "feb02497-b6be-4a68-9013-e417da19bdfb",
+      "intencao": "agradecimento",
+      "nome": "Agradecimento",
+      "mensagem_padrao": "Por nada, {nome}! Estamos sempre à disposição. Se precisar de mais alguma coisa, é só chamar!",
+      "mensagem_personalizada": null,
+      "exemplos": [
+        "Obrigado",
+        "Valeu",
+        "Agradeço",
+        "Muito obrigado",
+        "Muito obrigada"
+      ],
+      "ativo": true,
+      "created_at": "2026-11-01T15:22:43.032Z",
+      "updated_at": "2026-11-01T15:22:43.032Z"
+    },
+    "despedida": {
+      "id": "feb02497-b6be-4a68-9013-e417da19bdfb-despedida",
+      "restaurante_id": "feb02497-b6be-4a68-9013-e417da19bdfb",
+      "intencao": "despedida",
+      "nome": "Despedida",
+      "mensagem_padrao": "Até logo, {nome}! Obrigado pela preferência e tenha um ótimo dia!",
+      "mensagem_personalizada": null,
+      "exemplos": [
+        "Tchau",
+        "Até mais",
+        "Falou",
+        "Boa noite",
+        "Até logo",
+        "Valeu, abraço"
+      ],
+      "ativo": true,
+      "created_at": "2026-11-01T15:22:43.032Z",
+      "updated_at": "2026-11-01T15:22:43.032Z"
+    },
+    "falar_com_atendente": {
+      "id": "feb02497-b6be-4a68-9013-e417da19bdfb-falar_com_atendente",
+      "restaurante_id": "feb02497-b6be-4a68-9013-e417da19bdfb",
+      "intencao": "falar_com_atendente",
+      "nome": "Falar com atendente",
+      "mensagem_padrao": "Com certeza, {nome}! Já vou te transferir para um de nossos atendentes. Um instante, por favor!",
+      "mensagem_personalizada": null,
+      "exemplos": [
+        "Quero falar com uma pessoa",
+        "Atendente por favor",
+        "Humano",
+        "Falar com atendente",
+        "Pessoa real"
+      ],
+      "ativo": true,
+      "created_at": "2026-11-01T15:22:43.032Z",
+      "updated_at": "2026-11-01T15:22:43.032Z"
+    },
+    "consultar_cardapio": {
+      "id": "feb02497-b6be-4a68-9013-e417da19bdfb-consultar_cardapio",
+      "restaurante_id": "feb02497-b6be-4a68-9013-e417da19bdfb",
+      "intencao": "consultar_cardapio",
+      "nome": "Consultar cardápio",
+      "mensagem_padrao": "Você pode acessar nosso cardápio completo pelo link: {link_cardapio}. Fique à vontade para escolher!",
+      "mensagem_personalizada": null,
+      "exemplos": [
+        "Ver cardápio",
+        "Quais as opções?",
+        "O que vocês vendem?",
+        "Cardápio por favor",
+        "Me manda o cardápio"
+      ],
+      "ativo": true,
+      "created_at": "2026-11-01T15:22:43.032Z",
+      "updated_at": "2026-11-01T15:22:43.032Z"
+    },
+    "horario_funcionamento": {
+      "id": "feb02497-b6be-4a68-9013-e417da19bdfb-horario_funcionamento",
+      "restaurante_id": "feb02497-b6be-4a68-9013-e417da19bdfb",
+      "intencao": "horario_funcionamento",
+      "nome": "Horário de funcionamento",
+      "mensagem_padrao": "Nosso horário de funcionamento é: {horario_funcionamento}. Esperamos você!",
+      "mensagem_personalizada": null,
+      "exemplos": [
+        "Qual o horário de vocês?",
+        "Está aberto?",
+        "Até que horas funciona?",
+        "Abrem aos domingos?",
+        "Que horas fecha?"
+      ],
+      "ativo": true,
+      "created_at": "2026-11-01T15:22:43.032Z",
+      "updated_at": "2026-11-01T15:22:43.032Z"
+    },
+    "endereco_localizacao": {
+      "id": "feb02497-b6be-4a68-9013-e417da19bdfb-endereco_localizacao",
+      "restaurante_id": "feb02497-b6be-4a68-9013-e417da19bdfb",
+      "intencao": "endereco_localizacao",
+      "nome": "Endereço e localização",
+      "mensagem_padrao": "Estamos localizados em: {endereco}. Veja como chegar pelo link: {link_localizacao}.",
+      "mensagem_personalizada": null,
+      "exemplos": [
+        "Onde fica?",
+        "Qual o endereço?",
+        "Como chegar aí?",
+        "Onde vocês estão?",
+        "Passa o mapa por favor"
+      ],
+      "ativo": true,
+      "created_at": "2026-11-01T15:22:43.032Z",
+      "updated_at": "2026-11-01T15:22:43.032Z"
+    },
+    "formas_pagamento": {
+      "id": "feb02497-b6be-4a68-9013-e417da19bdfb-formas_pagamento",
+      "restaurante_id": "feb02497-b6be-4a68-9013-e417da19bdfb",
+      "intencao": "formas_pagamento",
+      "nome": "Formas de pagamento",
+      "mensagem_padrao": "Aceitamos as seguintes formas de pagamento: {formas_pagamento}. Caso tenha dúvidas sobre alguma modalidade, pode perguntar!",
+      "mensagem_personalizada": null,
+      "exemplos": [
+        "Aceitam cartão?",
+        "Posso pagar no Pix?",
+        "Quais as formas de pagamento?",
+        "Aceita dinheiro?",
+        "Aceita vale refeição?"
+      ],
+      "ativo": true,
+      "created_at": "2026-11-01T15:22:43.032Z",
+      "updated_at": "2026-11-01T15:22:43.032Z"
+    },
+    "fazer_pedido": {
+      "id": "feb02497-b6be-4a68-9013-e417da19bdfb-fazer_pedido",
+      "restaurante_id": "feb02497-b6be-4a68-9013-e417da19bdfb",
+      "intencao": "fazer_pedido",
+      "nome": "Fazer pedido",
+      "mensagem_padrao": "Para fazer seu pedido de forma rápida e prática, basta acessar nosso cardápio online: {link_cardapio}. Escolha os itens e finalize diretamente por lá!",
+      "mensagem_personalizada": null,
+      "exemplos": [
+        "Quero pedir uma pizza",
+        "Fazer um pedido",
+        "Como peço?",
+        "Quero fazer um pedido",
+        "Pedir delivery"
+      ],
+      "ativo": true,
+      "created_at": "2026-11-01T15:22:43.032Z",
+      "updated_at": "2026-11-01T15:22:43.032Z"
+    },
+    "consultar_status_pedido": {
+      "id": "feb02497-b6be-4a68-9013-e417da19bdfb-consultar_status_pedido",
+      "restaurante_id": "feb02497-b6be-4a68-9013-e417da19bdfb",
+      "intencao": "consultar_status_pedido",
+      "nome": "Consultar status do pedido",
+      "mensagem_padrao": "Vou verificar o status do seu pedido agora mesmo! Um instante...",
+      "mensagem_personalizada": null,
+      "exemplos": [
+        "Cadê meu pedido?",
+        "Como está a entrega?",
+        "Demora muito para chegar?",
+        "Status do pedido",
+        "Meu pedido já saiu?"
+      ],
+      "ativo": true,
+      "created_at": "2026-11-01T15:22:43.032Z",
+      "updated_at": "2026-11-01T15:22:43.032Z"
+    },
+    "cancelar_pedido": {
+      "id": "feb02497-b6be-4a68-9013-e417da19bdfb-cancelar_pedido",
+      "restaurante_id": "feb02497-b6be-4a68-9013-e417da19bdfb",
+      "intencao": "cancelar_pedido",
+      "nome": "Cancelar pedido",
+      "mensagem_padrao": "Compreendo, {nome}. Vou direcionar sua solicitação de cancelamento para nossa equipe agora mesmo para verificar o status do preparo.",
+      "mensagem_personalizada": null,
+      "exemplos": [
+        "Quero cancelar meu pedido",
+        "Cancela por favor",
+        "Desisti do pedido",
+        "Não vou querer mais",
+        "Cancelar meu pedido"
+      ],
+      "ativo": true,
+      "created_at": "2026-11-01T15:22:43.032Z",
+      "updated_at": "2026-11-01T15:22:43.032Z"
+    },
+    "taxa_prazo_entrega": {
+      "id": "feb02497-b6be-4a68-9013-e417da19bdfb-taxa_prazo_entrega",
+      "restaurante_id": "feb02497-b6be-4a68-9013-e417da19bdfb",
+      "intencao": "taxa_prazo_entrega",
+      "nome": "Taxa e prazo de entrega",
+      "mensagem_padrao": "Para calcular a taxa e o prazo estimado de entrega, por favor nos envie seu endereço ou localização com CEP!",
+      "mensagem_personalizada": null,
+      "exemplos": [
+        "Qual o valor da entrega?",
+        "Entrega no meu bairro?",
+        "Quanto tempo demora a entrega?",
+        "Qual a taxa do motoboy?",
+        "Quanto custa o delivery?"
+      ],
+      "ativo": true,
+      "created_at": "2026-11-01T15:22:43.032Z",
+      "updated_at": "2026-11-01T15:22:43.032Z"
+    }
+  }
+}

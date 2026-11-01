@@ -255,7 +255,25 @@ export function normalizePlano(raw?: string | null): PlanoAssinatura {
   return 'plus';
 }
 
-export type ActiveTab = 'pedidos' | 'cardapio' | 'clientes' | 'promocoes' | 'configuracoes' | 'whatsapp' | 'planos' | 'impressora' | 'avaliacoes';
+export type ActiveTab = 'pedidos' | 'cardapio' | 'clientes' | 'promocoes' | 'configuracoes' | 'whatsapp' | 'juninho' | 'planos' | 'impressora' | 'avaliacoes';
+
+export type CategoriaIntencao = 'conversa' | 'informacoes' | 'pedidos';
+
+export interface ConfiguracaoIntencao {
+  id: string;
+  restaurante_id: string;
+  intencao: string;
+  nome: string;
+  categoria: CategoriaIntencao;
+  descricao?: string;
+  mensagem_padrao: string;
+  mensagem_personalizada: string | null;
+  exemplos: string[];
+  ativo: boolean;
+  acao_automatica?: string | null;
+  created_at?: string;
+  updated_at?: string;
+}
 
 export type PaperWidthType = '80mm' | '58mm' | 'a4';
 export type FontSizeOption = 'small' | 'medium' | 'large' | 'extralarge';

@@ -4,6 +4,7 @@ import { fileURLToPath } from 'url';
 import { createClient } from '@supabase/supabase-js';
 import dotenv from 'dotenv';
 import { fetchIfoodCatalogFromUrl, importIfoodCatalogToDatabase, normalizeIfoodCatalog } from './src/server/ifoodScraper';
+import { getOrSeedLocalIntencoes, updateLocalIntencao, DEFAULT_12_INTENCOES } from './src/server/juninhoStorage';
 
 dotenv.config();
 
@@ -1703,6 +1704,204 @@ app.put('/api/admin/avaliacoes-config', async (req, res) => {
   }
 });
 
+// ============================================================================
+// ROTAS DO JUNINHO (CONFIGURAÇÃO DE INTENÇÕES DO ASSISTENTE VIRTUAL)
+// ============================================================================
+
+// 1. Obter todas as intenções de um restaurante (com auto-seeding das 12 intenções padrão)
+app.get('/api/juninho/intencoes/:restauranteId', async (req, res) => {
+  res.setHeader('Content-Type', 'application/json');
+  const restauranteId = req.params.restauranteId;
+  if (!restauranteId) {
+    return res.status(400).json({ success: false, error: 'restauranteId é obrigatório.' });
+  }
+
+  try {
+    const supabaseClient = getBackendSupabase(req.headers.authorization);
+    const { data: dbRows, error: dbErr } = await supabaseClient
+      .from('configuracoes_intencoes')
+      .select('*')
+      .eq('restaurante_id', restauranteId)
+      .order('created_at', { ascending: true });
+
+    const localList = getOrSeedLocalIntencoes(restauranteId);
+    const localMap = new Map(localList.map((item) => [item.intencao, item]));
+
+    // Se o banco retornou registros válidos
+    if (!dbErr && Array.isArray(dbRows) && dbRows.length > 0) {
+      const dbMap = new Map(dbRows.map((row: any) => [row.intencao, row]));
+      const toInsert: any[] = [];
+
+      for (const def of DEFAULT_12_INTENCOES) {
+        if (!dbMap.has(def.intencao)) {
+          toInsert.push({
+            restaurante_id: restauranteId,
+            intencao: def.intencao,
+            nome: def.nome,
+            mensagem_padrao: def.mensagem_padrao,
+            mensagem_personalizada: null,
+            exemplos: def.exemplos,
+            ativo: true,
+          });
+        }
+      }
+
+      if (toInsert.length > 0) {
+        try {
+          await supabaseClient.from('configuracoes_intencoes').insert(toInsert);
+        } catch (insertErr) {
+          console.warn('[Juninho API] Aviso ao auto-popular intenções restantes no Supabase:', insertErr);
+        }
+      }
+
+      // Combina os dados
+      const finalItems = DEFAULT_12_INTENCOES.map((def) => {
+        const fromDb = dbMap.get(def.intencao);
+        const fromLocal = localMap.get(def.intencao);
+        return {
+          id: fromDb?.id || fromLocal?.id || `${restauranteId}-${def.intencao}`,
+          restaurante_id: restauranteId,
+          intencao: def.intencao,
+          nome: fromDb?.nome || def.nome,
+          mensagem_padrao: fromDb?.mensagem_padrao || def.mensagem_padrao,
+          mensagem_personalizada: fromDb?.mensagem_personalizada ?? fromLocal?.mensagem_personalizada ?? null,
+          exemplos: fromDb?.exemplos || def.exemplos,
+          ativo: fromDb?.ativo ?? fromLocal?.ativo ?? true,
+          created_at: fromDb?.created_at || fromLocal?.created_at,
+          updated_at: fromDb?.updated_at || fromLocal?.updated_at,
+        };
+      });
+
+      return res.status(200).json(finalItems);
+    }
+
+    // Se o Supabase ainda não tem dados (0 rows), tenta popular no banco
+    try {
+      const payloadToSeed = DEFAULT_12_INTENCOES.map((def) => ({
+        restaurante_id: restauranteId,
+        intencao: def.intencao,
+        nome: def.nome,
+        mensagem_padrao: def.mensagem_padrao,
+        mensagem_personalizada: null,
+        exemplos: def.exemplos,
+        ativo: true,
+      }));
+
+      const { data: seededRows, error: seedErr } = await supabaseClient
+        .from('configuracoes_intencoes')
+        .insert(payloadToSeed)
+        .select();
+
+      if (!seedErr && Array.isArray(seededRows) && seededRows.length > 0) {
+        return res.status(200).json(seededRows);
+      }
+    } catch (seedErr) {
+      console.warn('[Juninho API] Tentativa de seed inicial no Supabase:', seedErr);
+    }
+
+    // Retorna a lista local sincronizada
+    return res.status(200).json(localList);
+  } catch (err: any) {
+    console.error('[Juninho API Error]:', err);
+    const localList = getOrSeedLocalIntencoes(restauranteId);
+    return res.status(200).json(localList);
+  }
+});
+
+// 2. Alternar status ativo/inativo de uma intenção
+app.patch('/api/juninho/intencoes/:id/toggle', async (req, res) => {
+  res.setHeader('Content-Type', 'application/json');
+  const id = req.params.id;
+  const { ativo, restaurante_id } = req.body || {};
+
+  if (typeof ativo !== 'boolean') {
+    return res.status(400).json({ success: false, error: 'Campo ativo (booleano) é obrigatório.' });
+  }
+
+  const now = new Date().toISOString();
+  let dbSuccess = false;
+
+  try {
+    const supabaseClient = getBackendSupabase(req.headers.authorization);
+    const { error: dbErr } = await supabaseClient
+      .from('configuracoes_intencoes')
+      .update({ ativo, updated_at: now })
+      .eq('id', id);
+
+    if (!dbErr) {
+      dbSuccess = true;
+    }
+  } catch (e) {
+    console.warn('[Juninho API Toggle] Erro Supabase:', e);
+  }
+
+  // Atualiza cache local
+  updateLocalIntencao(id, restaurante_id, { ativo });
+
+  return res.status(200).json({ success: true, id, ativo, dbSynced: dbSuccess });
+});
+
+// 3. Atualizar mensagem personalizada
+app.patch('/api/juninho/intencoes/:id/mensagem', async (req, res) => {
+  res.setHeader('Content-Type', 'application/json');
+  const id = req.params.id;
+  const { mensagem_personalizada, restaurante_id } = req.body || {};
+
+  const cleanMsg =
+    typeof mensagem_personalizada === 'string' && mensagem_personalizada.trim()
+      ? mensagem_personalizada
+      : null;
+
+  const now = new Date().toISOString();
+  let dbSuccess = false;
+
+  try {
+    const supabaseClient = getBackendSupabase(req.headers.authorization);
+    const { error: dbErr } = await supabaseClient
+      .from('configuracoes_intencoes')
+      .update({ mensagem_personalizada: cleanMsg, updated_at: now })
+      .eq('id', id);
+
+    if (!dbErr) {
+      dbSuccess = true;
+    }
+  } catch (e) {
+    console.warn('[Juninho API Mensagem] Erro Supabase:', e);
+  }
+
+  // Atualiza cache local
+  updateLocalIntencao(id, restaurante_id, { mensagem_personalizada: cleanMsg });
+
+  return res.status(200).json({ success: true, id, mensagem_personalizada: cleanMsg, dbSynced: dbSuccess });
+});
+
+// 4. Restaurar mensagem padrão (anular mensagem_personalizada)
+app.post('/api/juninho/intencoes/:id/reset', async (req, res) => {
+  res.setHeader('Content-Type', 'application/json');
+  const id = req.params.id;
+  const { restaurante_id } = req.body || {};
+
+  const now = new Date().toISOString();
+  let dbSuccess = false;
+
+  try {
+    const supabaseClient = getBackendSupabase(req.headers.authorization);
+    const { error: dbErr } = await supabaseClient
+      .from('configuracoes_intencoes')
+      .update({ mensagem_personalizada: null, updated_at: now })
+      .eq('id', id);
+
+    if (!dbErr) {
+      dbSuccess = true;
+    }
+  } catch (e) {
+    console.warn('[Juninho API Reset] Erro Supabase:', e);
+  }
+
+  updateLocalIntencao(id, restaurante_id, { mensagem_personalizada: null });
+
+  return res.status(200).json({ success: true, id, mensagem_personalizada: null, dbSynced: dbSuccess });
+});
 
 // Middleware global de tratamento de erros para rotas da API
 app.use('/api', (err: any, req: express.Request, res: express.Response, next: express.NextFunction) => {

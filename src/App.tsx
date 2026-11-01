@@ -20,6 +20,7 @@ import { PlanoBloqueadoView } from './components/PlanoBloqueadoView';
 import { CancelOrderModal } from './components/pedidos/CancelOrderModal';
 import { AvaliacoesView } from './components/avaliacoes/AvaliacoesView';
 import { PublicCardapioView } from './components/public/PublicCardapioView';
+import { JuninhoView } from './components/juninho/JuninhoView';
 import { RestaurantProvider, useRestaurant } from './context/RestaurantContext';
 import {
   Bike,
@@ -916,6 +917,8 @@ function AppContent() {
               ? 'Cupons & Fidelidade'
               : activeTab === 'whatsapp'
               ? 'WhatsApp'
+              : activeTab === 'juninho'
+              ? 'Juninho'
               : 'Painel'
           }
           restaurantName={restaurante?.nome || currentUser.restaurantName}
@@ -1175,6 +1178,11 @@ function AppContent() {
           ) : (
             <WhatsAppChatView user={currentUser} />
           )
+        ) : activeTab === 'juninho' && currentUser ? (
+          <JuninhoView
+            restaurante={restaurante}
+            user={currentUser}
+          />
         ) : activeTab === 'planos' ? (
           <PlanosView
             currentPlan={currentPlan}

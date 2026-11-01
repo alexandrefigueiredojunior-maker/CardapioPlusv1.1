@@ -17,6 +17,7 @@ import {
   PanelLeftOpen,
   Printer,
   Star,
+  Bot,
 } from 'lucide-react';
 import { ActiveTab, RestaurantUser, PlanoAssinatura } from '../types';
 
@@ -142,6 +143,25 @@ export const Sidebar: React.FC<SidebarProps> = ({
               <Lock className="w-3 h-3 text-amber-500/80" />
             </span>
           )}
+        </button>
+
+        {/* 2. Juninho (Assistente Virtual WhatsApp) */}
+        <button
+          type="button"
+          onClick={() => onTabChange('juninho')}
+          title={isCollapsed ? 'Juninho' : undefined}
+          className={`w-full flex items-center ${
+            isCollapsed ? 'justify-center p-2.5' : 'justify-between px-3.5 py-2.5'
+          } rounded-xl text-sm font-medium transition-colors cursor-pointer relative ${
+            activeTab === 'juninho'
+              ? 'bg-orange-600 text-white font-semibold shadow-sm shadow-orange-950/40'
+              : 'text-stone-300 hover:bg-stone-800/70 hover:text-white'
+          }`}
+        >
+          <div className={`flex items-center ${isCollapsed ? 'justify-center' : 'gap-3'}`}>
+            <Bot className={`w-5 h-5 flex-shrink-0 ${activeTab === 'juninho' ? 'text-white' : 'text-orange-400'}`} />
+            {!isCollapsed && <span>Juninho</span>}
+          </div>
         </button>
 
         {/* 2. Pedidos */}
