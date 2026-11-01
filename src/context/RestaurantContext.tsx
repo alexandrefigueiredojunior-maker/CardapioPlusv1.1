@@ -143,13 +143,12 @@ export const RestaurantProvider: React.FC<{ children: ReactNode }> = ({ children
     setRestaurante({ ...updated });
     setCurrentUser((prev) => {
       if (!prev) return null;
-      if (prev.restaurantName === updated.nome && prev.restaurantLogoUrl === updated.logo_url) {
-        return prev;
-      }
       const updatedUser = {
         ...prev,
         restaurantName: updated.nome,
         restaurantLogoUrl: updated.logo_url,
+        dapi_status: updated.dapi_status || prev.dapi_status,
+        dapi_session_id: updated.dapi_session_id || prev.dapi_session_id,
       };
       console.log('[RestaurantContext] Estado currentUser sendo atualizado:', updatedUser);
       return updatedUser;

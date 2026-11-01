@@ -57,6 +57,7 @@ export const WhatsAppView: React.FC<WhatsAppViewProps> = ({ user }) => {
   });
 
   const [isQrModalOpen, setIsQrModalOpen] = useState(false);
+  const [isConfirmDisconnectOpen, setIsConfirmDisconnectOpen] = useState(false);
   const [qrCodeData, setQrCodeData] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [isVerifying, setIsVerifying] = useState(false);
@@ -64,6 +65,10 @@ export const WhatsAppView: React.FC<WhatsAppViewProps> = ({ user }) => {
   const [isDisconnecting, setIsDisconnecting] = useState(false);
   const [isCheckingStatusLive, setIsCheckingStatusLive] = useState(false);
   const [lastCheckedTime, setLastCheckedTime] = useState<string | null>(null);
+
+  // Referência estável para restaurante e timers
+  const restauranteRef = useRef(restaurante);
+  restauranteRef.current = restaurante;
 
   // Expiração do QR Code e timers
   const QR_EXPIRY_SECONDS = 30;
@@ -92,6 +97,56 @@ export const WhatsAppView: React.FC<WhatsAppViewProps> = ({ user }) => {
   }, []);
 
   /**
+   * Consulta centralizada e sincronização do status com a D-API
+   */
+  const performStatusCheck = useCallback(
+    async (isManual = false) => {
+      if (!restauranteId) return;
+      if (isManual) setIsCheckingStatusLive(true);
+      setErrorMessage(null);
+
+      try {
+        const res = await checkDapiStatus(restauranteId, initialSessionId);
+        if (!isMountedRef.current) return;
+        setLastCheckedTime(new Date().toLocaleTimeString('pt-BR'));
+
+        if (res.status === 'error') {
+          // NÃO mascara falhas de comunicação ou autenticação como 'disconnected'
+          setConnectionState('error');
+          setErrorMessage(res.message || 'Falha de comunicação com a D-API. Verifique sua chave ou conexão.');
+        } else if (res.isExpired || res.status === 'expired') {
+          setConnectionState('expired');
+        } else if (res.connected || res.status === 'connected') {
+          setConnectionState('connected');
+          setIsQrModalOpen(false);
+          setErrorMessage(null);
+          const currentRest = restauranteRef.current;
+          if (currentRest && currentRest.dapi_status !== 'connected') {
+            updateRestaurante({ ...currentRest, dapi_status: 'connected' });
+          }
+        } else if (res.status === 'connecting') {
+          setConnectionState('connecting');
+        } else if (res.status === 'qrcode') {
+          setConnectionState('qrcode');
+        } else {
+          setConnectionState('disconnected');
+          const currentRest = restauranteRef.current;
+          if (currentRest && currentRest.dapi_status === 'connected') {
+            updateRestaurante({ ...currentRest, dapi_status: 'disconnected' });
+          }
+        }
+      } catch (err: any) {
+        console.warn('[WhatsAppView] Erro ao sincronizar status:', err);
+      } finally {
+        if (isManual && isMountedRef.current) {
+          setIsCheckingStatusLive(false);
+        }
+      }
+    },
+    [restauranteId, initialSessionId, updateRestaurante]
+  );
+
+  /**
    * Monitoramento contínuo via Supabase Realtime da coluna dapi_status da tabela restaurantes
    */
   useEffect(() => {
@@ -100,28 +155,29 @@ export const WhatsAppView: React.FC<WhatsAppViewProps> = ({ user }) => {
     const unsubscribe = subscribeToDapiStatus(restauranteId, (newStatus, updatedRow) => {
       console.log('[WhatsAppView Realtime] dapi_status atualizado para:', newStatus);
       const normalized = (newStatus || '').toLowerCase();
+      const currentRest = restauranteRef.current;
 
       if (normalized === 'connected') {
         setConnectionState('connected');
-        setIsQrModalOpen(false); // Fecha o modal do QR Code automaticamente ao conectar
+        setIsQrModalOpen(false);
         setErrorMessage(null);
         if (pollTimerRef.current) {
           clearInterval(pollTimerRef.current);
           pollTimerRef.current = null;
         }
 
-        if (restaurante) {
+        if (currentRest) {
           updateRestaurante({
-            ...restaurante,
+            ...currentRest,
             dapi_status: 'connected',
             ...(updatedRow || {}),
           });
         }
       } else if (normalized === 'expired' || normalized === 'token_expired') {
         setConnectionState('expired');
-        if (restaurante) {
+        if (currentRest) {
           updateRestaurante({
-            ...restaurante,
+            ...currentRest,
             dapi_status: 'expired',
             ...(updatedRow || {}),
           });
@@ -139,9 +195,9 @@ export const WhatsAppView: React.FC<WhatsAppViewProps> = ({ user }) => {
           clearInterval(pollTimerRef.current);
           pollTimerRef.current = null;
         }
-        if (restaurante) {
+        if (currentRest) {
           updateRestaurante({
-            ...restaurante,
+            ...currentRest,
             dapi_status: 'disconnected',
             ...(updatedRow || {}),
           });
@@ -152,58 +208,33 @@ export const WhatsAppView: React.FC<WhatsAppViewProps> = ({ user }) => {
     return () => {
       unsubscribe();
     };
-  }, [restauranteId, restaurante, updateRestaurante]);
+  }, [restauranteId, updateRestaurante]);
 
   /**
-   * Consulta inicial de status ao abrir a tela com detecção de token expirado
+   * Consulta inicial de status e heartbeat automático a cada 15 segundos
+   * Mantém a interface sempre atualizada em tempo real sem precisar atualizar a página
    */
   useEffect(() => {
     if (!restauranteId) return;
 
-    checkDapiStatus(restauranteId, initialSessionId).then((res) => {
-      if (!isMountedRef.current) return;
-      setLastCheckedTime(new Date().toLocaleTimeString('pt-BR'));
+    performStatusCheck(false);
 
-      if (res.isExpired || res.status === 'expired') {
-        setConnectionState('expired');
-      } else if (res.connected) {
-        setConnectionState('connected');
-        setIsQrModalOpen(false);
-      } else if (connectionState === 'connected' && !res.connected) {
-        setConnectionState('disconnected');
+    const heartbeatTimer = setInterval(() => {
+      if (!isQrModalOpen) {
+        performStatusCheck(false);
       }
-    });
-  }, [restauranteId, initialSessionId]);
+    }, 15000);
+
+    return () => {
+      clearInterval(heartbeatTimer);
+    };
+  }, [restauranteId, isQrModalOpen, performStatusCheck]);
 
   /**
    * Consulta manual/imediata do status no endpoint da API
    */
   const handleCheckStatusLive = async () => {
-    setIsCheckingStatusLive(true);
-    setErrorMessage(null);
-    try {
-      const res = await checkDapiStatus(restauranteId, initialSessionId);
-      setLastCheckedTime(new Date().toLocaleTimeString('pt-BR'));
-
-      if (res.status === 'error') {
-        setConnectionState('error');
-        setErrorMessage(res.message || 'Erro ao consultar status da sessão na D-API.');
-      } else if (res.isExpired || res.status === 'expired') {
-        setConnectionState('expired');
-      } else if (res.connected) {
-        setConnectionState('connected');
-        setIsQrModalOpen(false);
-        if (restaurante) {
-          updateRestaurante({ ...restaurante, dapi_status: 'connected' });
-        }
-      } else {
-        setConnectionState('disconnected');
-      }
-    } catch (err: any) {
-      console.warn('[WhatsAppView] Erro ao checar status:', err);
-    } finally {
-      setIsCheckingStatusLive(false);
-    }
+    await performStatusCheck(true);
   };
 
   /**
@@ -490,23 +521,26 @@ export const WhatsAppView: React.FC<WhatsAppViewProps> = ({ user }) => {
   };
 
   /**
-   * Dispara a requisição (método DELETE) para a D-API usando o dapi_session_id do restaurante.
-   * Quando a D-API processa a desconexão, o webhook atualiza o status no banco e a interface
-   * retorna para o estado desconectado exibindo a opção de gerar um novo QR Code.
+   * Abre o modal de confirmação para desconectar o WhatsApp
    */
-  const handleDisconnectWhatsApp = async () => {
+  const handleDisconnectWhatsApp = () => {
     if (isDisconnecting) return;
+    setIsConfirmDisconnectOpen(true);
+  };
 
-    const confirmed = window.confirm(
-      'Deseja realmente desconectar o WhatsApp do restaurante? O envio de mensagens automáticas será pausado até a conexão de um novo aparelho.'
-    );
-    if (!confirmed) return;
+  /**
+   * Dispara a requisição oficial (POST /sessions/:sessionId/disconnect) para a D-API.
+   * Não exclui a sessão e preserva o dapi_session_id no banco.
+   * Só atualiza o Supabase e a UI quando a D-API confirmar a operação com status 2xx.
+   */
+  const handleConfirmDisconnect = async () => {
+    if (isDisconnecting) return;
 
     setIsDisconnecting(true);
     setErrorMessage(null);
 
     try {
-      console.log(`[WhatsAppView] Disparando DELETE para encerrar sessão ${initialSessionId} na D-API...`);
+      console.log(`[WhatsAppView] Disparando POST para desconectar sessão ${initialSessionId} na D-API...`);
       const result = await disconnectDapiWhatsApp(initialSessionId, restauranteId);
 
       if (!result.success) {
@@ -517,6 +551,7 @@ export const WhatsAppView: React.FC<WhatsAppViewProps> = ({ user }) => {
       setConnectionState('disconnected');
       setQrCodeData(null);
       setIsQrModalOpen(false);
+      setIsConfirmDisconnectOpen(false);
 
       if (pollTimerRef.current) {
         clearInterval(pollTimerRef.current);
@@ -527,9 +562,10 @@ export const WhatsAppView: React.FC<WhatsAppViewProps> = ({ user }) => {
         expiryTimerRef.current = null;
       }
 
-      if (restaurante) {
+      const currentRest = restauranteRef.current;
+      if (currentRest) {
         updateRestaurante({
-          ...restaurante,
+          ...currentRest,
           dapi_status: 'disconnected',
         });
       }
@@ -848,7 +884,7 @@ export const WhatsAppView: React.FC<WhatsAppViewProps> = ({ user }) => {
                   onClick={handleDisconnectWhatsApp}
                   disabled={isDisconnecting}
                   className="w-full sm:w-auto px-6 py-2.5 rounded-xl bg-rose-50 hover:bg-rose-100 active:bg-rose-200 text-rose-700 border border-rose-200/90 text-xs font-bold transition flex items-center justify-center gap-2 cursor-pointer shadow-xs disabled:opacity-50"
-                  title="Encerrar sessão do WhatsApp na D-API via método DELETE"
+                  title="Desconectar WhatsApp na D-API via POST (encerra conexão preservando a sessão)"
                 >
                   {isDisconnecting ? (
                     <Loader2 className="w-3.5 h-3.5 animate-spin text-rose-600" />
@@ -1161,6 +1197,54 @@ export const WhatsAppView: React.FC<WhatsAppViewProps> = ({ user }) => {
                 </div>
               </div>
 
+            </div>
+          </div>
+        )}
+
+        {/* ===================================================================== */}
+        {/* MODAL DE CONFIRMAÇÃO DE DESCONEXÃO (SEM window.confirm) */}
+        {/* ===================================================================== */}
+        {isConfirmDisconnectOpen && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-stone-900/60 backdrop-blur-xs">
+            <div className="bg-white rounded-2xl shadow-xl border border-stone-200 max-w-md w-full p-6 space-y-4 animate-in fade-in zoom-in-95 duration-150">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-xl bg-rose-100 text-rose-600 flex items-center justify-center shrink-0">
+                  <LogOut className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-base font-bold text-stone-900">Desconectar WhatsApp?</h3>
+                  <p className="text-xs text-stone-500">Encerra a conexão ativa sem excluir a sessão</p>
+                </div>
+              </div>
+
+              <p className="text-xs text-stone-600 leading-relaxed">
+                O aparelho será desconectado da D-API. A sessão continuará configurada no sistema para que você possa reconectar facilmente a qualquer momento escaneando um novo QR Code.
+              </p>
+
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-stone-100">
+                <button
+                  type="button"
+                  onClick={() => setIsConfirmDisconnectOpen(false)}
+                  disabled={isDisconnecting}
+                  className="px-4 py-2 rounded-xl border border-stone-300 text-stone-700 text-xs font-semibold hover:bg-stone-50 transition cursor-pointer disabled:opacity-50"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  id="btn-confirmar-desconexao"
+                  onClick={handleConfirmDisconnect}
+                  disabled={isDisconnecting}
+                  className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 active:bg-rose-800 text-white text-xs font-bold transition flex items-center gap-1.5 cursor-pointer disabled:opacity-50 shadow-xs"
+                >
+                  {isDisconnecting ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <LogOut className="w-3.5 h-3.5" />
+                  )}
+                  <span>{isDisconnecting ? 'Desconectando...' : 'Confirmar Desconexão'}</span>
+                </button>
+              </div>
             </div>
           </div>
         )}

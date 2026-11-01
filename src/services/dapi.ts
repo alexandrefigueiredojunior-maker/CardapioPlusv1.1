@@ -244,9 +244,10 @@ export async function refreshDapiQrCode(id: string): Promise<DapiConnectionRespo
 }
 
 /**
- * Dispara requisição DELETE para a D-API através do backend (/api/dapi/sessions/:sessionId)
- * para encerrar a sessão do WhatsApp.
- * Só confirma a desconexão se a D-API responder com sucesso.
+ * Desconecta a sessão do WhatsApp na D-API através do backend via POST oficial
+ * (/api/dapi/sessions/:sessionId/disconnect).
+ * NÃO exclui a sessão e NÃO envia DELETE para a D-API.
+ * Só confirma a desconexão se a D-API confirmar a operação com status 2xx.
  */
 export async function disconnectDapiWhatsApp(
   sessionId: string,
@@ -258,8 +259,8 @@ export async function disconnectDapiWhatsApp(
   }
 
   try {
-    const proxyResp = await fetch(`/api/dapi/sessions/${encodeURIComponent(cleanSessionId)}`, {
-      method: 'DELETE',
+    const proxyResp = await fetch(`/api/dapi/sessions/${encodeURIComponent(cleanSessionId)}/disconnect`, {
+      method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ restauranteId }),
     });
@@ -370,50 +371,72 @@ export async function checkDapiStatus(
     return { connected: false, status: 'disconnected', isExpired: false };
   }
 
-  let resolvedSessionId: string | null = customSessionId || restauranteId || null;
+  let resolvedSessionId: string | null = customSessionId || null;
 
-  // 1. Sempre verifica o status ao vivo na D-API se tivermos o sessionId
+  // 1. Consulta prioritária pelo endpoint sincronizado do restaurante (/api/dapi/restaurante-status/:restauranteId)
+  // Esse endpoint consulta a D-API ao vivo, sincroniza o banco de dados Supabase e retorna os dados reais
+  try {
+    const resp = await fetch(`/api/dapi/restaurante-status/${encodeURIComponent(restauranteId)}`);
+    const json = await resp.json().catch(() => null);
+
+    if (resp.ok && json?.success) {
+      const isConn = json.connected === true || json.status === 'connected';
+      const isExp = json.expired === true || json.status === 'expired';
+      const rawStatus = (json.status || json.dapi_status || '').toLowerCase();
+      const status: DapiConnectionState = isConn
+        ? 'connected'
+        : isExp
+        ? 'expired'
+        : rawStatus === 'connecting'
+        ? 'connecting'
+        : rawStatus === 'qrcode'
+        ? 'qrcode'
+        : 'disconnected';
+
+      return {
+        connected: isConn,
+        status,
+        isExpired: isExp,
+        sessionId: json.dapi_session_id || resolvedSessionId || restauranteId,
+        rawStatus: json.dapi_status || json.status,
+        details: json,
+      };
+    }
+
+    // Se a D-API retornou erro HTTP ou autenticação, propaga erro sem mascarar como desconexão silenciosa
+    if (json?.status === 'error' || !resp.ok) {
+      const errorMsg = json?.error || json?.message || `Erro ${resp.status} retornado pela D-API.`;
+      return {
+        connected: false,
+        status: 'error',
+        isExpired: false,
+        sessionId: json?.dapi_session_id || resolvedSessionId || restauranteId,
+        message: errorMsg,
+        details: json,
+      };
+    }
+  } catch (err: any) {
+    console.warn('[checkDapiStatus] Falha ao consultar /api/dapi/restaurante-status:', err);
+  }
+
+  // 2. Consulta direta via /api/dapi/sessions/:sessionId/status se tivermos o sessionId
   if (resolvedSessionId) {
     try {
       const sessionResult = await fetchDapiSessionStatus(resolvedSessionId);
-      // Se a D-API retornou status ativo ou erro de comunicação real, respeita a resposta da D-API
-      if (sessionResult.connected) {
-        return sessionResult;
-      }
-      if (sessionResult.isExpired) {
-        return sessionResult;
-      }
-      if (sessionResult.status === 'error') {
-        return sessionResult;
-      }
-      if (sessionResult.status === 'connecting' || sessionResult.status === 'qrcode') {
-        return sessionResult;
-      }
-    } catch (e) {
-      console.warn('[checkDapiStatus] Falha ao consultar D-API ao vivo:', e);
+      return sessionResult;
+    } catch (e: any) {
+      console.warn('[checkDapiStatus] Falha no fallback fetchDapiSessionStatus:', e);
+      return {
+        connected: false,
+        status: 'error',
+        isExpired: false,
+        sessionId: resolvedSessionId,
+        message: e?.message || 'Falha de comunicação com a D-API.',
+      };
     }
   }
 
-  // 2. Consulta via endpoint sincronizado do restaurante (/api/dapi/restaurante-status/:restauranteId)
-  try {
-    const resp = await fetch(`/api/dapi/restaurante-status/${encodeURIComponent(restauranteId)}`);
-    if (resp.ok) {
-      const json = await resp.json();
-      if (json.success) {
-        const isConn = json.connected === true || json.status === 'connected';
-        const isExp = json.expired === true || json.status === 'expired';
-        return {
-          connected: isConn,
-          status: isConn ? 'connected' : isExp ? 'expired' : ((json.status as DapiConnectionState) || 'disconnected'),
-          isExpired: isExp,
-          sessionId: json.dapi_session_id || resolvedSessionId,
-          rawStatus: json.dapi_status,
-        };
-      }
-    }
-  } catch {}
-
-  // 3. Fallback via Supabase Client
+  // 3. Fallback no Supabase se não obteve resposta direta dos endpoints
   let dbStatus: string | null = null;
   if (supabase) {
     try {
@@ -442,7 +465,7 @@ export async function checkDapiStatus(
     connected: isDbConnected,
     status: isDbConnected ? 'connected' : isDbExpired ? 'expired' : 'disconnected',
     isExpired: isDbExpired,
-    sessionId: resolvedSessionId,
+    sessionId: resolvedSessionId || restauranteId,
     rawStatus: dbStatus,
   };
 }
