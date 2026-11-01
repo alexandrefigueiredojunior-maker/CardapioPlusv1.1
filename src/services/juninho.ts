@@ -14,7 +14,7 @@ export const VARIAVEIS_DISPONIVEIS: VariavelSubstituicao[] = [
   { tag: '{link_cardapio}', label: '{link_cardapio}', descricao: 'Link do cardápio digital', exemplo: 'https://menujunior.app/lifefood' },
   { tag: '{horario_funcionamento}', label: '{horario_funcionamento}', descricao: 'Horários de atendimento', exemplo: 'Terça a Domingo das 18h às 23h30' },
   { tag: '{endereco}', label: '{endereco}', descricao: 'Endereço do estabelecimento', exemplo: 'Av. Paulista, 1000 - Bela Vista' },
-  { tag: '{link_localizacao}', label: '{link_localizacao}', descricao: 'Link do mapa no Google Maps', exemplo: 'https://maps.google.com/?q=restaurante' },
+  { tag: '{link_localizacao}', label: '{link_localizacao}', descricao: 'Link do mapa no Google Maps', exemplo: 'https://maps.google.com/?q=lifefood' },
   { tag: '{formas_pagamento}', label: '{formas_pagamento}', descricao: 'Formas de pagamento aceitas', exemplo: 'Pix, Cartão de Crédito/Débito e Dinheiro' },
 ];
 
@@ -144,12 +144,12 @@ export const INTENCOES_PADRAO: IntencaoMeta[] = [
   },
 ];
 
-const INTENCAO_META_MAP = new Map<string, IntencaoMeta>(
+export const INTENCAO_META_MAP = new Map<string, IntencaoMeta>(
   INTENCOES_PADRAO.map((item) => [item.intencao, item])
 );
 
 /**
- * Mescla registros do banco com metadados estruturados (categoria, descrição e ações automáticas).
+ * Mescla registros da tabela public.configuracoes_intencoes com metadados estruturados (categoria, descrição e ações automáticas).
  */
 export function enriquecerIntencao(raw: Partial<ConfiguracaoIntencao>): ConfiguracaoIntencao {
   const meta = INTENCAO_META_MAP.get(raw.intencao || '') || {
@@ -163,7 +163,7 @@ export function enriquecerIntencao(raw: Partial<ConfiguracaoIntencao>): Configur
   };
 
   return {
-    id: raw.id || `${raw.restaurante_id || 'rest'}-${meta.intencao}`,
+    id: raw.id || '',
     restaurante_id: raw.restaurante_id || '',
     intencao: meta.intencao,
     nome: raw.nome || meta.nome,
@@ -207,62 +207,69 @@ export function renderPreviewMensagem(
 }
 
 /**
- * Consulta todas as 12 intenções para um determinado restaurante.
- * Faz a chamada prioritária ao backend (/api/juninho/intencoes/:restauranteId)
- * com fallback inteligente para a tabela do Supabase.
+ * Consulta todas as 12 intenções para um determinado restaurante diretamente no Supabase.
+ * Se o restaurante ainda não tiver registros na tabela public.configuracoes_intencoes,
+ * realiza o seed automático das 12 intenções padrão diretamente no banco.
  */
 export async function fetchIntencoes(restauranteId: string): Promise<ConfiguracaoIntencao[]> {
-  if (!restauranteId) return [];
-
-  try {
-    const resp = await fetch(`/api/juninho/intencoes/${encodeURIComponent(restauranteId)}`);
-    if (resp.ok) {
-      const data = await resp.json();
-      if (Array.isArray(data) && data.length > 0) {
-        return data.map(enriquecerIntencao);
-      }
-    }
-  } catch (apiErr) {
-    console.warn('[Juninho Service] Falha na rota /api/juninho/intencoes, tentando Supabase direto:', apiErr);
+  if (!supabase || !restauranteId) {
+    return [];
   }
 
-  // Fallback: consulta direta no Supabase
-  if (supabase) {
-    try {
-      const { data, error } = await supabase
-        .from('configuracoes_intencoes')
-        .select('*')
-        .eq('restaurante_id', restauranteId)
-        .order('created_at', { ascending: true });
+  // Consulta direta na tabela public.configuracoes_intencoes
+  const { data: dbRows, error: fetchError } = await supabase
+    .from('configuracoes_intencoes')
+    .select('*')
+    .eq('restaurante_id', restauranteId)
+    .order('created_at', { ascending: true });
 
-      if (!error && Array.isArray(data) && data.length > 0) {
-        // Mapeia os dados recebidos
-        const mapExistentes = new Map<string, any>(data.map((row: any) => [row.intencao, row]));
-        return INTENCOES_PADRAO.map((meta) => {
-          const row = mapExistentes.get(meta.intencao);
-          if (row) {
-            return enriquecerIntencao(row);
-          }
-          return enriquecerIntencao({
-            restaurante_id: restauranteId,
-            intencao: meta.intencao,
-            nome: meta.nome,
-            mensagem_padrao: meta.mensagem_padrao,
-            mensagem_personalizada: null,
-            ativo: true,
-            exemplos: meta.exemplos,
-          });
-        });
-      }
-    } catch (dbErr) {
-      console.warn('[Juninho Service] Falha na consulta direta ao Supabase:', dbErr);
+  if (fetchError) {
+    console.error('[fetchIntencoes] Erro ao consultar public.configuracoes_intencoes:', fetchError);
+    throw fetchError;
+  }
+
+  const existingMap = new Map<string, any>((dbRows || []).map((row: any) => [row.intencao, row]));
+
+  // Identifica intenções faltantes que precisam ser inicializadas
+  const toInsert: any[] = [];
+  for (const meta of INTENCOES_PADRAO) {
+    if (!existingMap.has(meta.intencao)) {
+      toInsert.push({
+        restaurante_id: restauranteId,
+        intencao: meta.intencao,
+        nome: meta.nome,
+        mensagem_padrao: meta.mensagem_padrao,
+        mensagem_personalizada: null,
+        exemplos: meta.exemplos,
+        ativo: true,
+      });
     }
   }
 
-  // Se nenhum dado for retornado ainda, retorna os valores padrão estruturados
-  return INTENCOES_PADRAO.map((meta) =>
-    enriquecerIntencao({
-      id: `${restauranteId}-${meta.intencao}`,
+  // Se houver intenções faltantes, inicializa no Supabase
+  if (toInsert.length > 0) {
+    console.info(`[fetchIntencoes] Inicializando ${toInsert.length} intenções padrão no Supabase para o restaurante ${restauranteId}...`);
+    const { data: insertedRows, error: insertError } = await supabase
+      .from('configuracoes_intencoes')
+      .insert(toInsert)
+      .select('*');
+
+    if (insertError) {
+      console.warn('[fetchIntencoes] Aviso ao inicializar intenções no Supabase:', insertError);
+    } else if (Array.isArray(insertedRows)) {
+      for (const row of insertedRows) {
+        existingMap.set(row.intencao, row);
+      }
+    }
+  }
+
+  // Mapeia na ordem canônica das 12 intenções
+  return INTENCOES_PADRAO.map((meta) => {
+    const row = existingMap.get(meta.intencao);
+    if (row) {
+      return enriquecerIntencao(row);
+    }
+    return enriquecerIntencao({
       restaurante_id: restauranteId,
       intencao: meta.intencao,
       nome: meta.nome,
@@ -270,140 +277,168 @@ export async function fetchIntencoes(restauranteId: string): Promise<Configuraca
       mensagem_personalizada: null,
       ativo: true,
       exemplos: meta.exemplos,
-    })
-  );
+    });
+  });
 }
 
 /**
- * Atualiza o status ativo/inativo de uma intenção.
+ * Atualiza o status ativo/inativo de uma intenção executando UPDATE real no Supabase.
  */
 export async function toggleIntencao(
-  id: string,
+  intencaoId: string,
   ativo: boolean,
-  restauranteId?: string
-): Promise<{ success: boolean; error?: string }> {
-  try {
-    const resp = await fetch(`/api/juninho/intencoes/${encodeURIComponent(id)}/toggle`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ativo, restaurante_id: restauranteId }),
-    });
-
-    if (resp.ok) {
-      return { success: true };
-    }
-  } catch (apiErr) {
-    console.warn('[Juninho Service] Falha no toggle via API, tentando Supabase direto:', apiErr);
+  restauranteId: string,
+  intencaoKey?: string
+): Promise<ConfiguracaoIntencao> {
+  if (!supabase) {
+    throw new Error('Supabase não configurado.');
   }
 
-  // Fallback direto no Supabase
-  if (supabase) {
-    try {
-      const { error } = await supabase
-        .from('configuracoes_intencoes')
-        .update({ ativo, updated_at: new Date().toISOString() })
-        .eq('id', id);
+  let targetId = intencaoId;
+  if (!targetId && intencaoKey) {
+    const { data: existing } = await supabase
+      .from('configuracoes_intencoes')
+      .select('id')
+      .eq('restaurante_id', restauranteId)
+      .eq('intencao', intencaoKey)
+      .maybeSingle();
 
-      if (!error) return { success: true };
-      return { success: false, error: error.message };
-    } catch (e: any) {
-      return { success: false, error: e?.message };
+    if (existing?.id) {
+      targetId = existing.id;
     }
   }
 
-  return { success: true };
+  const { data, error } = await supabase
+    .from('configuracoes_intencoes')
+    .update({
+      ativo,
+      updated_at: new Date().toISOString(),
+    })
+    .eq('id', targetId)
+    .eq('restaurante_id', restauranteId)
+    .select()
+    .single();
+
+  if (error) {
+    console.error('[toggleIntencao] Erro no UPDATE Supabase:', error);
+    throw error;
+  }
+
+  return enriquecerIntencao(data);
 }
 
 /**
- * Salva a mensagem personalizada de uma intenção (mantendo os placeholders {nome}, etc. intactos).
+ * Salva a mensagem personalizada executando UPDATE real no Supabase.
+ * Preserva as variáveis ({nome}, {restaurante}, etc.) intactas no banco.
  */
 export async function salvarMensagemPersonalizada(
-  id: string,
+  intencaoId: string,
   mensagemPersonalizada: string,
-  restauranteId?: string
-): Promise<{ success: boolean; error?: string }> {
-  const payload = {
-    mensagem_personalizada: mensagemPersonalizada.trim() ? mensagemPersonalizada : null,
-    restaurante_id: restauranteId,
-  };
-
-  try {
-    const resp = await fetch(`/api/juninho/intencoes/${encodeURIComponent(id)}/mensagem`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    });
-
-    if (resp.ok) {
-      return { success: true };
-    }
-    const errData = await resp.json().catch(() => null);
-    if (errData?.error) {
-      return { success: false, error: errData.error };
-    }
-  } catch (apiErr) {
-    console.warn('[Juninho Service] Falha ao salvar mensagem via API, tentando Supabase direto:', apiErr);
+  restauranteId: string,
+  intencaoKey?: string
+): Promise<ConfiguracaoIntencao> {
+  if (!supabase) {
+    throw new Error('Supabase não configurado.');
   }
 
-  // Fallback direto no Supabase
-  if (supabase) {
-    try {
-      const { error } = await supabase
+  const textoLimpo = mensagemPersonalizada.trim() ? mensagemPersonalizada : null;
+  let targetId = intencaoId;
+
+  // Se o ID não estiver preenchido, tenta resolver pelo par restaurante_id + intencao
+  if (!targetId && intencaoKey) {
+    const { data: existing } = await supabase
+      .from('configuracoes_intencoes')
+      .select('id')
+      .eq('restaurante_id', restauranteId)
+      .eq('intencao', intencaoKey)
+      .maybeSingle();
+
+    if (existing?.id) {
+      targetId = existing.id;
+    } else {
+      const meta = INTENCAO_META_MAP.get(intencaoKey);
+      const { data: created, error: createErr } = await supabase
         .from('configuracoes_intencoes')
-        .update({
-          mensagem_personalizada: payload.mensagem_personalizada,
+        .insert({
+          restaurante_id: restauranteId,
+          intencao: intencaoKey,
+          nome: meta?.nome || intencaoKey,
+          mensagem_padrao: meta?.mensagem_padrao || '',
+          mensagem_personalizada: textoLimpo,
+          exemplos: meta?.exemplos || [],
+          ativo: true,
           updated_at: new Date().toISOString(),
         })
-        .eq('id', id);
+        .select()
+        .single();
 
-      if (!error) return { success: true };
-      return { success: false, error: error.message };
-    } catch (e: any) {
-      return { success: false, error: e?.message };
+      if (createErr) throw createErr;
+      return enriquecerIntencao(created);
     }
   }
 
-  return { success: true };
+  // Executa o UPDATE real no Supabase conforme especificado
+  const { data, error } = await supabase
+    .from('configuracoes_intencoes')
+    .update({
+      mensagem_personalizada: textoLimpo,
+      updated_at: new Date().toISOString(),
+    })
+    .eq('id', targetId)
+    .eq('restaurante_id', restauranteId)
+    .select()
+    .single();
+
+  if (error) {
+    console.error('[salvarMensagemPersonalizada] Erro no UPDATE Supabase:', error);
+    throw error;
+  }
+
+  return enriquecerIntencao(data);
 }
 
 /**
- * Restaura a mensagem para a versão padrão (define mensagem_personalizada como null).
+ * Restaura a mensagem para a versão padrão executando UPDATE real no Supabase:
+ * define mensagem_personalizada como NULL.
  */
 export async function restaurarMensagemPadrao(
-  id: string,
-  restauranteId?: string
-): Promise<{ success: boolean; error?: string }> {
-  try {
-    const resp = await fetch(`/api/juninho/intencoes/${encodeURIComponent(id)}/reset`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ restaurante_id: restauranteId }),
-    });
-
-    if (resp.ok) {
-      return { success: true };
-    }
-  } catch (apiErr) {
-    console.warn('[Juninho Service] Falha ao resetar via API, tentando Supabase direto:', apiErr);
+  intencaoId: string,
+  restauranteId: string,
+  intencaoKey?: string
+): Promise<ConfiguracaoIntencao> {
+  if (!supabase) {
+    throw new Error('Supabase não configurado.');
   }
 
-  // Fallback direto no Supabase
-  if (supabase) {
-    try {
-      const { error } = await supabase
-        .from('configuracoes_intencoes')
-        .update({
-          mensagem_personalizada: null,
-          updated_at: new Date().toISOString(),
-        })
-        .eq('id', id);
+  let targetId = intencaoId;
+  if (!targetId && intencaoKey) {
+    const { data: existing } = await supabase
+      .from('configuracoes_intencoes')
+      .select('id')
+      .eq('restaurante_id', restauranteId)
+      .eq('intencao', intencaoKey)
+      .maybeSingle();
 
-      if (!error) return { success: true };
-      return { success: false, error: error.message };
-    } catch (e: any) {
-      return { success: false, error: e?.message };
+    if (existing?.id) {
+      targetId = existing.id;
     }
   }
 
-  return { success: true };
+  const { data, error } = await supabase
+    .from('configuracoes_intencoes')
+    .update({
+      mensagem_personalizada: null,
+      updated_at: new Date().toISOString(),
+    })
+    .eq('id', targetId)
+    .eq('restaurante_id', restauranteId)
+    .select()
+    .single();
+
+  if (error) {
+    console.error('[restaurarMensagemPadrao] Erro no UPDATE Supabase:', error);
+    throw error;
+  }
+
+  return enriquecerIntencao(data);
 }

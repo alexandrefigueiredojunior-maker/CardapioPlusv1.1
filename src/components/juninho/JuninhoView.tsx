@@ -7,20 +7,10 @@ import {
   CheckCircle2,
   AlertCircle,
   Edit3,
-  RotateCcw,
-  SlidersHorizontal,
-  Zap,
-  HelpCircle,
-  Check,
   RefreshCw,
-  PhoneCall,
-  Clock,
-  MapPin,
-  CreditCard,
   ShoppingBag,
-  Truck,
-  XCircle,
-  FileText,
+  HelpCircle,
+  Zap,
 } from 'lucide-react';
 import { ConfiguracaoIntencao, CategoriaIntencao, Restaurante, RestaurantUser } from '../../types';
 import {
@@ -37,7 +27,7 @@ interface JuninhoViewProps {
 }
 
 export const JuninhoView: React.FC<JuninhoViewProps> = ({ restaurante, user }) => {
-  const restauranteId = restaurante?.id || user?.restaurantId || 'feb02497-b6be-4a68-9013-e417da19bdfb';
+  const restauranteId = restaurante?.id || user?.restauranteId || user?.restaurantId || 'feb02497-b6be-4a68-9013-e417da19bdfb';
   const restaurantName = restaurante?.nome || user?.restaurantName || 'Life Food';
 
   const [intencoes, setIntencoes] = useState<ConfiguracaoIntencao[]>([]);
@@ -60,7 +50,7 @@ export const JuninhoView: React.FC<JuninhoViewProps> = ({ restaurante, user }) =
     }, 3500);
   }, []);
 
-  // Carrega as intenções do restaurante
+  // Carrega as intenções diretamente do Supabase
   const loadData = useCallback(async (isRefresh = false) => {
     if (isRefresh) setIsRefreshing(true);
     else setIsLoading(true);
@@ -69,8 +59,8 @@ export const JuninhoView: React.FC<JuninhoViewProps> = ({ restaurante, user }) =
       const data = await fetchIntencoes(restauranteId);
       setIntencoes(data);
     } catch (err: any) {
-      console.error('[JuninhoView] Erro ao carregar intenções:', err);
-      showToast('Falha ao sincronizar intenções do Juninho.', 'error');
+      console.error('[JuninhoView] Erro ao carregar intenções do Supabase:', err);
+      showToast('Falha ao carregar intenções do Supabase: ' + (err?.message || 'Erro de conexão'), 'error');
     } finally {
       setIsLoading(false);
       setIsRefreshing(false);
@@ -81,69 +71,64 @@ export const JuninhoView: React.FC<JuninhoViewProps> = ({ restaurante, user }) =
     loadData();
   }, [loadData]);
 
-  // Alterna o status ativo/inativo
+  // Alterna o status ativo/inativo executando UPDATE no Supabase
   const handleToggle = async (intencao: ConfiguracaoIntencao) => {
     const novoStatus = !intencao.ativo;
 
-    // Atualização otimista na interface
-    setIntencoes((prev) =>
-      prev.map((item) => (item.id === intencao.id ? { ...item, ativo: novoStatus } : item))
-    );
-
-    const result = await toggleIntencao(intencao.id, novoStatus, restauranteId);
-    if (!result.success) {
-      // Reverte em caso de erro
+    try {
+      const updated = await toggleIntencao(intencao.id, novoStatus, restauranteId, intencao.intencao);
       setIntencoes((prev) =>
-        prev.map((item) => (item.id === intencao.id ? { ...item, ativo: !novoStatus } : item))
+        prev.map((item) => (item.id === intencao.id || item.intencao === intencao.intencao ? updated : item))
       );
-      showToast('Não foi possível alterar o status. Tente novamente.', 'error');
-    } else {
       showToast(
         novoStatus
-          ? `Intenção "${intencao.nome}" ativada!`
-          : `Intenção "${intencao.nome}" desativada.`,
+          ? `Intenção "${intencao.nome}" ativada no Supabase!`
+          : `Intenção "${intencao.nome}" desativada no Supabase.`,
         'success'
       );
+    } catch (err: any) {
+      console.error('[handleToggle] Erro ao alterar status no Supabase:', err);
+      showToast('Erro ao atualizar status no Supabase: ' + (err?.message || 'Tente novamente'), 'error');
     }
   };
 
-  // Salva mensagem personalizada pelo modal
-  const handleSaveMessage = async (id: string, novaMensagem: string): Promise<boolean> => {
-    const result = await salvarMensagemPersonalizada(id, novaMensagem, restauranteId);
-    if (result.success) {
-      setIntencoes((prev) =>
-        prev.map((item) =>
-          item.id === id ? { ...item, mensagem_personalizada: novaMensagem.trim() ? novaMensagem : null } : item
-        )
-      );
-      showToast('Mensagem personalizada gravada com sucesso!', 'success');
-      return true;
-    } else {
-      showToast(result.error || 'Erro ao gravar mensagem.', 'error');
-      return false;
-    }
+  // Salva mensagem personalizada pelo modal (executa UPDATE real no Supabase)
+  const handleSaveMessage = async (id: string, novaMensagem: string): Promise<ConfiguracaoIntencao> => {
+    const updated = await salvarMensagemPersonalizada(id, novaMensagem, restauranteId, editingIntencao?.intencao);
+
+    // Confirma atualização no estado com o registro retornado pelo banco
+    setIntencoes((prev) =>
+      prev.map((item) => (item.id === id || item.intencao === updated.intencao ? updated : item))
+    );
+
+    // Atualiza a referência da intenção sendo editada
+    setEditingIntencao(updated);
+
+    showToast('Mensagem personalizada salva com sucesso no Supabase!', 'success');
+    return updated;
   };
 
-  // Restaura mensagem padrão pelo modal
-  const handleRestoreDefault = async (id: string): Promise<boolean> => {
-    const result = await restaurarMensagemPadrao(id, restauranteId);
-    if (result.success) {
-      setIntencoes((prev) =>
-        prev.map((item) => (item.id === id ? { ...item, mensagem_personalizada: null } : item))
-      );
-      showToast('Mensagem padrão restaurada!', 'success');
-      return true;
-    } else {
-      showToast(result.error || 'Erro ao restaurar mensagem padrão.', 'error');
-      return false;
-    }
+  // Restaura mensagem padrão pelo modal (executa UPDATE com mensagem_personalizada: null no Supabase)
+  const handleRestoreDefault = async (id: string): Promise<ConfiguracaoIntencao> => {
+    const updated = await restaurarMensagemPadrao(id, restauranteId, editingIntencao?.intencao);
+
+    // Atualiza o estado da lista principal com os dados do banco
+    setIntencoes((prev) =>
+      prev.map((item) => (item.id === id || item.intencao === updated.intencao ? updated : item))
+    );
+
+    // Atualiza a intenção ativa no modal
+    setEditingIntencao(updated);
+
+    showToast('Mensagem padrão restaurada no Supabase!', 'success');
+    return updated;
   };
 
   // Estatísticas do Juninho
   const stats = useMemo(() => {
     const total = intencoes.length;
     const ativas = intencoes.filter((i) => i.ativo).length;
-    const personalizadas = intencoes.filter((i) => !!i.mensagem_personalizada).length;
+    const personalizadas = intencoes.filter((i) => Boolean(i.mensagem_personalizada && i.mensagem_personalizada.trim())).length;
     return { total, ativas, personalizadas };
   }, [intencoes]);
 
@@ -247,7 +232,7 @@ export const JuninhoView: React.FC<JuninhoViewProps> = ({ restaurante, user }) =
               type="button"
               onClick={() => loadData(true)}
               disabled={isRefreshing || isLoading}
-              title="Recarregar intenções"
+              title="Recarregar do Supabase"
               className="p-2.5 rounded-xl border border-stone-200 bg-white hover:bg-stone-50 text-stone-600 hover:text-stone-900 transition-colors cursor-pointer disabled:opacity-50"
             >
               <RefreshCw className={`w-4 h-4 ${isRefreshing ? 'animate-spin text-orange-600' : ''}`} />
@@ -356,7 +341,7 @@ export const JuninhoView: React.FC<JuninhoViewProps> = ({ restaurante, user }) =
               type="text"
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
-              placeholder="Buscar intenção, palavras-chave ou texto de mensagem..."
+              placeholder="Buscar intenção, palavras-chave ou texto de resposta..."
               className="w-full pl-10 pr-4 py-2 rounded-xl border border-stone-200 text-sm text-stone-900 placeholder-stone-400 bg-stone-50/50 focus:bg-white focus:border-orange-500 focus:ring-2 focus:ring-orange-500/20 transition-all"
             />
             {searchTerm && (
@@ -375,8 +360,8 @@ export const JuninhoView: React.FC<JuninhoViewProps> = ({ restaurante, user }) =
         {isLoading ? (
           <div className="bg-white rounded-2xl p-12 text-center border border-stone-200/80 shadow-2xs space-y-3">
             <div className="w-10 h-10 border-3 border-orange-500 border-t-transparent rounded-full animate-spin mx-auto" />
-            <p className="text-sm font-bold text-stone-700">Carregando configurações do Juninho...</p>
-            <p className="text-xs text-stone-400">Sincronizando com o banco de dados do WhatsApp</p>
+            <p className="text-sm font-bold text-stone-700">Carregando intenções diretamente do Supabase...</p>
+            <p className="text-xs text-stone-400">Consultando tabela public.configuracoes_intencoes</p>
           </div>
         ) : intencoesFiltradas.length === 0 ? (
           <div className="bg-white rounded-2xl p-12 text-center border border-stone-200/80 shadow-2xs space-y-2">
@@ -478,9 +463,9 @@ export const JuninhoView: React.FC<JuninhoViewProps> = ({ restaurante, user }) =
                   <div className="px-5 pb-4">
                     <div className="p-3 rounded-xl bg-stone-50 border border-stone-200/70 text-xs text-stone-700 relative group">
                       <div className="flex items-center justify-between mb-1.5 text-[10px] text-stone-400 font-semibold uppercase tracking-wider">
-                        <span>Resposta Atual</span>
+                        <span>Resposta Ativa</span>
                         {hasCustomMessage ? (
-                          <span className="text-amber-600 font-bold">Customizada</span>
+                          <span className="text-amber-600 font-bold">Personalizada</span>
                         ) : (
                           <span className="text-stone-500">Padrão</span>
                         )}

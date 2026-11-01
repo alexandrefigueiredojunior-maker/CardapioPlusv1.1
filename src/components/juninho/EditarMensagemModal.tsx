@@ -7,7 +7,6 @@ import {
   Check,
   CheckCheck,
   Info,
-  HelpCircle,
   MessageSquare,
   AlertTriangle,
 } from 'lucide-react';
@@ -18,8 +17,8 @@ interface EditarMensagemModalProps {
   intencao: ConfiguracaoIntencao | null;
   isOpen: boolean;
   onClose: () => void;
-  onSave: (intencaoId: string, novaMensagem: string) => Promise<boolean>;
-  onRestoreDefault: (intencaoId: string) => Promise<boolean>;
+  onSave: (intencaoId: string, novaMensagem: string) => Promise<ConfiguracaoIntencao>;
+  onRestoreDefault: (intencaoId: string) => Promise<ConfiguracaoIntencao>;
   restaurantName?: string;
 }
 
@@ -41,7 +40,7 @@ export const EditarMensagemModal: React.FC<EditarMensagemModalProps> = ({
 
   // Sincroniza estado inicial sempre que o modal abre ou a intenção muda
   useEffect(() => {
-    if (intencao) {
+    if (intencao && isOpen) {
       setMensagem(intencao.mensagem_personalizada ?? intencao.mensagem_padrao);
       setSaveSuccess(false);
       setErrorMessage(null);
@@ -66,7 +65,7 @@ export const EditarMensagemModal: React.FC<EditarMensagemModalProps> = ({
     const updated = `${textBefore}${tag}${textAfter}`;
     setMensagem(updated);
 
-    // Reposiciona o cursor após a variável inserida
+    // Reposiciona o cursor após a variável inserida e refoca
     setTimeout(() => {
       textarea.focus();
       const newCursorPos = startPos + tag.length;
@@ -78,17 +77,25 @@ export const EditarMensagemModal: React.FC<EditarMensagemModalProps> = ({
     setIsSaving(true);
     setErrorMessage(null);
     try {
-      const ok = await onSave(intencao.id, mensagem);
-      if (ok) {
-        setSaveSuccess(true);
-        setTimeout(() => {
-          onClose();
-        }, 600);
-      } else {
-        setErrorMessage('Não foi possível salvar a alteração. Tente novamente.');
+      // Executa o UPDATE real no Supabase
+      const updatedRecord = await onSave(intencao.id, mensagem);
+
+      if (!updatedRecord || !updatedRecord.id) {
+        throw new Error('O banco de dados não retornou a confirmação do registro.');
       }
+
+      // Atualiza o estado interno da mensagem e confirma sucesso
+      setMensagem(updatedRecord.mensagem_personalizada ?? updatedRecord.mensagem_padrao);
+      setSaveSuccess(true);
+
+      // Fecha o modal somente após confirmação do salvamento
+      setTimeout(() => {
+        onClose();
+      }, 700);
     } catch (err: any) {
-      setErrorMessage(err?.message || 'Erro inesperado ao salvar.');
+      console.error('[EditarMensagemModal] Erro ao salvar:', err);
+      // Mantém o modal aberto e informa o motivo
+      setErrorMessage(err?.message || 'Erro ao persistir mensagem no Supabase. Verifique sua conexão e tente novamente.');
     } finally {
       setIsSaving(false);
     }
@@ -98,18 +105,23 @@ export const EditarMensagemModal: React.FC<EditarMensagemModalProps> = ({
     setIsRestoring(true);
     setErrorMessage(null);
     try {
-      const ok = await onRestoreDefault(intencao.id);
-      if (ok) {
-        setMensagem(intencao.mensagem_padrao);
-        setSaveSuccess(true);
-        setTimeout(() => {
-          setSaveSuccess(false);
-        }, 1500);
-      } else {
-        setErrorMessage('Não foi possível restaurar a mensagem padrão.');
+      // Executa o UPDATE real no Supabase (mensagem_personalizada = null)
+      const updatedRecord = await onRestoreDefault(intencao.id);
+
+      if (!updatedRecord || !updatedRecord.id) {
+        throw new Error('O banco de dados não retornou a confirmação da restauração.');
       }
+
+      // Restaura o campo de texto para a mensagem padrão
+      setMensagem(updatedRecord.mensagem_padrao);
+      setSaveSuccess(true);
+      setTimeout(() => {
+        setSaveSuccess(false);
+      }, 2000);
     } catch (err: any) {
-      setErrorMessage(err?.message || 'Erro ao restaurar padrão.');
+      console.error('[EditarMensagemModal] Erro ao restaurar:', err);
+      // Mantém o modal aberto e informa o motivo
+      setErrorMessage(err?.message || 'Erro ao restaurar mensagem padrão no Supabase.');
     } finally {
       setIsRestoring(false);
     }
@@ -239,7 +251,7 @@ export const EditarMensagemModal: React.FC<EditarMensagemModalProps> = ({
                 ))}
               </div>
               <p className="text-[11px] text-stone-500 mt-2.5 leading-relaxed">
-                As variáveis são substituídas automaticamente pelo sistema na hora do envio pelo WhatsApp.
+                As variáveis são salvas intactas no banco e substituídas pelo Juninho no momento do envio pelo WhatsApp.
               </p>
             </div>
 
@@ -330,9 +342,12 @@ export const EditarMensagemModal: React.FC<EditarMensagemModalProps> = ({
 
         {/* Error message alert */}
         {errorMessage && (
-          <div className="mx-6 mb-2 p-3 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs flex items-center gap-2">
-            <AlertTriangle className="w-4 h-4 flex-shrink-0" />
-            <span>{errorMessage}</span>
+          <div className="mx-6 mb-2 p-3.5 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs flex items-center gap-2.5 animate-shake">
+            <AlertTriangle className="w-4 h-4 flex-shrink-0 text-red-600" />
+            <div className="flex-1">
+              <span className="font-bold">Erro ao salvar no Supabase: </span>
+              <span>{errorMessage}</span>
+            </div>
           </div>
         )}
 
@@ -369,12 +384,12 @@ export const EditarMensagemModal: React.FC<EditarMensagemModalProps> = ({
               {saveSuccess ? (
                 <>
                   <Check className="w-4 h-4 text-white" />
-                  <span>Salvo com Sucesso!</span>
+                  <span>Salvo no Supabase!</span>
                 </>
               ) : isSaving ? (
                 <>
                   <span className="w-3.5 h-3.5 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-                  <span>Salvando...</span>
+                  <span>Salvando no Supabase...</span>
                 </>
               ) : (
                 <>
