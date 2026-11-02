@@ -377,6 +377,16 @@ export async function salvarMensagemPersonalizada(
     }
   }
 
+  // Diagnóstico solicitado: dados imediatamente antes do UPDATE no Supabase
+  const { data: authData } = await supabase.auth.getUser();
+  const authUid = authData?.user?.id || null;
+
+  console.log('[Personalizar o Juninho] Dados antes do UPDATE:', {
+    'restauranteId utilizado': restauranteId,
+    'intencaoId utilizado': targetId || intencaoId,
+    'usuário autenticado (auth.uid())': authUid,
+  });
+
   // Executa o UPDATE real no Supabase conforme especificado
   const { data, error } = await supabase
     .from('configuracoes_intencoes')

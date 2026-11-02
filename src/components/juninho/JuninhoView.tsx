@@ -19,6 +19,7 @@ import {
   salvarMensagemPersonalizada,
   restaurarMensagemPadrao,
 } from '../../services/juninho';
+import { supabase } from '../../lib/supabase';
 import { EditarMensagemModal } from './EditarMensagemModal';
 
 interface JuninhoViewProps {
@@ -94,6 +95,19 @@ export const JuninhoView: React.FC<JuninhoViewProps> = ({ restaurante, user }) =
 
   // Salva mensagem personalizada pelo modal (executa UPDATE real no Supabase)
   const handleSaveMessage = async (id: string, novaMensagem: string): Promise<ConfiguracaoIntencao> => {
+    // Diagnóstico solicitado: dados imediatamente antes do UPDATE
+    try {
+      const authUserResult = await supabase?.auth.getUser();
+      const currentAuthUid = authUserResult?.data?.user?.id || null;
+      console.log('[Personalizar o Juninho] Salvar mensagem - Dados antes do UPDATE:', {
+        'restauranteId utilizado': restauranteId,
+        'intencaoId utilizado': id,
+        'usuário autenticado (auth.uid())': currentAuthUid,
+      });
+    } catch (logErr) {
+      console.warn('[Personalizar o Juninho] Falha ao coletar auth.uid() para diagnóstico:', logErr);
+    }
+
     const updated = await salvarMensagemPersonalizada(id, novaMensagem, restauranteId, editingIntencao?.intencao);
 
     // Confirma atualização no estado com o registro retornado pelo banco
@@ -394,7 +408,7 @@ export const JuninhoView: React.FC<JuninhoViewProps> = ({ restaurante, user }) =
 
               return (
                 <div
-                  key={intencao.id}
+                  key={intencao.id || intencao.intencao}
                   className={`bg-white rounded-2xl border transition-all duration-200 flex flex-col justify-between overflow-hidden shadow-2xs ${
                     intencao.ativo
                       ? 'border-stone-200/90 hover:border-orange-300 hover:shadow-md'
