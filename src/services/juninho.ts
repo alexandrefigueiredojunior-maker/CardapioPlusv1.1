@@ -152,28 +152,32 @@ export const INTENCAO_META_MAP = new Map<string, IntencaoMeta>(
  * Mescla registros da tabela public.configuracoes_intencoes com metadados estruturados (categoria, descrição e ações automáticas).
  */
 export function enriquecerIntencao(raw: Partial<ConfiguracaoIntencao>): ConfiguracaoIntencao {
-  const meta = INTENCAO_META_MAP.get(raw.intencao || '') || {
-    intencao: raw.intencao || 'desconhecido',
-    nome: raw.nome || raw.intencao || 'Intenção',
-    categoria: 'conversa' as CategoriaIntencao,
-    descricao: 'Configuração de resposta automática para esta mensagem.',
-    mensagem_padrao: raw.mensagem_padrao || '',
-    exemplos: raw.exemplos || [],
-    acao_automatica: null,
-  };
+  const codigoReal = (raw.intencao || '').trim();
+  const meta =
+    INTENCAO_META_MAP.get(codigoReal) ||
+    INTENCAO_META_MAP.get(codigoReal.toLowerCase()) || {
+      intencao: raw.intencao || 'desconhecido',
+      nome: raw.nome || raw.intencao || 'Intenção',
+      categoria: ((raw as any).categoria as CategoriaIntencao) || 'conversa',
+      descricao: (raw as any).descricao || 'Configuração de resposta automática para esta mensagem.',
+      mensagem_padrao: raw.mensagem_padrao || '',
+      exemplos: raw.exemplos || [],
+      acao_automatica: null,
+    };
 
   return {
     id: raw.id || '',
     restaurante_id: raw.restaurante_id || '',
-    intencao: meta.intencao,
+    // CRÍTICO: Usa exatamente o campo intencao retornado pelo Supabase, sem converter ou traduzir
+    intencao: raw.intencao || meta.intencao,
     nome: raw.nome || meta.nome,
-    categoria: meta.categoria,
-    descricao: meta.descricao,
+    categoria: ((raw as any).categoria as CategoriaIntencao) || meta.categoria,
+    descricao: (raw as any).descricao || meta.descricao,
     mensagem_padrao: raw.mensagem_padrao || meta.mensagem_padrao,
     mensagem_personalizada: raw.mensagem_personalizada ?? null,
     exemplos: raw.exemplos && raw.exemplos.length > 0 ? raw.exemplos : meta.exemplos,
     ativo: raw.ativo ?? true,
-    acao_automatica: meta.acao_automatica,
+    acao_automatica: (raw as any).acao_automatica || meta.acao_automatica,
     created_at: raw.created_at,
     updated_at: raw.updated_at,
   };
@@ -207,20 +211,22 @@ export function renderPreviewMensagem(
 }
 
 /**
-/**
  * Consulta todas as intenções para um determinado restaurante diretamente no Supabase.
  * Apenas consulta a tabela public.configuracoes_intencoes (sem INSERT ou UPSERT).
+ * Retorna os registros reais do Supabase preservando exatamente o campo intencao.
  */
 export async function fetchIntencoes(restauranteId: string): Promise<ConfiguracaoIntencao[]> {
   if (!supabase || !restauranteId) {
     return [];
   }
 
+  const cleanRestauranteId = restauranteId.trim();
+
   // Consulta direta na tabela public.configuracoes_intencoes
   const { data: dbRows, error: fetchError } = await supabase
     .from('configuracoes_intencoes')
     .select('*')
-    .eq('restaurante_id', restauranteId)
+    .eq('restaurante_id', cleanRestauranteId)
     .order('created_at', { ascending: true });
 
   if (fetchError) {
@@ -228,24 +234,14 @@ export async function fetchIntencoes(restauranteId: string): Promise<Configuraca
     throw fetchError;
   }
 
-  const existingMap = new Map<string, any>((dbRows || []).map((row: any) => [row.intencao, row]));
+  // Os registros já existem no Supabase. Retornamos diretamente os registros do banco,
+  // garantindo que a intenção selecionada use exatamente o campo `intencao` retornado pelo Supabase,
+  // sem converter, traduzir ou gerar outro código.
+  if (dbRows && dbRows.length > 0) {
+    return dbRows.map((row: any) => enriquecerIntencao(row));
+  }
 
-  // Retorna as 12 intenções canônicas enriquecidas com os registros reais do Supabase
-  return INTENCOES_PADRAO.map((meta) => {
-    const row = existingMap.get(meta.intencao);
-    if (row) {
-      return enriquecerIntencao(row);
-    }
-    return enriquecerIntencao({
-      restaurante_id: restauranteId,
-      intencao: meta.intencao,
-      nome: meta.nome,
-      mensagem_padrao: meta.mensagem_padrao,
-      mensagem_personalizada: null,
-      ativo: true,
-      exemplos: meta.exemplos,
-    });
-  });
+  return [];
 }
 
 /**
@@ -262,37 +258,69 @@ export async function toggleIntencao(
     throw new Error('Supabase não configurado.');
   }
 
-  if (!codigoDaIntencao) {
+  const cleanIntencao = codigoDaIntencao;
+  const cleanRestauranteId = restauranteId?.trim();
+
+  if (!cleanIntencao) {
     throw new Error('Código da intenção não informado.');
   }
 
-  if (!restauranteId) {
+  if (!cleanRestauranteId) {
     throw new Error('ID do restaurante não informado.');
   }
 
-  const { data, error } = await supabase
+  // Confirmação prévia de existência
+  const { data: existingRows, error: checkError } = await supabase
+    .from('configuracoes_intencoes')
+    .select('*')
+    .eq('restaurante_id', cleanRestauranteId)
+    .eq('intencao', cleanIntencao);
+
+  if (checkError) {
+    console.error('[toggleIntencao] Erro ao verificar existência do registro:', checkError);
+    throw new Error(`Erro ao consultar o banco de dados: ${checkError.message}`);
+  }
+
+  if (!existingRows || existingRows.length === 0) {
+    console.warn('[toggleIntencao] Registro não localizado:', {
+      restaurante_id: cleanRestauranteId,
+      intencao: cleanIntencao,
+    });
+    throw new Error(
+      `A configuração da intenção "${cleanIntencao}" não foi localizada no banco de dados.`
+    );
+  }
+
+  const { data: updateData, error: updateError } = await supabase
     .from('configuracoes_intencoes')
     .update({
       ativo,
       updated_at: new Date().toISOString(),
     })
-    .eq('restaurante_id', restauranteId)
-    .eq('intencao', codigoDaIntencao)
-    .select()
-    .single();
+    .eq('restaurante_id', cleanRestauranteId)
+    .eq('intencao', cleanIntencao)
+    .select();
 
-  if (error) {
-    console.error('[toggleIntencao] Erro no UPDATE Supabase:', error);
-    throw error;
+  if (updateError) {
+    console.error('[toggleIntencao] Erro no UPDATE Supabase:', updateError);
+    throw new Error(`Erro ao atualizar status: ${updateError.message}`);
   }
 
-  return enriquecerIntencao(data);
+  if (!updateData || updateData.length === 0) {
+    throw new Error(
+      `A configuração da intenção "${cleanIntencao}" não foi localizada para alteração de status.`
+    );
+  }
+
+  return enriquecerIntencao(updateData[0]);
 }
 
 /**
  * Salva a mensagem personalizada executando UPDATE real no Supabase.
- * Utiliza a chave única (restaurante_id, intencao).
- * Preserva as variáveis ({nome}, {restaurante}, etc.) intactas no banco.
+ * - Confirma pré-existência com restaurante_id e intencao exatos
+ * - Executa UPDATE com .select() sem .single()
+ * - Trata separadamente o caso de 0 registros retornados
+ * - Preserva as variáveis ({nome}, {restaurante}, etc.) intactas no banco
  */
 export async function salvarMensagemPersonalizada(
   codigoDaIntencao: string,
@@ -304,45 +332,78 @@ export async function salvarMensagemPersonalizada(
     throw new Error('Supabase não configurado.');
   }
 
-  if (!codigoDaIntencao) {
+  const cleanIntencao = codigoDaIntencao;
+  const cleanRestauranteId = restauranteId?.trim();
+
+  if (!cleanIntencao) {
     throw new Error('Código da intenção não informado.');
   }
 
-  if (!restauranteId) {
+  if (!cleanRestauranteId) {
     throw new Error('ID do restaurante não informado.');
   }
-
-  const textoLimpo = mensagemPersonalizada.trim() ? mensagemPersonalizada : null;
 
   // Diagnóstico solicitado imediatamente antes do UPDATE no Supabase
   const { data: authData } = await supabase.auth.getUser();
   const authUid = authData?.user?.id || null;
 
   console.log('[Personalizar o Juninho] Dados antes do UPDATE:', {
-    'restauranteId utilizado': restauranteId,
-    'codigoDaIntencao (intencao)': codigoDaIntencao,
+    'restauranteId utilizado': cleanRestauranteId,
+    'codigoDaIntencao (intencao)': cleanIntencao,
     'intencaoId utilizado': intencaoId || '(chave restaurante_id + intencao)',
     'usuário autenticado (auth.uid())': authUid,
   });
 
-  // Executa o UPDATE real no Supabase utilizando a chave única (restaurante_id, intencao)
-  const { data, error } = await supabase
+  // Confirmação prévia de que existe um registro com:
+  // - restaurante_id correto;
+  // - intencao igual ao código da intenção selecionada.
+  const { data: existingRows, error: checkError } = await supabase
+    .from('configuracoes_intencoes')
+    .select('*')
+    .eq('restaurante_id', cleanRestauranteId)
+    .eq('intencao', cleanIntencao);
+
+  if (checkError) {
+    console.error('[salvarMensagemPersonalizada] Erro ao verificar existência do registro:', checkError);
+    throw new Error(`Erro ao consultar o banco de dados: ${checkError.message}`);
+  }
+
+  if (!existingRows || existingRows.length === 0) {
+    console.warn('[salvarMensagemPersonalizada] Registro não localizado:', {
+      restaurante_id: cleanRestauranteId,
+      intencao: cleanIntencao,
+    });
+    throw new Error(
+      `A configuração da intenção "${cleanIntencao}" não foi localizada no banco de dados para o restaurante informado.`
+    );
+  }
+
+  const textoLimpo = mensagemPersonalizada.trim() ? mensagemPersonalizada : null;
+
+  // Executa o UPDATE real no Supabase utilizando a chave única (restaurante_id, intencao) com .select()
+  // Não utiliza .single() diretamente para tratar separadamente o caso de 0 registros retornados
+  const { data: updateData, error: updateError } = await supabase
     .from('configuracoes_intencoes')
     .update({
       mensagem_personalizada: textoLimpo,
       updated_at: new Date().toISOString(),
     })
-    .eq('restaurante_id', restauranteId)
-    .eq('intencao', codigoDaIntencao)
-    .select()
-    .single();
+    .eq('restaurante_id', cleanRestauranteId)
+    .eq('intencao', cleanIntencao)
+    .select();
 
-  if (error) {
-    console.error('[salvarMensagemPersonalizada] Erro no UPDATE Supabase:', error);
-    throw error;
+  if (updateError) {
+    console.error('[salvarMensagemPersonalizada] Erro no UPDATE Supabase:', updateError);
+    throw new Error(`Erro ao atualizar no Supabase: ${updateError.message}`);
   }
 
-  return enriquecerIntencao(data);
+  if (!updateData || updateData.length === 0) {
+    throw new Error(
+      `A configuração da intenção "${cleanIntencao}" não foi localizada para atualização.`
+    );
+  }
+
+  return enriquecerIntencao(updateData[0]);
 }
 
 /**
@@ -358,29 +419,60 @@ export async function restaurarMensagemPadrao(
     throw new Error('Supabase não configurado.');
   }
 
-  if (!codigoDaIntencao) {
+  const cleanIntencao = codigoDaIntencao;
+  const cleanRestauranteId = restauranteId?.trim();
+
+  if (!cleanIntencao) {
     throw new Error('Código da intenção não informado.');
   }
 
-  if (!restauranteId) {
+  if (!cleanRestauranteId) {
     throw new Error('ID do restaurante não informado.');
   }
 
-  const { data, error } = await supabase
+  // Confirmação prévia de existência
+  const { data: existingRows, error: checkError } = await supabase
+    .from('configuracoes_intencoes')
+    .select('*')
+    .eq('restaurante_id', cleanRestauranteId)
+    .eq('intencao', cleanIntencao);
+
+  if (checkError) {
+    console.error('[restaurarMensagemPadrao] Erro ao verificar existência do registro:', checkError);
+    throw new Error(`Erro ao consultar o banco de dados: ${checkError.message}`);
+  }
+
+  if (!existingRows || existingRows.length === 0) {
+    console.warn('[restaurarMensagemPadrao] Registro não localizado:', {
+      restaurante_id: cleanRestauranteId,
+      intencao: cleanIntencao,
+    });
+    throw new Error(
+      `A configuração da intenção "${cleanIntencao}" não foi localizada no banco de dados para este restaurante.`
+    );
+  }
+
+  const { data: updateData, error: updateError } = await supabase
     .from('configuracoes_intencoes')
     .update({
       mensagem_personalizada: null,
       updated_at: new Date().toISOString(),
     })
-    .eq('restaurante_id', restauranteId)
-    .eq('intencao', codigoDaIntencao)
-    .select()
-    .single();
+    .eq('restaurante_id', cleanRestauranteId)
+    .eq('intencao', cleanIntencao)
+    .select();
 
-  if (error) {
-    console.error('[restaurarMensagemPadrao] Erro no UPDATE Supabase:', error);
-    throw error;
+  if (updateError) {
+    console.error('[restaurarMensagemPadrao] Erro no UPDATE Supabase:', updateError);
+    throw new Error(`Erro ao restaurar mensagem padrão: ${updateError.message}`);
   }
 
-  return enriquecerIntencao(data);
+  if (!updateData || updateData.length === 0) {
+    throw new Error(
+      `A configuração da intenção "${cleanIntencao}" não foi localizada para restauração.`
+    );
+  }
+
+  return enriquecerIntencao(updateData[0]);
 }
+
