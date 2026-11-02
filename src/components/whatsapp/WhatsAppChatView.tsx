@@ -55,6 +55,10 @@ export const WhatsAppChatView: React.FC<WhatsAppChatViewProps> = ({ user }) => {
   const [inputTexto, setInputTexto] = useState('');
   const [sendError, setSendError] = useState<string | null>(null);
 
+  // Estado de carregamento e erro da alternância do Juninho
+  const [updatingModoConversaId, setUpdatingModoConversaId] = useState<string | null>(null);
+  const [modoError, setModoError] = useState<string | null>(null);
+
   // Filtros e Busca
   const [searchTerm, setSearchTerm] = useState('');
   const [filterMode, setFilterMode] = useState<'todos' | 'aguardando' | 'manual' | 'automatico'>('todos');
@@ -73,6 +77,11 @@ export const WhatsAppChatView: React.FC<WhatsAppChatViewProps> = ({ user }) => {
   // Referência para auto-scroll das mensagens
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+
+  // Limpa erro de modo de atendimento ao trocar de conversa
+  useEffect(() => {
+    setModoError(null);
+  }, [selectedConversaId]);
 
   // Conversa atualmente selecionada
   const selectedConversa = useMemo(() => {
@@ -297,19 +306,27 @@ export const WhatsAppChatView: React.FC<WhatsAppChatViewProps> = ({ user }) => {
   };
 
   /**
-   * 6. Alterna modo de atendimento entre automático (robô) e manual
+   * 6. Alterna modo de atendimento individual entre automático (Juninho) e manual (atendente humano)
+   * Atualiza exclusivamente a conversa selecionada utilizando seu id.
    */
-  const handleToggleRobo = async (conversa: ConversaWhatsApp) => {
+  const handleToggleJuninho = async (conversa: ConversaWhatsApp) => {
+    if (updatingModoConversaId) return;
+
+    const modoAnterior = conversa.modo_atendimento;
+    const statusAnterior = conversa.status;
     const novoModo: ModoAtendimentoWhatsApp =
-      conversa.modo_atendimento === 'automatico' ? 'manual' : 'automatico';
+      modoAnterior === 'automatico' ? 'manual' : 'automatico';
 
     // Se estiver ativando o modo manual, remove também da lista de espera 'aguardando_atendente'
     const novoStatus =
-      novoModo === 'manual' && conversa.status === 'aguardando_atendente'
+      novoModo === 'manual' && statusAnterior === 'aguardando_atendente'
         ? 'em_atendimento'
-        : conversa.status;
+        : statusAnterior;
 
-    // Atualização otimista
+    setUpdatingModoConversaId(conversa.id);
+    setModoError(null);
+
+    // Atualização otimista imediata para refletir o estado visualmente
     setConversas((prev) =>
       prev.map((c) =>
         c.id === conversa.id
@@ -318,10 +335,40 @@ export const WhatsAppChatView: React.FC<WhatsAppChatViewProps> = ({ user }) => {
       )
     );
 
-    await toggleModoAtendimento(conversa.id, novoModo);
-    if (novoStatus !== conversa.status) {
-      await atualizarStatusConversa(conversa.id, novoStatus);
-      whatsAppSoundManager.clearNotification(conversa.id);
+    try {
+      const res = await toggleModoAtendimento(conversa.id, novoModo);
+
+      if (!res.success) {
+        // Reverte a atualização otimista em caso de erro
+        setConversas((prev) =>
+          prev.map((c) =>
+            c.id === conversa.id
+              ? { ...c, modo_atendimento: modoAnterior, status: statusAnterior }
+              : c
+          )
+        );
+        setModoError(res.error || 'Não foi possível atualizar o modo de atendimento no Supabase.');
+        return;
+      }
+
+      // Se o status da conversa também precisar ser ajustado (ex: saindo de aguardando_atendente)
+      if (novoStatus !== statusAnterior) {
+        await atualizarStatusConversa(conversa.id, novoStatus);
+        whatsAppSoundManager.clearNotification(conversa.id);
+      }
+    } catch (err: any) {
+      console.error('[WhatsAppChatView] Erro ao alternar atendimento:', err);
+      // Reverte o estado otimista
+      setConversas((prev) =>
+        prev.map((c) =>
+          c.id === conversa.id
+            ? { ...c, modo_atendimento: modoAnterior, status: statusAnterior }
+            : c
+        )
+      );
+      setModoError(err?.message || 'Erro inesperado ao alternar atendimento do Juninho.');
+    } finally {
+      setUpdatingModoConversaId(null);
     }
   };
 
@@ -583,11 +630,11 @@ export const WhatsAppChatView: React.FC<WhatsAppChatViewProps> = ({ user }) => {
                 onClick={() => setFilterMode('automatico')}
                 className={`px-2.5 py-1 rounded-md transition cursor-pointer whitespace-nowrap ${
                   filterMode === 'automatico'
-                    ? 'bg-blue-600 text-white font-bold shadow-2xs'
+                    ? 'bg-emerald-600 text-white font-bold shadow-2xs'
                     : 'bg-white text-stone-600 border border-stone-200 hover:bg-stone-100'
                 }`}
               >
-                Robô
+                Juninho
               </button>
             </div>
           </div>
@@ -649,11 +696,11 @@ export const WhatsAppChatView: React.FC<WhatsAppChatViewProps> = ({ user }) => {
                         >
                           {initials}
                         </div>
-                        {/* Indicador de Modo de Atendimento (Robô vs Manual) */}
+                        {/* Indicador de Modo de Atendimento (Juninho vs Manual) */}
                         <span
-                          title={isRoboAtivo ? 'Robô ativo nesta conversa' : 'Atendimento manual ativo'}
+                          title={isRoboAtivo ? 'Juninho ativo nesta conversa' : 'Atendimento manual ativo'}
                           className={`absolute -bottom-1 -right-1 w-5 h-5 rounded-full flex items-center justify-center border-2 border-white shadow-xs ${
-                            isRoboAtivo ? 'bg-indigo-600 text-white' : 'bg-orange-500 text-white'
+                            isRoboAtivo ? 'bg-emerald-600 text-white' : 'bg-orange-500 text-white'
                           }`}
                         >
                           {isRoboAtivo ? <Bot className="w-2.5 h-2.5" /> : <User className="w-2.5 h-2.5" />}
@@ -703,12 +750,12 @@ export const WhatsAppChatView: React.FC<WhatsAppChatViewProps> = ({ user }) => {
                             <span
                               className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-semibold ${
                                 isRoboAtivo
-                                  ? 'bg-indigo-50 text-indigo-700 border border-indigo-200'
+                                  ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
                                   : 'bg-orange-50 text-orange-700 border border-orange-200'
                               }`}
                             >
-                              {isRoboAtivo ? <Bot className="w-2.5 h-2.5 text-indigo-600" /> : <User className="w-2.5 h-2.5 text-orange-600" />}
-                              <span>{isRoboAtivo ? 'Robô' : 'Manual'}</span>
+                              {isRoboAtivo ? <Bot className="w-2.5 h-2.5 text-emerald-600" /> : <User className="w-2.5 h-2.5 text-orange-600" />}
+                              <span>{isRoboAtivo ? 'Juninho' : 'Manual'}</span>
                             </span>
                           </div>
 
@@ -777,44 +824,53 @@ export const WhatsAppChatView: React.FC<WhatsAppChatViewProps> = ({ user }) => {
                   </div>
                 </div>
 
-                {/* CONTROLE DO ROBÔ: Botão individual para ligar/desligar */}
+                {/* CONTROLE DO JUNINHO: Botão individual no cabeçalho da conversa */}
                 <div className="flex items-center gap-2">
-                  {/* Botão de Controle do Robô */}
                   <div className="flex items-center gap-1.5 bg-stone-50 border border-stone-200 rounded-xl p-1 shadow-2xs">
-                    <span
-                      className={`text-[11px] font-bold px-2 py-1 rounded-lg flex items-center gap-1 transition ${
-                        selectedConversa.modo_atendimento === 'automatico'
-                          ? 'bg-emerald-100 text-emerald-800'
-                          : 'text-stone-400'
-                      }`}
-                    >
-                      <Bot className="w-3.5 h-3.5" />
-                      <span className="hidden sm:inline">Robô</span>
-                    </span>
+                    {/* Indicação visual do status atual */}
+                    {selectedConversa.modo_atendimento === 'automatico' ? (
+                      <span className="text-[11px] font-bold px-2 py-1 rounded-lg flex items-center gap-1.5 bg-emerald-100 text-emerald-800 transition">
+                        <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+                        <Bot className="w-3.5 h-3.5 text-emerald-700" />
+                        <span className="hidden sm:inline">Juninho Ativo</span>
+                      </span>
+                    ) : (
+                      <span className="text-[11px] font-bold px-2 py-1 rounded-lg flex items-center gap-1.5 bg-stone-200 text-stone-700 transition">
+                        <User className="w-3.5 h-3.5 text-stone-600" />
+                        <span className="hidden sm:inline">Manual</span>
+                      </span>
+                    )}
 
+                    {/* Botão de Alternância entre Automático (Juninho) e Manual */}
                     <button
                       type="button"
-                      onClick={() => handleToggleRobo(selectedConversa)}
-                      className={`px-3 py-1 rounded-lg text-xs font-bold transition flex items-center gap-1.5 cursor-pointer active:scale-95 shadow-xs ${
+                      onClick={() => handleToggleJuninho(selectedConversa)}
+                      disabled={updatingModoConversaId === selectedConversa.id}
+                      className={`px-3 py-1 rounded-lg text-xs font-bold transition flex items-center gap-1.5 cursor-pointer active:scale-95 shadow-xs disabled:opacity-60 disabled:cursor-not-allowed ${
                         selectedConversa.modo_atendimento === 'automatico'
-                          ? 'bg-indigo-600 text-white hover:bg-indigo-700'
-                          : 'bg-orange-600 text-white hover:bg-orange-700'
+                          ? 'bg-orange-600 hover:bg-orange-700 text-white'
+                          : 'bg-emerald-600 hover:bg-emerald-700 text-white'
                       }`}
                       title={
                         selectedConversa.modo_atendimento === 'automatico'
-                          ? 'Clique para assumir a conversa manualmente'
-                          : 'Clique para reativar as respostas automáticas do robô'
+                          ? 'Desativar atendimento automático e assumir manualmente'
+                          : 'Ativar atendimento automático pelo assistente Juninho'
                       }
                     >
-                      {selectedConversa.modo_atendimento === 'automatico' ? (
+                      {updatingModoConversaId === selectedConversa.id ? (
+                        <>
+                          <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                          <span>Atualizando...</span>
+                        </>
+                      ) : selectedConversa.modo_atendimento === 'automatico' ? (
                         <>
                           <User className="w-3.5 h-3.5" />
-                          <span>Pausar Robô (Assumir)</span>
+                          <span>Pausar Juninho</span>
                         </>
                       ) : (
                         <>
                           <Bot className="w-3.5 h-3.5" />
-                          <span>Ativar Robô</span>
+                          <span>Ativar Juninho</span>
                         </>
                       )}
                     </button>
@@ -843,27 +899,47 @@ export const WhatsAppChatView: React.FC<WhatsAppChatViewProps> = ({ user }) => {
                 </div>
               </div>
 
+              {/* Mensagem de Erro na alternância do modo de atendimento (se houver) */}
+              {modoError && (
+                <div className="bg-red-50 border-b border-red-200 px-4 py-2 text-xs text-red-700 flex items-center justify-between gap-2 shadow-2xs">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <AlertTriangle className="w-4 h-4 text-red-600 flex-shrink-0" />
+                    <span className="truncate">
+                      <strong>Erro ao atualizar modo:</strong> {modoError}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setModoError(null)}
+                    className="text-red-500 hover:text-red-800 font-bold px-1.5 py-0.5 rounded text-xs cursor-pointer flex-shrink-0"
+                    title="Fechar aviso de erro"
+                  >
+                    ✕
+                  </button>
+                </div>
+              )}
+
               {/* Banner de Aviso de Modo de Atendimento */}
               <div
                 className={`px-4 py-2 text-xs flex items-center justify-between border-b ${
                   selectedConversa.modo_atendimento === 'automatico'
-                    ? 'bg-indigo-50/90 text-indigo-900 border-indigo-100'
+                    ? 'bg-emerald-50/90 text-emerald-950 border-emerald-100'
                     : 'bg-orange-50/90 text-orange-950 border-orange-200'
                 }`}
               >
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-2 min-w-0">
                   {selectedConversa.modo_atendimento === 'automatico' ? (
                     <>
-                      <Bot className="w-4 h-4 text-indigo-600 animate-pulse flex-shrink-0" />
-                      <span>
-                        <strong>Atendimento Automático:</strong> O Robô Inteligente do Cardápio Plus está respondendo as dúvidas e recebendo pedidos deste cliente.
+                      <Bot className="w-4 h-4 text-emerald-600 animate-pulse flex-shrink-0" />
+                      <span className="truncate sm:overflow-visible sm:whitespace-normal">
+                        <strong>Juninho Ativo:</strong> O assistente virtual está respondendo as dúvidas e recebendo pedidos deste cliente automaticamente pelo WhatsApp.
                       </span>
                     </>
                   ) : (
                     <>
                       <UserCheck className="w-4 h-4 text-orange-600 flex-shrink-0" />
-                      <span>
-                        <strong>Atendimento Manual:</strong> O robô está pausado. Você ou sua equipe assumiram o controle desta conversa.
+                      <span className="truncate sm:overflow-visible sm:whitespace-normal">
+                        <strong>Atendimento Manual:</strong> O Juninho está pausado. Você ou sua equipe assumiram o controle desta conversa.
                       </span>
                     </>
                   )}
@@ -871,10 +947,15 @@ export const WhatsAppChatView: React.FC<WhatsAppChatViewProps> = ({ user }) => {
 
                 <button
                   type="button"
-                  onClick={() => handleToggleRobo(selectedConversa)}
-                  className="font-bold underline cursor-pointer hover:opacity-80 ml-2 whitespace-nowrap text-xs"
+                  onClick={() => handleToggleJuninho(selectedConversa)}
+                  disabled={updatingModoConversaId === selectedConversa.id}
+                  className="font-bold underline cursor-pointer hover:opacity-80 ml-2 whitespace-nowrap text-xs flex-shrink-0 disabled:opacity-50"
                 >
-                  {selectedConversa.modo_atendimento === 'automatico' ? 'Pausar e Atender' : 'Reativar Robô'}
+                  {updatingModoConversaId === selectedConversa.id
+                    ? 'Atualizando...'
+                    : selectedConversa.modo_atendimento === 'automatico'
+                    ? 'Pausar e Atender'
+                    : 'Reativar Juninho'}
                 </button>
               </div>
 
@@ -926,9 +1007,9 @@ export const WhatsAppChatView: React.FC<WhatsAppChatViewProps> = ({ user }) => {
                               </span>
                             )}
                             {isRobo && (
-                              <span className="text-indigo-700 flex items-center gap-1 font-extrabold">
-                                <Bot className="w-3 h-3 text-indigo-600" />
-                                <span>Robô Cardápio Plus</span>
+                              <span className="text-emerald-800 flex items-center gap-1 font-extrabold">
+                                <Bot className="w-3 h-3 text-emerald-600" />
+                                <span>Juninho (Assistente)</span>
                               </span>
                             )}
                             {isAtendente && (
@@ -1047,15 +1128,15 @@ export const WhatsAppChatView: React.FC<WhatsAppChatViewProps> = ({ user }) => {
                     WhatsApp Cardápio Plus
                   </h2>
                   <p className="text-xs text-stone-500 mt-1 leading-relaxed">
-                    Selecione uma conversa ao lado para visualizar o histórico de mensagens, atender chamados de suporte e controlar o robô de autoatendimento.
+                    Selecione uma conversa ao lado para visualizar o histórico de mensagens, atender chamados de suporte e controlar o atendimento automático do Juninho.
                   </p>
                 </div>
 
                 <div className="pt-2 grid grid-cols-2 gap-2 text-left">
                   <div className="p-3 rounded-xl bg-stone-50 border border-stone-200">
                     <div className="flex items-center gap-1.5 text-xs font-bold text-stone-800">
-                      <Bot className="w-4 h-4 text-indigo-600" />
-                      <span>Robô Automático</span>
+                      <Bot className="w-4 h-4 text-emerald-600" />
+                      <span>Juninho Automático</span>
                     </div>
                     <p className="text-[11px] text-stone-500 mt-1">
                       Responde clientes e monta pedidos automaticamente pelo WhatsApp.
@@ -1067,7 +1148,7 @@ export const WhatsAppChatView: React.FC<WhatsAppChatViewProps> = ({ user }) => {
                       <span>Atendimento Manual</span>
                     </div>
                     <p className="text-[11px] text-stone-500 mt-1">
-                      Pause o robô a qualquer momento para conversar com seu cliente.
+                      Pause o Juninho a qualquer momento para conversar diretamente com seu cliente.
                     </p>
                   </div>
                 </div>

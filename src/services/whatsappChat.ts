@@ -75,33 +75,57 @@ export async function marcarConversaComoLida(conversaId: string): Promise<boolea
 }
 
 /**
- * Alterna o modo de atendimento entre 'automatico' (robô) e 'manual' (atendente).
+ * Alterna o modo de atendimento entre 'automatico' (Juninho) e 'manual' (atendente humano).
+ * Atualiza exclusivamente a conversa selecionada pelo seu ID.
  */
+
 export async function toggleModoAtendimento(
   conversaId: string,
   novoModo: ModoAtendimentoWhatsApp
-): Promise<boolean> {
-  if (!conversaId) return false;
+): Promise<{ success: boolean; error?: string }> {
+  if (!conversaId) {
+    return { success: false, error: 'ID da conversa não informado.' };
+  }
 
   try {
-    const { error } = await supabase
+    const { data, error } = await supabase
       .from('conversas_whatsapp')
       .update({
         modo_atendimento: novoModo,
         updated_at: new Date().toISOString(),
       })
-      .eq('id', conversaId);
+      .eq('id', conversaId)
+      .select('id')
+      .maybeSingle();
 
     if (error) {
-      console.warn('[WhatsAppChat] Erro ao alterar modo de atendimento:', error.message);
-      return false;
+      console.error(
+        '[WhatsAppChat] Erro ao alterar modo:',
+        error.message
+      );
+
+      return { success: false, error: error.message };
     }
-    return true;
-  } catch (err) {
-    console.error('[WhatsAppChat] Exceção ao alternar modo de atendimento:', err);
-    return false;
+
+    if (!data) {
+      return {
+        success: false,
+        error: 'Nenhuma conversa foi atualizada. Verifique as permissões RLS do Supabase.',
+      };
+    }
+
+    return { success: true };
+
+  } catch (err: any) {
+    console.error('[WhatsAppChat] Exceção ao alternar modo:', err);
+
+    return {
+      success: false,
+      error: err?.message || 'Erro inesperado ao alternar modo de atendimento.',
+    };
   }
 }
+
 
 /**
  * Atualiza o status da conversa (ex: 'em_atendimento', 'finalizada', 'aguardando_atendente').
