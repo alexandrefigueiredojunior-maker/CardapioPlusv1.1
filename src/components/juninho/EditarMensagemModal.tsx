@@ -17,8 +17,8 @@ interface EditarMensagemModalProps {
   intencao: ConfiguracaoIntencao | null;
   isOpen: boolean;
   onClose: () => void;
-  onSave: (intencaoId: string, novaMensagem: string) => Promise<ConfiguracaoIntencao>;
-  onRestoreDefault: (intencaoId: string) => Promise<ConfiguracaoIntencao>;
+  onSave: (intencao: ConfiguracaoIntencao, novaMensagem: string) => Promise<ConfiguracaoIntencao>;
+  onRestoreDefault: (intencao: ConfiguracaoIntencao) => Promise<ConfiguracaoIntencao>;
   restaurantName?: string;
 }
 
@@ -77,10 +77,10 @@ export const EditarMensagemModal: React.FC<EditarMensagemModalProps> = ({
     setIsSaving(true);
     setErrorMessage(null);
     try {
-      // Executa o UPDATE real no Supabase
-      const updatedRecord = await onSave(intencao.id, mensagem);
+      // Executa o UPDATE real no Supabase com os dados reais da intenção selecionada
+      const updatedRecord = await onSave(intencao, mensagem);
 
-      if (!updatedRecord || !updatedRecord.id) {
+      if (!updatedRecord) {
         throw new Error('O banco de dados não retornou a confirmação do registro.');
       }
 
@@ -105,10 +105,10 @@ export const EditarMensagemModal: React.FC<EditarMensagemModalProps> = ({
     setIsRestoring(true);
     setErrorMessage(null);
     try {
-      // Executa o UPDATE real no Supabase (mensagem_personalizada = null)
-      const updatedRecord = await onRestoreDefault(intencao.id);
+      // Executa o UPDATE real no Supabase com os dados reais da intenção selecionada
+      const updatedRecord = await onRestoreDefault(intencao);
 
-      if (!updatedRecord || !updatedRecord.id) {
+      if (!updatedRecord) {
         throw new Error('O banco de dados não retornou a confirmação da restauração.');
       }
 

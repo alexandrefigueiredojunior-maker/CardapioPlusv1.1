@@ -207,9 +207,9 @@ export function renderPreviewMensagem(
 }
 
 /**
- * Consulta todas as 12 intenções para um determinado restaurante diretamente no Supabase.
- * Se o restaurante ainda não tiver registros na tabela public.configuracoes_intencoes,
- * realiza o seed automático das 12 intenções padrão diretamente no banco.
+/**
+ * Consulta todas as intenções para um determinado restaurante diretamente no Supabase.
+ * Apenas consulta a tabela public.configuracoes_intencoes (sem INSERT ou UPSERT).
  */
 export async function fetchIntencoes(restauranteId: string): Promise<ConfiguracaoIntencao[]> {
   if (!supabase || !restauranteId) {
@@ -230,40 +230,7 @@ export async function fetchIntencoes(restauranteId: string): Promise<Configuraca
 
   const existingMap = new Map<string, any>((dbRows || []).map((row: any) => [row.intencao, row]));
 
-  // Identifica intenções faltantes que precisam ser inicializadas
-  const toInsert: any[] = [];
-  for (const meta of INTENCOES_PADRAO) {
-    if (!existingMap.has(meta.intencao)) {
-      toInsert.push({
-        restaurante_id: restauranteId,
-        intencao: meta.intencao,
-        nome: meta.nome,
-        mensagem_padrao: meta.mensagem_padrao,
-        mensagem_personalizada: null,
-        exemplos: meta.exemplos,
-        ativo: true,
-      });
-    }
-  }
-
-  // Se houver intenções faltantes, inicializa no Supabase
-  if (toInsert.length > 0) {
-    console.info(`[fetchIntencoes] Inicializando ${toInsert.length} intenções padrão no Supabase para o restaurante ${restauranteId}...`);
-    const { data: insertedRows, error: insertError } = await supabase
-      .from('configuracoes_intencoes')
-      .insert(toInsert)
-      .select('*');
-
-    if (insertError) {
-      console.warn('[fetchIntencoes] Aviso ao inicializar intenções no Supabase:', insertError);
-    } else if (Array.isArray(insertedRows)) {
-      for (const row of insertedRows) {
-        existingMap.set(row.intencao, row);
-      }
-    }
-  }
-
-  // Mapeia na ordem canônica das 12 intenções
+  // Retorna as 12 intenções canônicas enriquecidas com os registros reais do Supabase
   return INTENCOES_PADRAO.map((meta) => {
     const row = existingMap.get(meta.intencao);
     if (row) {
@@ -283,29 +250,24 @@ export async function fetchIntencoes(restauranteId: string): Promise<Configuraca
 
 /**
  * Atualiza o status ativo/inativo de uma intenção executando UPDATE real no Supabase.
+ * Utiliza a chave única (restaurante_id, intencao).
  */
 export async function toggleIntencao(
-  intencaoId: string,
+  codigoDaIntencao: string,
   ativo: boolean,
   restauranteId: string,
-  intencaoKey?: string
+  intencaoId?: string
 ): Promise<ConfiguracaoIntencao> {
   if (!supabase) {
     throw new Error('Supabase não configurado.');
   }
 
-  let targetId = intencaoId;
-  if (!targetId && intencaoKey) {
-    const { data: existing } = await supabase
-      .from('configuracoes_intencoes')
-      .select('id')
-      .eq('restaurante_id', restauranteId)
-      .eq('intencao', intencaoKey)
-      .maybeSingle();
+  if (!codigoDaIntencao) {
+    throw new Error('Código da intenção não informado.');
+  }
 
-    if (existing?.id) {
-      targetId = existing.id;
-    }
+  if (!restauranteId) {
+    throw new Error('ID do restaurante não informado.');
   }
 
   const { data, error } = await supabase
@@ -314,8 +276,8 @@ export async function toggleIntencao(
       ativo,
       updated_at: new Date().toISOString(),
     })
-    .eq('id', targetId)
     .eq('restaurante_id', restauranteId)
+    .eq('intencao', codigoDaIntencao)
     .select()
     .single();
 
@@ -329,73 +291,49 @@ export async function toggleIntencao(
 
 /**
  * Salva a mensagem personalizada executando UPDATE real no Supabase.
+ * Utiliza a chave única (restaurante_id, intencao).
  * Preserva as variáveis ({nome}, {restaurante}, etc.) intactas no banco.
  */
 export async function salvarMensagemPersonalizada(
-  intencaoId: string,
+  codigoDaIntencao: string,
   mensagemPersonalizada: string,
   restauranteId: string,
-  intencaoKey?: string
+  intencaoId?: string
 ): Promise<ConfiguracaoIntencao> {
   if (!supabase) {
     throw new Error('Supabase não configurado.');
   }
 
-  const textoLimpo = mensagemPersonalizada.trim() ? mensagemPersonalizada : null;
-  let targetId = intencaoId;
-
-  // Se o ID não estiver preenchido, tenta resolver pelo par restaurante_id + intencao
-  if (!targetId && intencaoKey) {
-    const { data: existing } = await supabase
-      .from('configuracoes_intencoes')
-      .select('id')
-      .eq('restaurante_id', restauranteId)
-      .eq('intencao', intencaoKey)
-      .maybeSingle();
-
-    if (existing?.id) {
-      targetId = existing.id;
-    } else {
-      const meta = INTENCAO_META_MAP.get(intencaoKey);
-      const { data: created, error: createErr } = await supabase
-        .from('configuracoes_intencoes')
-        .insert({
-          restaurante_id: restauranteId,
-          intencao: intencaoKey,
-          nome: meta?.nome || intencaoKey,
-          mensagem_padrao: meta?.mensagem_padrao || '',
-          mensagem_personalizada: textoLimpo,
-          exemplos: meta?.exemplos || [],
-          ativo: true,
-          updated_at: new Date().toISOString(),
-        })
-        .select()
-        .single();
-
-      if (createErr) throw createErr;
-      return enriquecerIntencao(created);
-    }
+  if (!codigoDaIntencao) {
+    throw new Error('Código da intenção não informado.');
   }
 
-  // Diagnóstico solicitado: dados imediatamente antes do UPDATE no Supabase
+  if (!restauranteId) {
+    throw new Error('ID do restaurante não informado.');
+  }
+
+  const textoLimpo = mensagemPersonalizada.trim() ? mensagemPersonalizada : null;
+
+  // Diagnóstico solicitado imediatamente antes do UPDATE no Supabase
   const { data: authData } = await supabase.auth.getUser();
   const authUid = authData?.user?.id || null;
 
   console.log('[Personalizar o Juninho] Dados antes do UPDATE:', {
     'restauranteId utilizado': restauranteId,
-    'intencaoId utilizado': targetId || intencaoId,
+    'codigoDaIntencao (intencao)': codigoDaIntencao,
+    'intencaoId utilizado': intencaoId || '(chave restaurante_id + intencao)',
     'usuário autenticado (auth.uid())': authUid,
   });
 
-  // Executa o UPDATE real no Supabase conforme especificado
+  // Executa o UPDATE real no Supabase utilizando a chave única (restaurante_id, intencao)
   const { data, error } = await supabase
     .from('configuracoes_intencoes')
     .update({
       mensagem_personalizada: textoLimpo,
       updated_at: new Date().toISOString(),
     })
-    .eq('id', targetId)
     .eq('restaurante_id', restauranteId)
+    .eq('intencao', codigoDaIntencao)
     .select()
     .single();
 
@@ -409,29 +347,23 @@ export async function salvarMensagemPersonalizada(
 
 /**
  * Restaura a mensagem para a versão padrão executando UPDATE real no Supabase:
- * define mensagem_personalizada como NULL.
+ * define mensagem_personalizada como NULL utilizando a chave única (restaurante_id, intencao).
  */
 export async function restaurarMensagemPadrao(
-  intencaoId: string,
+  codigoDaIntencao: string,
   restauranteId: string,
-  intencaoKey?: string
+  intencaoId?: string
 ): Promise<ConfiguracaoIntencao> {
   if (!supabase) {
     throw new Error('Supabase não configurado.');
   }
 
-  let targetId = intencaoId;
-  if (!targetId && intencaoKey) {
-    const { data: existing } = await supabase
-      .from('configuracoes_intencoes')
-      .select('id')
-      .eq('restaurante_id', restauranteId)
-      .eq('intencao', intencaoKey)
-      .maybeSingle();
+  if (!codigoDaIntencao) {
+    throw new Error('Código da intenção não informado.');
+  }
 
-    if (existing?.id) {
-      targetId = existing.id;
-    }
+  if (!restauranteId) {
+    throw new Error('ID do restaurante não informado.');
   }
 
   const { data, error } = await supabase
@@ -440,8 +372,8 @@ export async function restaurarMensagemPadrao(
       mensagem_personalizada: null,
       updated_at: new Date().toISOString(),
     })
-    .eq('id', targetId)
     .eq('restaurante_id', restauranteId)
+    .eq('intencao', codigoDaIntencao)
     .select()
     .single();
 

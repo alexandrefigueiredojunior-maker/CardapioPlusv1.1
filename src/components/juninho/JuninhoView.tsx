@@ -77,9 +77,11 @@ export const JuninhoView: React.FC<JuninhoViewProps> = ({ restaurante, user }) =
     const novoStatus = !intencao.ativo;
 
     try {
-      const updated = await toggleIntencao(intencao.id, novoStatus, restauranteId, intencao.intencao);
+      const updated = await toggleIntencao(intencao.intencao, novoStatus, restauranteId, intencao.id);
       setIntencoes((prev) =>
-        prev.map((item) => (item.id === intencao.id || item.intencao === intencao.intencao ? updated : item))
+        prev.map((item) =>
+          item.intencao === intencao.intencao || (updated.id && item.id === updated.id) ? updated : item
+        )
       );
       showToast(
         novoStatus
@@ -93,26 +95,40 @@ export const JuninhoView: React.FC<JuninhoViewProps> = ({ restaurante, user }) =
     }
   };
 
-  // Salva mensagem personalizada pelo modal (executa UPDATE real no Supabase)
-  const handleSaveMessage = async (id: string, novaMensagem: string): Promise<ConfiguracaoIntencao> => {
+  // Salva mensagem personalizada pelo modal (executa UPDATE real no Supabase com restaurante_id e intencao)
+  const handleSaveMessage = async (
+    targetIntencao: ConfiguracaoIntencao,
+    novaMensagem: string
+  ): Promise<ConfiguracaoIntencao> => {
+    const codigoIntencao = targetIntencao.intencao;
+    const realId = targetIntencao.id || undefined;
+
     // Diagnóstico solicitado: dados imediatamente antes do UPDATE
     try {
       const authUserResult = await supabase?.auth.getUser();
       const currentAuthUid = authUserResult?.data?.user?.id || null;
       console.log('[Personalizar o Juninho] Salvar mensagem - Dados antes do UPDATE:', {
         'restauranteId utilizado': restauranteId,
-        'intencaoId utilizado': id,
+        'intencao (código)': codigoIntencao,
+        'intencaoId real': realId || '(chave restaurante_id + intencao)',
         'usuário autenticado (auth.uid())': currentAuthUid,
       });
     } catch (logErr) {
       console.warn('[Personalizar o Juninho] Falha ao coletar auth.uid() para diagnóstico:', logErr);
     }
 
-    const updated = await salvarMensagemPersonalizada(id, novaMensagem, restauranteId, editingIntencao?.intencao);
+    const updated = await salvarMensagemPersonalizada(
+      codigoIntencao,
+      novaMensagem,
+      restauranteId,
+      realId
+    );
 
     // Confirma atualização no estado com o registro retornado pelo banco
     setIntencoes((prev) =>
-      prev.map((item) => (item.id === id || item.intencao === updated.intencao ? updated : item))
+      prev.map((item) =>
+        item.intencao === updated.intencao || (updated.id && item.id === updated.id) ? updated : item
+      )
     );
 
     // Atualiza a referência da intenção sendo editada
@@ -123,12 +139,23 @@ export const JuninhoView: React.FC<JuninhoViewProps> = ({ restaurante, user }) =
   };
 
   // Restaura mensagem padrão pelo modal (executa UPDATE com mensagem_personalizada: null no Supabase)
-  const handleRestoreDefault = async (id: string): Promise<ConfiguracaoIntencao> => {
-    const updated = await restaurarMensagemPadrao(id, restauranteId, editingIntencao?.intencao);
+  const handleRestoreDefault = async (
+    targetIntencao: ConfiguracaoIntencao
+  ): Promise<ConfiguracaoIntencao> => {
+    const codigoIntencao = targetIntencao.intencao;
+    const realId = targetIntencao.id || undefined;
+
+    const updated = await restaurarMensagemPadrao(
+      codigoIntencao,
+      restauranteId,
+      realId
+    );
 
     // Atualiza o estado da lista principal com os dados do banco
     setIntencoes((prev) =>
-      prev.map((item) => (item.id === id || item.intencao === updated.intencao ? updated : item))
+      prev.map((item) =>
+        item.intencao === updated.intencao || (updated.id && item.id === updated.id) ? updated : item
+      )
     );
 
     // Atualiza a intenção ativa no modal
