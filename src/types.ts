@@ -257,7 +257,7 @@ export function normalizePlano(raw?: string | null): PlanoAssinatura {
 
 export type ActiveTab = 'pedidos' | 'cardapio' | 'clientes' | 'promocoes' | 'configuracoes' | 'whatsapp' | 'juninho' | 'planos' | 'impressora' | 'avaliacoes';
 
-export type CategoriaIntencao = 'conversa' | 'informacoes' | 'pedidos';
+export type CategoriaIntencao = 'conversa' | 'informacoes' | 'pedidos' | 'notificacoes';
 
 export interface ConfiguracaoIntencao {
   id: string;
@@ -272,6 +272,30 @@ export interface ConfiguracaoIntencao {
   ativo: boolean;
   acao_automatica?: string | null;
   created_at?: string;
+  updated_at?: string;
+}
+
+export interface NotificacaoPedidoConfig {
+  id?: string;
+  restaurante_id?: string;
+  codigo: string;
+  nome: string;
+  descricao: string;
+  ativo: boolean;
+  suportaModalidades?: boolean;
+  exclusivoDelivery?: boolean;
+  mensagem_padrao_delivery?: string;
+  mensagem_padrao_retirada?: string;
+  mensagem_personalizada_delivery?: string | null;
+  mensagem_personalizada_retirada?: string | null;
+  isAvaliacao?: boolean;
+  mensagem_padrao_solicitacao?: string;
+  mensagem_padrao_agradecimento?: string;
+  mensagem_personalizada_solicitacao?: string | null; // mensagem_avaliacao
+  mensagem_personalizada_agradecimento?: string | null; // mensagem_agradecimento_avaliacao
+  mensagem_padrao?: string;
+  mensagem_personalizada?: string | null;
+  variaveis?: string[];
   updated_at?: string;
 }
 
