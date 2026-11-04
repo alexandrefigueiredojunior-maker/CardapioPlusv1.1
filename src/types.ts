@@ -279,6 +279,7 @@ export interface NotificacaoPedidoConfig {
   id?: string;
   restaurante_id?: string;
   codigo: string;
+  tipo_notificacao?: string;
   nome: string;
   descricao: string;
   ativo: boolean;

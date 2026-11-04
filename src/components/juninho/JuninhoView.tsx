@@ -546,7 +546,7 @@ export const JuninhoView: React.FC<JuninhoViewProps> = ({ restaurante, user }) =
               <div className="bg-white rounded-2xl p-12 text-center border border-stone-200/80 shadow-2xs space-y-3">
                 <div className="w-10 h-10 border-3 border-orange-500 border-t-transparent rounded-full animate-spin mx-auto" />
                 <p className="text-sm font-bold text-stone-700">Carregando configurações de notificações...</p>
-                <p className="text-xs text-stone-400">Consultando tabela public.configuracoes_intencoes</p>
+                <p className="text-xs text-stone-400">Consultando tabela public.config_notificacoes_pedidos</p>
               </div>
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
