@@ -502,12 +502,14 @@ export async function restaurarMensagemPadrao(
 }
 
 // ============================================================================
+// ============================================================================
 // SEÇÃO: NOTIFICAÇÕES DE PEDIDOS DO JUNINHO (WHATSAPP)
 // ============================================================================
 
 export const NOTIFICACOES_PEDIDO_PADRAO: NotificacaoPedidoConfig[] = [
   {
-    codigo: 'pedido_em_preparacao',
+    codigo: 'PEDIDO_EM_PREPARACAO',
+    tipo_notificacao: 'PEDIDO_EM_PREPARACAO',
     nome: 'Pedido em preparação',
     descricao: 'Enviada automaticamente quando o restaurante aceita o pedido e inicia o preparo na cozinha.',
     ativo: true,
@@ -519,7 +521,8 @@ export const NOTIFICACOES_PEDIDO_PADRAO: NotificacaoPedidoConfig[] = [
     variaveis: ['{nome}', '{codigo_pedido}', '{itens_pedido}', '{total_pedido}', '{tempo_estimado}', '{restaurante}'],
   },
   {
-    codigo: 'pedido_pronto',
+    codigo: 'PEDIDO_PRONTO',
+    tipo_notificacao: 'PEDIDO_PRONTO',
     nome: 'Pedido pronto',
     descricao: 'Enviada quando o pedido termina de ser preparado. Possui mensagens específicas para Delivery e Retirada no balcão.',
     ativo: true,
@@ -533,7 +536,8 @@ export const NOTIFICACOES_PEDIDO_PADRAO: NotificacaoPedidoConfig[] = [
     variaveis: ['{nome}', '{codigo_pedido}', '{itens_pedido}', '{total_pedido}', '{endereco}', '{restaurante}'],
   },
   {
-    codigo: 'pedido_saiu_entrega',
+    codigo: 'PEDIDO_SAIU_ENTREGA',
+    tipo_notificacao: 'PEDIDO_SAIU_ENTREGA',
     nome: 'Pedido saiu para entrega',
     descricao: 'Enviada exclusivamente para pedidos na modalidade Delivery quando o motoboy inicia a rota até o cliente.',
     ativo: true,
@@ -545,7 +549,8 @@ export const NOTIFICACOES_PEDIDO_PADRAO: NotificacaoPedidoConfig[] = [
     variaveis: ['{nome}', '{codigo_pedido}', '{endereco_entrega}', '{taxa_entrega}', '{total_pedido}', '{restaurante}', '{link_rastreamento}'],
   },
   {
-    codigo: 'pedido_concluido',
+    codigo: 'PEDIDO_CONCLUIDO',
+    tipo_notificacao: 'PEDIDO_CONCLUIDO',
     nome: 'Pedido concluído',
     descricao: 'Enviada assim que o pedido é entregue ao cliente ou retirado no balcão.',
     ativo: true,
@@ -559,7 +564,8 @@ export const NOTIFICACOES_PEDIDO_PADRAO: NotificacaoPedidoConfig[] = [
     variaveis: ['{nome}', '{codigo_pedido}', '{itens_pedido}', '{total_pedido}', '{restaurante}'],
   },
   {
-    codigo: 'pedido_cancelado',
+    codigo: 'PEDIDO_CANCELADO',
+    tipo_notificacao: 'PEDIDO_CANCELADO',
     nome: 'Pedido cancelado',
     descricao: 'Enviada caso o pedido seja cancelado pelo restaurante, informando o motivo para o cliente.',
     ativo: true,
@@ -571,7 +577,8 @@ export const NOTIFICACOES_PEDIDO_PADRAO: NotificacaoPedidoConfig[] = [
     variaveis: ['{nome}', '{codigo_pedido}', '{motivo_cancelamento}', '{restaurante}'],
   },
   {
-    codigo: 'avaliacao_automatica',
+    codigo: 'AVALIACAO_AUTOMATICA',
+    tipo_notificacao: 'AVALIACAO_AUTOMATICA',
     nome: 'Avaliação automática',
     descricao: 'Enviada após a conclusão do pedido convidando o cliente a avaliar a experiência, seguida de uma mensagem de agradecimento.',
     ativo: true,
@@ -587,8 +594,88 @@ export const NOTIFICACOES_PEDIDO_PADRAO: NotificacaoPedidoConfig[] = [
 ];
 
 /**
+ * Retorna lista de identificadores compatíveis para busca no banco,
+ * priorizando o código exato em MAIÚSCULAS usado pelo backend.
+ */
+export function getTiposCompativeisNotificacao(codigo: string): string[] {
+  const upper = (codigo || '').trim().toUpperCase();
+  const lower = (codigo || '').trim().toLowerCase();
+  const list = new Set<string>();
+
+  if (upper) {
+    list.add(upper);
+  }
+  if (lower) {
+    list.add(lower);
+  }
+
+  if (upper === 'PEDIDO_EM_PREPARACAO' || lower === 'pedido_em_preparacao') {
+    list.add('PEDIDO_EM_PREPARACAO');
+    list.add('pedido_em_preparacao');
+    list.add('EM_PREPARO');
+    list.add('em_preparo');
+    list.add('PREPARO');
+    list.add('preparo');
+    list.add('PREPARANDO');
+    list.add('preparando');
+    list.add('PEDIDO_PREPARACAO');
+    list.add('pedido_preparacao');
+  } else if (upper === 'PEDIDO_PRONTO' || lower === 'pedido_pronto') {
+    list.add('PEDIDO_PRONTO');
+    list.add('pedido_pronto');
+    list.add('PRONTO');
+    list.add('pronto');
+    list.add('PEDIDO_PRONTO_GERAL');
+    list.add('pedido_pronto_geral');
+  } else if (upper === 'PEDIDO_SAIU_ENTREGA' || lower === 'pedido_saiu_entrega') {
+    list.add('PEDIDO_SAIU_ENTREGA');
+    list.add('pedido_saiu_entrega');
+    list.add('SAIU_ENTREGA');
+    list.add('saiu_entrega');
+    list.add('SAIU_PARA_ENTREGA');
+    list.add('saiu_para_entrega');
+    list.add('EM_ENTREGA');
+    list.add('em_entrega');
+    list.add('PEDIDO_EM_ENTREGA');
+    list.add('pedido_em_entrega');
+  } else if (upper === 'PEDIDO_CONCLUIDO' || lower === 'pedido_concluido') {
+    list.add('PEDIDO_CONCLUIDO');
+    list.add('pedido_concluido');
+    list.add('CONCLUIDO');
+    list.add('concluido');
+    list.add('ENTREGUE');
+    list.add('entregue');
+    list.add('FINALIZADO');
+    list.add('finalizado');
+    list.add('PEDIDO_ENTREGUE');
+    list.add('pedido_entregue');
+  } else if (upper === 'PEDIDO_CANCELADO' || lower === 'pedido_cancelado') {
+    list.add('PEDIDO_CANCELADO');
+    list.add('pedido_cancelado');
+    list.add('CANCELADO');
+    list.add('cancelado');
+  } else if (
+    upper === 'AVALIACAO_AUTOMATICA' ||
+    lower === 'avaliacao_automatica' ||
+    upper === 'AVALIACAO' ||
+    lower === 'avaliacao'
+  ) {
+    list.add('AVALIACAO_AUTOMATICA');
+    list.add('avaliacao_automatica');
+    list.add('AVALIACAO');
+    list.add('avaliacao');
+    list.add('MENSAGEM_AVALIACAO');
+    list.add('mensagem_avaliacao');
+    list.add('SOLICITAR_AVALIACAO');
+    list.add('solicitar_avaliacao');
+  }
+
+  return Array.from(list);
+}
+
+/**
  * Consulta e monta as 6 configurações de notificações de pedidos a partir de public.config_notificacoes_pedidos.
- * Filtra exclusivamente por restaurante_id e tipo_notificacao.
+ * Filtra exclusivamente por restaurante_id e tipo_notificacao (em MAIÚSCULAS).
  */
 export async function fetchNotificacoesPedidos(restauranteId: string): Promise<NotificacaoPedidoConfig[]> {
   if (!supabase || !restauranteId) {
@@ -613,31 +700,12 @@ export async function fetchNotificacoesPedidos(restauranteId: string): Promise<N
 
   // Mapeia cada uma das 6 notificações padrão mesclando com os registros reais do banco
   return NOTIFICACOES_PEDIDO_PADRAO.map((padrao) => {
-    // Busca a linha correspondente pelo tipo_notificacao
-    const row = rows.find((r) => {
-      const tipo = (r.tipo_notificacao || '').trim().toLowerCase();
-      if (tipo === padrao.codigo.toLowerCase()) return true;
+    const compativeis = getTiposCompativeisNotificacao(padrao.codigo);
 
-      // Compatibilidade de variações conhecidas de tipo_notificacao
-      if (padrao.codigo === 'pedido_em_preparacao') {
-        return tipo === 'em_preparo' || tipo === 'preparo' || tipo === 'preparando' || tipo === 'pedido_preparacao';
-      }
-      if (padrao.codigo === 'pedido_pronto') {
-        return tipo === 'pronto' || tipo === 'pedido_pronto_geral';
-      }
-      if (padrao.codigo === 'pedido_saiu_entrega') {
-        return tipo === 'saiu_entrega' || tipo === 'em_entrega' || tipo === 'saiu_para_entrega' || tipo === 'pedido_em_entrega';
-      }
-      if (padrao.codigo === 'pedido_concluido') {
-        return tipo === 'concluido' || tipo === 'entregue' || tipo === 'finalizado' || tipo === 'pedido_entregue';
-      }
-      if (padrao.codigo === 'pedido_cancelado') {
-        return tipo === 'cancelado';
-      }
-      if (padrao.codigo === 'avaliacao_automatica') {
-        return tipo === 'avaliacao' || tipo === 'mensagem_avaliacao' || tipo === 'solicitar_avaliacao';
-      }
-      return false;
+    // Busca a linha correspondente pelo tipo_notificacao (compatível com identificadores em maiúsculas do backend)
+    const row = rows.find((r) => {
+      const tipo = (r.tipo_notificacao || '').trim();
+      return compativeis.includes(tipo) || compativeis.includes(tipo.toUpperCase());
     });
 
     if (!row) {
@@ -682,7 +750,7 @@ export async function fetchNotificacoesPedidos(restauranteId: string): Promise<N
       };
     }
 
-    // 2. Notificações com Suporte a Delivery e Retirada (pedido_pronto, pedido_concluido)
+    // 2. Notificações com Suporte a Delivery e Retirada (PEDIDO_PRONTO, PEDIDO_CONCLUIDO)
     if (padrao.suportaModalidades) {
       let msgDelivery: string | null =
         row.mensagem_delivery ?? row.mensagem_personalizada_delivery ?? row.mensagem_personalizada ?? row.mensagem ?? null;
@@ -712,7 +780,7 @@ export async function fetchNotificacoesPedidos(restauranteId: string): Promise<N
       };
     }
 
-    // 3. Notificações Simples (pedido_em_preparacao, pedido_saiu_entrega, pedido_cancelado)
+    // 3. Notificações Simples (PEDIDO_EM_PREPARACAO, PEDIDO_SAIU_ENTREGA, PEDIDO_CANCELADO)
     const msgSimples = row.mensagem_personalizada ?? row.mensagem ?? null;
 
     return {
@@ -729,7 +797,8 @@ export async function fetchNotificacoesPedidos(restauranteId: string): Promise<N
 
 /**
  * Alterna o status ativo/inativo de uma notificação na tabela public.config_notificacoes_pedidos.
- * Filtra por restaurante_id e tipo_notificacao.
+ * Se o registro já existir, executa UPDATE.
+ * Se ainda não existir, cria o registro (INSERT) utilizando o identificador em MAIÚSCULAS do backend.
  */
 export async function toggleNotificacao(
   codigo: string,
@@ -741,28 +810,21 @@ export async function toggleNotificacao(
   }
 
   const cleanRestauranteId = restauranteId.trim();
+  const codigoUpper = (codigo || '').trim().toUpperCase();
+  const tiposParaBuscar = getTiposCompativeisNotificacao(codigoUpper);
 
-  // Diagnóstico pré-UPDATE
+  // Diagnóstico pré-operação
   try {
     const authData = await supabase.auth.getUser();
-    console.log('[toggleNotificacao] Dados antes do UPDATE em config_notificacoes_pedidos:', {
-      'restaurante_id utilizado': cleanRestauranteId,
-      'tipo_notificacao': codigo,
+    console.log('[toggleNotificacao] Operação em config_notificacoes_pedidos:', {
+      'restaurante_id': cleanRestauranteId,
+      'tipo_notificacao': codigoUpper,
       ativo,
-      'usuário autenticado (auth.uid())': authData?.data?.user?.id || null,
+      'auth.uid': authData?.data?.user?.id || null,
     });
   } catch {}
 
-  // Lista de tipos compatíveis para busca na tabela config_notificacoes_pedidos
-  const tiposParaBuscar = [codigo];
-  if (codigo === 'pedido_em_preparacao') tiposParaBuscar.push('em_preparo', 'preparo', 'preparando', 'pedido_preparacao');
-  if (codigo === 'pedido_pronto') tiposParaBuscar.push('pronto', 'pedido_pronto_geral');
-  if (codigo === 'pedido_saiu_entrega') tiposParaBuscar.push('saiu_entrega', 'em_entrega', 'saiu_para_entrega', 'pedido_em_entrega');
-  if (codigo === 'pedido_concluido') tiposParaBuscar.push('concluido', 'entregue', 'finalizado', 'pedido_entregue');
-  if (codigo === 'pedido_cancelado') tiposParaBuscar.push('cancelado');
-  if (codigo === 'avaliacao_automatica') tiposParaBuscar.push('avaliacao', 'mensagem_avaliacao', 'solicitar_avaliacao');
-
-  // Confirmação de existência em config_notificacoes_pedidos
+  // Consulta existência em config_notificacoes_pedidos
   const { data: rows, error: checkError } = await supabase
     .from('config_notificacoes_pedidos')
     .select('*')
@@ -774,32 +836,62 @@ export async function toggleNotificacao(
     throw new Error(`Erro ao verificar notificação no banco: ${checkError.message}`);
   }
 
-  if (!rows || rows.length === 0) {
-    console.warn('[toggleNotificacao] Registro não localizado em config_notificacoes_pedidos:', {
-      restaurante_id: cleanRestauranteId,
-      tiposParaBuscar,
-    });
-    throw new Error(
-      `A configuração da notificação "${codigo}" não foi localizada na tabela config_notificacoes_pedidos para o restaurante informado.`
-    );
+  // Se já existir registro: executa UPDATE
+  if (rows && rows.length > 0) {
+    const tipoReal = rows[0].tipo_notificacao || codigoUpper;
+    const { error: updateError } = await supabase
+      .from('config_notificacoes_pedidos')
+      .update({
+        ativo,
+        updated_at: new Date().toISOString(),
+      })
+      .eq('restaurante_id', cleanRestauranteId)
+      .eq('tipo_notificacao', tipoReal)
+      .select();
+
+    if (updateError) {
+      console.error('[toggleNotificacao] Erro no UPDATE em config_notificacoes_pedidos:', updateError);
+      throw new Error(`Erro ao atualizar status da notificação: ${updateError.message}`);
+    }
+
+    return true;
   }
 
-  const tipoReal = rows[0].tipo_notificacao;
+  // Se ainda NÃO existir: cria o registro (INSERT) utilizando o identificador em MAIÚSCULAS
+  console.log(`[toggleNotificacao] Criando novo registro em config_notificacoes_pedidos para ${codigoUpper}`);
+  const insertPayload: Record<string, any> = {
+    restaurante_id: cleanRestauranteId,
+    tipo_notificacao: codigoUpper,
+    ativo,
+    created_at: new Date().toISOString(),
+    updated_at: new Date().toISOString(),
+  };
 
-  // Executa o UPDATE real em config_notificacoes_pedidos filtrando por restaurante_id e tipo_notificacao
-  const { data: updateData, error: updateError } = await supabase
+  const { error: insertError } = await supabase
     .from('config_notificacoes_pedidos')
-    .update({
-      ativo,
-      updated_at: new Date().toISOString(),
-    })
-    .eq('restaurante_id', cleanRestauranteId)
-    .eq('tipo_notificacao', tipoReal)
+    .insert(insertPayload)
     .select();
 
-  if (updateError) {
-    console.error('[toggleNotificacao] Erro no UPDATE em config_notificacoes_pedidos:', updateError);
-    throw new Error(`Erro ao atualizar status da notificação: ${updateError.message}`);
+  if (insertError) {
+    console.warn('[toggleNotificacao] Erro na inserção padrão, tentando fallback simplificado:', insertError);
+
+    // Fallback simplificado sem created_at caso a coluna não exista
+    const fallbackPayload = {
+      restaurante_id: cleanRestauranteId,
+      tipo_notificacao: codigoUpper,
+      ativo,
+      updated_at: new Date().toISOString(),
+    };
+
+    const { error: fallbackError } = await supabase
+      .from('config_notificacoes_pedidos')
+      .insert(fallbackPayload)
+      .select();
+
+    if (fallbackError) {
+      console.error('[toggleNotificacao] Erro fatal no INSERT em config_notificacoes_pedidos:', fallbackError);
+      throw new Error(`Erro ao criar registro da notificação: ${fallbackError.message}`);
+    }
   }
 
   return true;
@@ -807,9 +899,8 @@ export async function toggleNotificacao(
 
 /**
  * Salva as mensagens de uma notificação na tabela public.config_notificacoes_pedidos.
- * Filtra por restaurante_id e tipo_notificacao.
- * Trata campos específicos de avaliação (mensagem_avaliacao, mensagem_agradecimento_avaliacao),
- * campos de Delivery/Retirada e campos genéricos de mensagem.
+ * Se o registro já existir, executa UPDATE utilizando o identificador do backend.
+ * Se ainda não existir, cria o registro (INSERT) em config_notificacoes_pedidos.
  */
 export async function salvarNotificacaoMensagem(
   codigo: string,
@@ -827,26 +918,19 @@ export async function salvarNotificacaoMensagem(
   }
 
   const cleanRestauranteId = restauranteId.trim();
+  const codigoUpper = (codigo || '').trim().toUpperCase();
+  const tiposParaBuscar = getTiposCompativeisNotificacao(codigoUpper);
 
-  // Diagnóstico pré-UPDATE
+  // Diagnóstico pré-operação
   try {
     const authData = await supabase.auth.getUser();
-    console.log('[salvarNotificacaoMensagem] Dados antes do UPDATE em config_notificacoes_pedidos:', {
-      'restaurante_id utilizado': cleanRestauranteId,
-      'tipo_notificacao': codigo,
+    console.log('[salvarNotificacaoMensagem] Dados para salvar em config_notificacoes_pedidos:', {
+      'restaurante_id': cleanRestauranteId,
+      'tipo_notificacao': codigoUpper,
       dados,
-      'usuário autenticado (auth.uid())': authData?.data?.user?.id || null,
+      'auth.uid': authData?.data?.user?.id || null,
     });
   } catch {}
-
-  // Lista de tipos compatíveis para busca na tabela config_notificacoes_pedidos
-  const tiposParaBuscar = [codigo];
-  if (codigo === 'pedido_em_preparacao') tiposParaBuscar.push('em_preparo', 'preparo', 'preparando', 'pedido_preparacao');
-  if (codigo === 'pedido_pronto') tiposParaBuscar.push('pronto', 'pedido_pronto_geral');
-  if (codigo === 'pedido_saiu_entrega') tiposParaBuscar.push('saiu_entrega', 'em_entrega', 'saiu_para_entrega', 'pedido_em_entrega');
-  if (codigo === 'pedido_concluido') tiposParaBuscar.push('concluido', 'entregue', 'finalizado', 'pedido_entregue');
-  if (codigo === 'pedido_cancelado') tiposParaBuscar.push('cancelado');
-  if (codigo === 'avaliacao_automatica') tiposParaBuscar.push('avaliacao', 'mensagem_avaliacao', 'solicitar_avaliacao');
 
   const { data: rows, error: checkError } = await supabase
     .from('config_notificacoes_pedidos')
@@ -859,137 +943,158 @@ export async function salvarNotificacaoMensagem(
     throw new Error(`Erro ao verificar notificação no banco: ${checkError.message}`);
   }
 
-  if (!rows || rows.length === 0) {
-    throw new Error(
-      `A configuração da notificação "${codigo}" não foi localizada na tabela config_notificacoes_pedidos para o restaurante informado.`
-    );
+  const existingRow = rows && rows.length > 0 ? rows[0] : null;
+
+  // =========================================================================
+  // CASO 1: Registro JÁ EXISTE no banco -> Executa UPDATE
+  // =========================================================================
+  if (existingRow) {
+    const tipoReal = existingRow.tipo_notificacao || codigoUpper;
+    const updatePayload: Record<string, any> = {
+      updated_at: new Date().toISOString(),
+    };
+
+    if (codigoUpper === 'AVALIACAO_AUTOMATICA' || codigoUpper === 'AVALIACAO') {
+      const solLimpo = dados.mensagem_solicitacao?.trim() || null;
+      const agrLimpo = dados.mensagem_agradecimento?.trim() || null;
+
+      if ('mensagem_avaliacao' in existingRow) updatePayload.mensagem_avaliacao = solLimpo;
+      if ('mensagem_agradecimento_avaliacao' in existingRow) updatePayload.mensagem_agradecimento_avaliacao = agrLimpo;
+      if ('mensagem_solicitacao' in existingRow) updatePayload.mensagem_solicitacao = solLimpo;
+      if ('mensagem_agradecimento' in existingRow) updatePayload.mensagem_agradecimento = agrLimpo;
+
+      if (!('mensagem_avaliacao' in existingRow) && !('mensagem_solicitacao' in existingRow)) {
+        const serialized = JSON.stringify({
+          mensagem_avaliacao: solLimpo,
+          mensagem_agradecimento_avaliacao: agrLimpo,
+        });
+        if ('mensagem_personalizada' in existingRow) updatePayload.mensagem_personalizada = serialized;
+        else if ('mensagem' in existingRow) updatePayload.mensagem = serialized;
+        else {
+          updatePayload.mensagem_avaliacao = solLimpo;
+          updatePayload.mensagem_agradecimento_avaliacao = agrLimpo;
+        }
+      }
+    } else if (codigoUpper === 'PEDIDO_PRONTO' || codigoUpper === 'PEDIDO_CONCLUIDO') {
+      const delLimpo = dados.mensagem_delivery?.trim() || null;
+      const retLimpo = dados.mensagem_retirada?.trim() || null;
+
+      if ('mensagem_delivery' in existingRow) updatePayload.mensagem_delivery = delLimpo;
+      if ('mensagem_retirada' in existingRow) updatePayload.mensagem_retirada = retLimpo;
+
+      if (!('mensagem_delivery' in existingRow)) {
+        const serialized = JSON.stringify({ delivery: delLimpo, retirada: retLimpo });
+        if ('mensagem_personalizada' in existingRow) updatePayload.mensagem_personalizada = serialized;
+        else if ('mensagem' in existingRow) updatePayload.mensagem = serialized;
+        else {
+          updatePayload.mensagem_delivery = delLimpo;
+          updatePayload.mensagem_retirada = retLimpo;
+        }
+      }
+    } else {
+      const msgLimpo = dados.mensagem?.trim() || null;
+      if ('mensagem_personalizada' in existingRow) updatePayload.mensagem_personalizada = msgLimpo;
+      if ('mensagem' in existingRow) updatePayload.mensagem = msgLimpo;
+      if (!('mensagem_personalizada' in existingRow) && !('mensagem' in existingRow)) {
+        updatePayload.mensagem_personalizada = msgLimpo;
+      }
+    }
+
+    const { error: updateError } = await supabase
+      .from('config_notificacoes_pedidos')
+      .update(updatePayload)
+      .eq('restaurante_id', cleanRestauranteId)
+      .eq('tipo_notificacao', tipoReal)
+      .select();
+
+    if (updateError) {
+      console.error('[salvarNotificacaoMensagem] Erro no UPDATE em config_notificacoes_pedidos:', updateError);
+
+      if (updateError.message?.includes('column') && updateError.message?.includes('does not exist')) {
+        const fallbackPayload: any = { updated_at: new Date().toISOString() };
+        if (codigoUpper === 'AVALIACAO_AUTOMATICA' || codigoUpper === 'AVALIACAO') {
+          fallbackPayload.mensagem = dados.mensagem_solicitacao || null;
+        } else if (codigoUpper === 'PEDIDO_PRONTO' || codigoUpper === 'PEDIDO_CONCLUIDO') {
+          fallbackPayload.mensagem = dados.mensagem_delivery || null;
+        } else {
+          fallbackPayload.mensagem = dados.mensagem || null;
+        }
+
+        const { error: fallbackError } = await supabase
+          .from('config_notificacoes_pedidos')
+          .update(fallbackPayload)
+          .eq('restaurante_id', cleanRestauranteId)
+          .eq('tipo_notificacao', tipoReal)
+          .select();
+
+        if (fallbackError) {
+          throw new Error(`Erro ao salvar no banco: ${fallbackError.message}`);
+        }
+        return true;
+      }
+
+      throw new Error(`Erro ao salvar no Supabase: ${updateError.message}`);
+    }
+
+    return true;
   }
 
-  const existingRow = rows[0];
-  const tipoReal = existingRow.tipo_notificacao;
+  // =========================================================================
+  // CASO 2: Registro AINDA NÃO EXISTE no banco -> Executa INSERT
+  // =========================================================================
+  console.log(`[salvarNotificacaoMensagem] Criando novo registro em config_notificacoes_pedidos para ${codigoUpper}`);
 
-  // Monta o payload de atualização de acordo com a estrutura das colunas existentes no registro
-  const updatePayload: Record<string, any> = {
+  const insertPayload: Record<string, any> = {
+    restaurante_id: cleanRestauranteId,
+    tipo_notificacao: codigoUpper,
+    ativo: true,
+    created_at: new Date().toISOString(),
     updated_at: new Date().toISOString(),
   };
 
-  // 1. Caso de Avaliação Automática: mensagem_avaliacao e mensagem_agradecimento_avaliacao
-  if (codigo === 'avaliacao_automatica') {
-    const solLimpo = dados.mensagem_solicitacao?.trim() || null;
-    const agrLimpo = dados.mensagem_agradecimento?.trim() || null;
-
-    if ('mensagem_avaliacao' in existingRow) {
-      updatePayload.mensagem_avaliacao = solLimpo;
-    }
-    if ('mensagem_agradecimento_avaliacao' in existingRow) {
-      updatePayload.mensagem_agradecimento_avaliacao = agrLimpo;
-    }
-    if ('mensagem_solicitacao' in existingRow) {
-      updatePayload.mensagem_solicitacao = solLimpo;
-    }
-    if ('mensagem_agradecimento' in existingRow) {
-      updatePayload.mensagem_agradecimento = agrLimpo;
-    }
-
-    // Se a tabela não possuir as colunas dedicadas, salva em mensagem_personalizada ou mensagem
-    if (!('mensagem_avaliacao' in existingRow) && !('mensagem_solicitacao' in existingRow)) {
-      const serialized = JSON.stringify({
-        mensagem_avaliacao: solLimpo,
-        mensagem_agradecimento_avaliacao: agrLimpo,
-      });
-
-      if ('mensagem_personalizada' in existingRow) {
-        updatePayload.mensagem_personalizada = serialized;
-      } else if ('mensagem' in existingRow) {
-        updatePayload.mensagem = serialized;
-      } else {
-        updatePayload.mensagem_avaliacao = solLimpo;
-        updatePayload.mensagem_agradecimento_avaliacao = agrLimpo;
-      }
-    }
-  }
-  // 2. Caso de Notificações com Suporte a Delivery e Retirada (pedido_pronto, pedido_concluido)
-  else if (codigo === 'pedido_pronto' || codigo === 'pedido_concluido') {
-    const delLimpo = dados.mensagem_delivery?.trim() || null;
-    const retLimpo = dados.mensagem_retirada?.trim() || null;
-
-    if ('mensagem_delivery' in existingRow) {
-      updatePayload.mensagem_delivery = delLimpo;
-    }
-    if ('mensagem_retirada' in existingRow) {
-      updatePayload.mensagem_retirada = retLimpo;
-    }
-
-    if (!('mensagem_delivery' in existingRow)) {
-      const serialized = JSON.stringify({
-        delivery: delLimpo,
-        retirada: retLimpo,
-      });
-
-      if ('mensagem_personalizada' in existingRow) {
-        updatePayload.mensagem_personalizada = serialized;
-      } else if ('mensagem' in existingRow) {
-        updatePayload.mensagem = serialized;
-      } else {
-        updatePayload.mensagem_delivery = delLimpo;
-        updatePayload.mensagem_retirada = retLimpo;
-      }
-    }
-  }
-  // 3. Caso de Notificações Simples (pedido_em_preparacao, pedido_saiu_entrega, pedido_cancelado)
-  else {
-    const msgLimpo = dados.mensagem?.trim() || null;
-
-    if ('mensagem_personalizada' in existingRow) {
-      updatePayload.mensagem_personalizada = msgLimpo;
-    }
-    if ('mensagem' in existingRow) {
-      updatePayload.mensagem = msgLimpo;
-    }
-    if (!('mensagem_personalizada' in existingRow) && !('mensagem' in existingRow)) {
-      updatePayload.mensagem_personalizada = msgLimpo;
-    }
+  if (codigoUpper === 'AVALIACAO_AUTOMATICA' || codigoUpper === 'AVALIACAO') {
+    insertPayload.mensagem_avaliacao = dados.mensagem_solicitacao?.trim() || null;
+    insertPayload.mensagem_agradecimento_avaliacao = dados.mensagem_agradecimento?.trim() || null;
+  } else if (codigoUpper === 'PEDIDO_PRONTO' || codigoUpper === 'PEDIDO_CONCLUIDO') {
+    insertPayload.mensagem_delivery = dados.mensagem_delivery?.trim() || null;
+    insertPayload.mensagem_retirada = dados.mensagem_retirada?.trim() || null;
+  } else {
+    insertPayload.mensagem_personalizada = dados.mensagem?.trim() || null;
   }
 
-  // Executa o UPDATE na tabela config_notificacoes_pedidos filtrando por restaurante_id e tipo_notificacao
-  const { data: updateData, error: updateError } = await supabase
+  const { error: insertError } = await supabase
     .from('config_notificacoes_pedidos')
-    .update(updatePayload)
-    .eq('restaurante_id', cleanRestauranteId)
-    .eq('tipo_notificacao', tipoReal)
+    .insert(insertPayload)
     .select();
 
-  if (updateError) {
-    console.error('[salvarNotificacaoMensagem] Erro no UPDATE em config_notificacoes_pedidos:', updateError);
+  if (insertError) {
+    console.warn('[salvarNotificacaoMensagem] Erro no INSERT com colunas específicas, tentando fallback:', insertError);
 
-    // Fallback resiliente se alguma coluna específica não existir no banco
-    if (updateError.message?.includes('column') && updateError.message?.includes('does not exist')) {
-      console.warn('[salvarNotificacaoMensagem] Tentando fallback para coluna "mensagem"...');
-      const fallbackPayload: any = {
-        updated_at: new Date().toISOString(),
-      };
-      if (codigo === 'avaliacao_automatica') {
-        fallbackPayload.mensagem = dados.mensagem_solicitacao || null;
-      } else if (codigo === 'pedido_pronto' || codigo === 'pedido_concluido') {
-        fallbackPayload.mensagem = dados.mensagem_delivery || null;
-      } else {
-        fallbackPayload.mensagem = dados.mensagem || null;
-      }
+    // Fallback com campos genéricos
+    const fallbackPayload: Record<string, any> = {
+      restaurante_id: cleanRestauranteId,
+      tipo_notificacao: codigoUpper,
+      ativo: true,
+      updated_at: new Date().toISOString(),
+    };
 
-      const { error: fallbackError } = await supabase
-        .from('config_notificacoes_pedidos')
-        .update(fallbackPayload)
-        .eq('restaurante_id', cleanRestauranteId)
-        .eq('tipo_notificacao', tipoReal)
-        .select();
-
-      if (fallbackError) {
-        throw new Error(`Erro ao salvar no banco: ${fallbackError.message}`);
-      }
-      return true;
+    if (codigoUpper === 'AVALIACAO_AUTOMATICA' || codigoUpper === 'AVALIACAO') {
+      fallbackPayload.mensagem = dados.mensagem_solicitacao || null;
+    } else if (codigoUpper === 'PEDIDO_PRONTO' || codigoUpper === 'PEDIDO_CONCLUIDO') {
+      fallbackPayload.mensagem = dados.mensagem_delivery || null;
+    } else {
+      fallbackPayload.mensagem = dados.mensagem || null;
     }
 
-    throw new Error(`Erro ao salvar no Supabase: ${updateError.message}`);
+    const { error: fallbackError } = await supabase
+      .from('config_notificacoes_pedidos')
+      .insert(fallbackPayload)
+      .select();
+
+    if (fallbackError) {
+      console.error('[salvarNotificacaoMensagem] Erro fatal no INSERT fallback:', fallbackError);
+      throw new Error(`Erro ao criar registro da notificação: ${fallbackError.message}`);
+    }
   }
 
   return true;
@@ -997,7 +1102,8 @@ export async function salvarNotificacaoMensagem(
 
 /**
  * Restaura as mensagens padrão de uma notificação na tabela public.config_notificacoes_pedidos.
- * Filtra por restaurante_id e tipo_notificacao.
+ * Se existir, define as mensagens personalizadas como NULL.
+ * Se não existir, não é necessário fazer nada pois o padrão já se aplica.
  */
 export async function restaurarNotificacaoPadrao(
   codigo: string,
@@ -1008,14 +1114,8 @@ export async function restaurarNotificacaoPadrao(
   }
 
   const cleanRestauranteId = restauranteId.trim();
-
-  const tiposParaBuscar = [codigo];
-  if (codigo === 'pedido_em_preparacao') tiposParaBuscar.push('em_preparo', 'preparo', 'preparando', 'pedido_preparacao');
-  if (codigo === 'pedido_pronto') tiposParaBuscar.push('pronto', 'pedido_pronto_geral');
-  if (codigo === 'pedido_saiu_entrega') tiposParaBuscar.push('saiu_entrega', 'em_entrega', 'saiu_para_entrega', 'pedido_em_entrega');
-  if (codigo === 'pedido_concluido') tiposParaBuscar.push('concluido', 'entregue', 'finalizado', 'pedido_entregue');
-  if (codigo === 'pedido_cancelado') tiposParaBuscar.push('cancelado');
-  if (codigo === 'avaliacao_automatica') tiposParaBuscar.push('avaliacao', 'mensagem_avaliacao', 'solicitar_avaliacao');
+  const codigoUpper = (codigo || '').trim().toUpperCase();
+  const tiposParaBuscar = getTiposCompativeisNotificacao(codigoUpper);
 
   const { data: rows, error: checkError } = await supabase
     .from('config_notificacoes_pedidos')
@@ -1028,13 +1128,12 @@ export async function restaurarNotificacaoPadrao(
   }
 
   if (!rows || rows.length === 0) {
-    throw new Error(
-      `A configuração da notificação "${codigo}" não foi localizada na tabela config_notificacoes_pedidos para este restaurante.`
-    );
+    // Se o registro não existe no banco, as mensagens padrão já estão ativas por definição
+    return true;
   }
 
   const existingRow = rows[0];
-  const tipoReal = existingRow.tipo_notificacao;
+  const tipoReal = existingRow.tipo_notificacao || codigoUpper;
 
   const resetPayload: Record<string, any> = {
     updated_at: new Date().toISOString(),

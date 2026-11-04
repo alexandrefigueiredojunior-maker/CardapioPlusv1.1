@@ -74,6 +74,9 @@ export const JuninhoView: React.FC<JuninhoViewProps> = ({ restaurante, user }) =
 
   // Controle de visualização de abas nos cards de notificações (delivery/retirada ou solicitacao/agradecimento)
   const [previewCardTabs, setPreviewCardTabs] = useState<Record<string, string>>({
+    PEDIDO_PRONTO: 'delivery',
+    PEDIDO_CONCLUIDO: 'delivery',
+    AVALIACAO_AUTOMATICA: 'solicitacao',
     pedido_pronto: 'delivery',
     pedido_concluido: 'delivery',
     avaliacao_automatica: 'solicitacao',
@@ -370,18 +373,20 @@ export const JuninhoView: React.FC<JuninhoViewProps> = ({ restaurante, user }) =
 
   // Ícone específico para cada notificação de pedido
   const getNotificationIcon = (codigo: string) => {
-    switch (codigo) {
-      case 'pedido_em_preparacao':
+    const c = (codigo || '').toUpperCase();
+    switch (c) {
+      case 'PEDIDO_EM_PREPARACAO':
         return <ChefHat className="w-5 h-5 text-amber-600" />;
-      case 'pedido_pronto':
+      case 'PEDIDO_PRONTO':
         return <Sparkles className="w-5 h-5 text-indigo-600" />;
-      case 'pedido_saiu_entrega':
+      case 'PEDIDO_SAIU_ENTREGA':
         return <Truck className="w-5 h-5 text-orange-600" />;
-      case 'pedido_concluido':
+      case 'PEDIDO_CONCLUIDO':
         return <CheckCircle2 className="w-5 h-5 text-emerald-600" />;
-      case 'pedido_cancelado':
+      case 'PEDIDO_CANCELADO':
         return <XCircle className="w-5 h-5 text-rose-600" />;
-      case 'avaliacao_automatica':
+      case 'AVALIACAO_AUTOMATICA':
+      case 'AVALIACAO':
         return <Star className="w-5 h-5 fill-amber-500 text-amber-500" />;
       default:
         return <Bell className="w-5 h-5 text-stone-600" />;
