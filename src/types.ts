@@ -279,25 +279,22 @@ export interface NotificacaoPedidoConfig {
   id?: string;
   restaurante_id?: string;
   codigo: string;
-  tipo_notificacao?: string;
+  tipo_notificacao: string;
   nome: string;
   descricao: string;
   ativo: boolean;
   suportaModalidades?: boolean;
   exclusivoDelivery?: boolean;
+  isAvaliacao?: boolean;
+  mensagem_delivery?: string | null;
+  mensagem_retirada?: string | null;
+  mensagem_avaliacao?: string | null;
+  mensagem_agradecimento_avaliacao?: string | null;
   mensagem_padrao_delivery?: string;
   mensagem_padrao_retirada?: string;
-  mensagem_personalizada_delivery?: string | null;
-  mensagem_personalizada_retirada?: string | null;
-  isAvaliacao?: boolean;
   mensagem_padrao_solicitacao?: string;
   mensagem_padrao_agradecimento?: string;
-  mensagem_personalizada_solicitacao?: string | null; // mensagem_avaliacao
-  mensagem_personalizada_agradecimento?: string | null; // mensagem_agradecimento_avaliacao
-  mensagem_padrao?: string;
-  mensagem_personalizada?: string | null;
   variaveis?: string[];
-  updated_at?: string;
 }
 
 export type PaperWidthType = '80mm' | '58mm' | 'a4';

@@ -249,11 +249,10 @@ export const JuninhoView: React.FC<JuninhoViewProps> = ({ restaurante, user }) =
   const handleSaveNotificacaoMessage = async (
     codigo: string,
     dados: {
-      mensagem?: string;
-      mensagem_delivery?: string;
-      mensagem_retirada?: string;
-      mensagem_solicitacao?: string;
-      mensagem_agradecimento?: string;
+      mensagem_delivery?: string | null;
+      mensagem_retirada?: string | null;
+      mensagem_avaliacao?: string | null;
+      mensagem_agradecimento_avaliacao?: string | null;
     }
   ): Promise<void> => {
     await salvarNotificacaoMensagem(codigo, dados, restauranteId);
@@ -266,25 +265,15 @@ export const JuninhoView: React.FC<JuninhoViewProps> = ({ restaurante, user }) =
         if (item.isAvaliacao) {
           return {
             ...item,
-            mensagem_personalizada_solicitacao: dados.mensagem_solicitacao ?? item.mensagem_personalizada_solicitacao,
-            mensagem_personalizada_agradecimento: dados.mensagem_agradecimento ?? item.mensagem_personalizada_agradecimento,
-            updated_at: new Date().toISOString(),
-          };
-        }
-
-        if (item.suportaModalidades) {
-          return {
-            ...item,
-            mensagem_personalizada_delivery: dados.mensagem_delivery ?? item.mensagem_personalizada_delivery,
-            mensagem_personalizada_retirada: dados.mensagem_retirada ?? item.mensagem_personalizada_retirada,
-            updated_at: new Date().toISOString(),
+            mensagem_avaliacao: dados.mensagem_avaliacao !== undefined ? dados.mensagem_avaliacao : item.mensagem_avaliacao,
+            mensagem_agradecimento_avaliacao: dados.mensagem_agradecimento_avaliacao !== undefined ? dados.mensagem_agradecimento_avaliacao : item.mensagem_agradecimento_avaliacao,
           };
         }
 
         return {
           ...item,
-          mensagem_personalizada: dados.mensagem ?? item.mensagem_personalizada,
-          updated_at: new Date().toISOString(),
+          mensagem_delivery: dados.mensagem_delivery !== undefined ? dados.mensagem_delivery : item.mensagem_delivery,
+          mensagem_retirada: dados.mensagem_retirada !== undefined ? dados.mensagem_retirada : item.mensagem_retirada,
         };
       })
     );
@@ -298,14 +287,17 @@ export const JuninhoView: React.FC<JuninhoViewProps> = ({ restaurante, user }) =
     setNotificacoes((prev) =>
       prev.map((item) => {
         if (item.codigo !== codigo) return item;
+        if (item.isAvaliacao) {
+          return {
+            ...item,
+            mensagem_avaliacao: item.mensagem_padrao_solicitacao || null,
+            mensagem_agradecimento_avaliacao: item.mensagem_padrao_agradecimento || null,
+          };
+        }
         return {
           ...item,
-          mensagem_personalizada: null,
-          mensagem_personalizada_delivery: null,
-          mensagem_personalizada_retirada: null,
-          mensagem_personalizada_solicitacao: null,
-          mensagem_personalizada_agradecimento: null,
-          updated_at: new Date().toISOString(),
+          mensagem_delivery: item.mensagem_padrao_delivery || null,
+          mensagem_retirada: item.mensagem_padrao_retirada || null,
         };
       })
     );
@@ -565,29 +557,27 @@ export const JuninhoView: React.FC<JuninhoViewProps> = ({ restaurante, user }) =
                   if (notificacao.isAvaliacao) {
                     activeMessageText =
                       currentPreviewTab === 'solicitacao'
-                        ? notificacao.mensagem_personalizada_solicitacao || notificacao.mensagem_padrao_solicitacao || ''
-                        : notificacao.mensagem_personalizada_agradecimento || notificacao.mensagem_padrao_agradecimento || '';
-                  } else if (notificacao.suportaModalidades) {
+                        ? notificacao.mensagem_avaliacao || notificacao.mensagem_padrao_solicitacao || ''
+                        : notificacao.mensagem_agradecimento_avaliacao || notificacao.mensagem_padrao_agradecimento || '';
+                  } else if (notificacao.exclusivoDelivery) {
                     activeMessageText =
-                      currentPreviewTab === 'delivery'
-                        ? notificacao.mensagem_personalizada_delivery || notificacao.mensagem_padrao_delivery || ''
-                        : notificacao.mensagem_personalizada_retirada || notificacao.mensagem_padrao_retirada || '';
+                      notificacao.mensagem_delivery || notificacao.mensagem_padrao_delivery || '';
                   } else {
                     activeMessageText =
-                      notificacao.mensagem_personalizada || notificacao.mensagem_padrao || '';
+                      currentPreviewTab === 'delivery'
+                        ? notificacao.mensagem_delivery || notificacao.mensagem_padrao_delivery || ''
+                        : notificacao.mensagem_retirada || notificacao.mensagem_padrao_retirada || '';
                   }
 
                   const isCustomized = notificacao.isAvaliacao
                     ? Boolean(
-                        notificacao.mensagem_personalizada_solicitacao ||
-                          notificacao.mensagem_personalizada_agradecimento
+                        (notificacao.mensagem_avaliacao && notificacao.mensagem_avaliacao !== notificacao.mensagem_padrao_solicitacao) ||
+                        (notificacao.mensagem_agradecimento_avaliacao && notificacao.mensagem_agradecimento_avaliacao !== notificacao.mensagem_padrao_agradecimento)
                       )
-                    : notificacao.suportaModalidades
-                    ? Boolean(
-                        notificacao.mensagem_personalizada_delivery ||
-                          notificacao.mensagem_personalizada_retirada
-                      )
-                    : Boolean(notificacao.mensagem_personalizada);
+                    : Boolean(
+                        (notificacao.mensagem_delivery && notificacao.mensagem_delivery !== notificacao.mensagem_padrao_delivery) ||
+                        (notificacao.mensagem_retirada && notificacao.mensagem_retirada !== notificacao.mensagem_padrao_retirada)
+                      );
 
                   return (
                     <div
@@ -725,13 +715,13 @@ export const JuninhoView: React.FC<JuninhoViewProps> = ({ restaurante, user }) =
                             <span>
                               {notificacao.isAvaliacao
                                 ? currentPreviewTab === 'solicitacao'
-                                  ? 'Mensagem de Solicitação'
-                                  : 'Mensagem de Agradecimento'
-                                : notificacao.suportaModalidades
-                                ? currentPreviewTab === 'delivery'
-                                  ? 'Mensagem Delivery'
-                                  : 'Mensagem Retirada'
-                                : 'Mensagem do WhatsApp'}
+                                  ? 'Solicitação (mensagem_avaliacao)'
+                                  : 'Agradecimento (mensagem_agradecimento_avaliacao)'
+                                : notificacao.exclusivoDelivery
+                                ? 'Delivery (mensagem_delivery)'
+                                : currentPreviewTab === 'delivery'
+                                ? 'Delivery (mensagem_delivery)'
+                                : 'Retirada (mensagem_retirada)'}
                             </span>
                             {isCustomized ? (
                               <span className="text-amber-600 font-bold">Personalizada</span>

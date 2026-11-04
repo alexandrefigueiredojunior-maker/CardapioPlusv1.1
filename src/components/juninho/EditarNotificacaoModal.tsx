@@ -27,11 +27,10 @@ interface EditarNotificacaoModalProps {
   onSave: (
     codigo: string,
     dados: {
-      mensagem?: string;
-      mensagem_delivery?: string;
-      mensagem_retirada?: string;
-      mensagem_solicitacao?: string;
-      mensagem_agradecimento?: string;
+      mensagem_delivery?: string | null;
+      mensagem_retirada?: string | null;
+      mensagem_avaliacao?: string | null;
+      mensagem_agradecimento_avaliacao?: string | null;
     }
   ) => Promise<void>;
   onRestoreDefault: (codigo: string) => Promise<void>;
@@ -46,11 +45,10 @@ export const EditarNotificacaoModal: React.FC<EditarNotificacaoModalProps> = ({
   onRestoreDefault,
   restaurantName = 'Life Food',
 }) => {
-  // Estado das mensagens
-  const [mensagemSimples, setMensagemSimples] = useState<string>('');
+  // Estado das mensagens (utilizando os campos reais da tabela config_notificacoes_pedidos)
   const [mensagemDelivery, setMensagemDelivery] = useState<string>('');
   const [mensagemRetirada, setMensagemRetirada] = useState<string>('');
-  const [mensagemSolicitacao, setMensagemSolicitacao] = useState<string>('');
+  const [mensagemAvaliacao, setMensagemAvaliacao] = useState<string>('');
   const [mensagemAgradecimento, setMensagemAgradecimento] = useState<string>('');
 
   // Sub-abas internas de edição
@@ -72,25 +70,26 @@ export const EditarNotificacaoModal: React.FC<EditarNotificacaoModalProps> = ({
       setSaveSuccess(false);
 
       if (notificacao.isAvaliacao) {
-        setMensagemSolicitacao(
-          notificacao.mensagem_personalizada_solicitacao ?? notificacao.mensagem_padrao_solicitacao ?? ''
+        setMensagemAvaliacao(
+          notificacao.mensagem_avaliacao ?? notificacao.mensagem_padrao_solicitacao ?? ''
         );
         setMensagemAgradecimento(
-          notificacao.mensagem_personalizada_agradecimento ?? notificacao.mensagem_padrao_agradecimento ?? ''
+          notificacao.mensagem_agradecimento_avaliacao ?? notificacao.mensagem_padrao_agradecimento ?? ''
         );
         setActiveAvaliacaoTab('solicitacao');
-      } else if (notificacao.suportaModalidades) {
+      } else if (notificacao.exclusivoDelivery) {
         setMensagemDelivery(
-          notificacao.mensagem_personalizada_delivery ?? notificacao.mensagem_padrao_delivery ?? ''
-        );
-        setMensagemRetirada(
-          notificacao.mensagem_personalizada_retirada ?? notificacao.mensagem_padrao_retirada ?? ''
+          notificacao.mensagem_delivery ?? notificacao.mensagem_padrao_delivery ?? ''
         );
         setActiveModalidade('delivery');
       } else {
-        setMensagemSimples(
-          notificacao.mensagem_personalizada ?? notificacao.mensagem_padrao ?? ''
+        setMensagemDelivery(
+          notificacao.mensagem_delivery ?? notificacao.mensagem_padrao_delivery ?? ''
         );
+        setMensagemRetirada(
+          notificacao.mensagem_retirada ?? notificacao.mensagem_padrao_retirada ?? ''
+        );
+        setActiveModalidade('delivery');
       }
     }
   }, [notificacao, isOpen]);
@@ -100,24 +99,24 @@ export const EditarNotificacaoModal: React.FC<EditarNotificacaoModalProps> = ({
   // Determina qual texto está ativo na tela de edição
   const getActiveText = (): string => {
     if (notificacao.isAvaliacao) {
-      return activeAvaliacaoTab === 'solicitacao' ? mensagemSolicitacao : mensagemAgradecimento;
+      return activeAvaliacaoTab === 'solicitacao' ? mensagemAvaliacao : mensagemAgradecimento;
     }
-    if (notificacao.suportaModalidades) {
-      return activeModalidade === 'delivery' ? mensagemDelivery : mensagemRetirada;
+    if (notificacao.exclusivoDelivery) {
+      return mensagemDelivery;
     }
-    return mensagemSimples;
+    return activeModalidade === 'delivery' ? mensagemDelivery : mensagemRetirada;
   };
 
   // Atualiza o texto do campo ativo
   const setActiveText = (newVal: string) => {
     if (notificacao.isAvaliacao) {
-      if (activeAvaliacaoTab === 'solicitacao') setMensagemSolicitacao(newVal);
+      if (activeAvaliacaoTab === 'solicitacao') setMensagemAvaliacao(newVal);
       else setMensagemAgradecimento(newVal);
-    } else if (notificacao.suportaModalidades) {
+    } else if (notificacao.exclusivoDelivery) {
+      setMensagemDelivery(newVal);
+    } else {
       if (activeModalidade === 'delivery') setMensagemDelivery(newVal);
       else setMensagemRetirada(newVal);
-    } else {
-      setMensagemSimples(newVal);
     }
   };
 
@@ -153,17 +152,17 @@ export const EditarNotificacaoModal: React.FC<EditarNotificacaoModalProps> = ({
     try {
       if (notificacao.isAvaliacao) {
         await onSave(notificacao.codigo, {
-          mensagem_solicitacao: mensagemSolicitacao,
-          mensagem_agradecimento: mensagemAgradecimento,
+          mensagem_avaliacao: mensagemAvaliacao,
+          mensagem_agradecimento_avaliacao: mensagemAgradecimento,
         });
-      } else if (notificacao.suportaModalidades) {
+      } else if (notificacao.exclusivoDelivery) {
         await onSave(notificacao.codigo, {
           mensagem_delivery: mensagemDelivery,
-          mensagem_retirada: mensagemRetirada,
         });
       } else {
         await onSave(notificacao.codigo, {
-          mensagem: mensagemSimples,
+          mensagem_delivery: mensagemDelivery,
+          mensagem_retirada: mensagemRetirada,
         });
       }
 
@@ -188,13 +187,13 @@ export const EditarNotificacaoModal: React.FC<EditarNotificacaoModalProps> = ({
       await onRestoreDefault(notificacao.codigo);
 
       if (notificacao.isAvaliacao) {
-        setMensagemSolicitacao(notificacao.mensagem_padrao_solicitacao || '');
+        setMensagemAvaliacao(notificacao.mensagem_padrao_solicitacao || '');
         setMensagemAgradecimento(notificacao.mensagem_padrao_agradecimento || '');
-      } else if (notificacao.suportaModalidades) {
+      } else if (notificacao.exclusivoDelivery) {
+        setMensagemDelivery(notificacao.mensagem_padrao_delivery || '');
+      } else {
         setMensagemDelivery(notificacao.mensagem_padrao_delivery || '');
         setMensagemRetirada(notificacao.mensagem_padrao_retirada || '');
-      } else {
-        setMensagemSimples(notificacao.mensagem_padrao || '');
       }
 
       setSaveSuccess(true);
