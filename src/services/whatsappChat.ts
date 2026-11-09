@@ -2,24 +2,137 @@ import { supabase } from '../lib/supabase';
 import { ConversaWhatsApp, MensagemWhatsApp, ModoAtendimentoWhatsApp } from '../types';
 
 /**
- * Busca a lista de conversas do restaurante autenticado ordenadas pela mais recente.
+ * Extrai o timestamp numérico da atividade mais recente da conversa
+ * Prioriza estritamente a data da última mensagem (ultima_mensagem_em)
+ */
+export function getConversaActivityTimestamp(conversa: Partial<ConversaWhatsApp>): number {
+  const dates = [
+    conversa.ultima_mensagem_em,
+    conversa.updated_at,
+    conversa.created_at,
+  ];
+
+  for (const d of dates) {
+    if (d) {
+      const ms = new Date(d).getTime();
+      if (!isNaN(ms) && ms > 0) return ms;
+    }
+  }
+  return 0;
+}
+
+/**
+ * Ordena a lista de conversas pela data da última mensagem (mais recente no topo)
+ */
+export function sortConversasByLatestMessage<T extends Partial<ConversaWhatsApp>>(conversasList: T[]): T[] {
+  return [...conversasList].sort((a, b) => {
+    const timeA = getConversaActivityTimestamp(a);
+    const timeB = getConversaActivityTimestamp(b);
+    return timeB - timeA; // Maior timestamp primeiro (ordem decrescente)
+  });
+}
+
+/**
+ * Busca a lista de conversas do restaurante autenticado.
+ * Reconstrói a ordem correta a partir das mensagens existentes, utilizando a maior data
+ * created_at das mensagens de cada conversa como referência real de atividade.
  */
 export async function fetchConversasWhatsApp(restauranteId: string): Promise<ConversaWhatsApp[]> {
   if (!restauranteId) return [];
 
   try {
-    const { data, error } = await supabase
+    // 1. Busca todas as conversas pertencentes ao restaurante
+    const { data: conversas, error } = await supabase
       .from('conversas_whatsapp')
       .select('*')
-      .eq('restaurante_id', restauranteId)
-      .order('updated_at', { ascending: false });
+      .eq('restaurante_id', restauranteId);
 
     if (error) {
       console.warn('[WhatsAppChat] Erro ao buscar conversas:', error.message);
       return [];
     }
 
-    return (data || []) as ConversaWhatsApp[];
+    if (!conversas || conversas.length === 0) {
+      return [];
+    }
+
+    // 2. Busca as mensagens mais recentes para descobrir a real atividade de cada conversa
+    const conversaIds = conversas.map((c) => c.id);
+    const latestMsgMap = new Map<string, { conteudo: string; created_at: string }>();
+
+    try {
+      const { data: ultimasMensagens } = await supabase
+        .from('mensagens_whatsapp')
+        .select('conversa_id, conteudo, created_at')
+        .in('conversa_id', conversaIds)
+        .order('created_at', { ascending: false });
+
+      if (ultimasMensagens && ultimasMensagens.length > 0) {
+        for (const msg of ultimasMensagens) {
+          if (msg.conversa_id && !latestMsgMap.has(msg.conversa_id)) {
+            latestMsgMap.set(msg.conversa_id, {
+              conteudo: msg.conteudo,
+              created_at: msg.created_at,
+            });
+          }
+        }
+      }
+    } catch (msgErr) {
+      console.warn('[WhatsAppChat] Aviso ao buscar mensagens recentes das conversas:', msgErr);
+    }
+
+    // 3. Reconstrói a atividade e última mensagem real de cada conversa
+    const conversasComAtividade: ConversaWhatsApp[] = conversas.map((conversa) => {
+      const latestMsg = latestMsgMap.get(conversa.id);
+
+      // Descobre a maior data real entre mensagens, ultima_mensagem_em, updated_at e created_at
+      const candidateDates = [
+        latestMsg?.created_at,
+        conversa.ultima_mensagem_em,
+        conversa.updated_at,
+        conversa.created_at,
+      ].filter(Boolean) as string[];
+
+      let maxDate = conversa.created_at;
+      let maxTime = new Date(conversa.created_at).getTime() || 0;
+      for (const cd of candidateDates) {
+        const t = new Date(cd).getTime();
+        if (t > maxTime) {
+          maxTime = t;
+          maxDate = cd;
+        }
+      }
+
+      const realUltimaMsg = latestMsg?.conteudo || conversa.ultima_mensagem || null;
+
+      // Sincroniza em background no Supabase caso os campos de atividade estejam desatualizados
+      if (
+        latestMsg &&
+        (conversa.ultima_mensagem !== realUltimaMsg ||
+         conversa.ultima_mensagem_em !== maxDate)
+      ) {
+        Promise.resolve(
+          supabase
+            .from('conversas_whatsapp')
+            .update({
+              ultima_mensagem: realUltimaMsg,
+              ultima_mensagem_em: maxDate,
+              updated_at: maxDate,
+            })
+            .eq('id', conversa.id)
+        ).catch(() => {});
+      }
+
+      return {
+        ...conversa,
+        ultima_mensagem: realUltimaMsg,
+        ultima_mensagem_em: maxDate,
+        updated_at: maxDate,
+      };
+    });
+
+    // 4. Retorna a lista estritamente ordenada pela data da última mensagem
+    return sortConversasByLatestMessage(conversasComAtividade);
   } catch (err) {
     console.error('[WhatsAppChat] Exceção ao buscar conversas:', err);
     return [];
@@ -219,6 +332,21 @@ export async function enviarMensagemWhatsApp(params: {
         }
       }
 
+      // Atualiza conversas_whatsapp de forma confiável no Supabase
+      const nowIso = messageRecord?.created_at || new Date().toISOString();
+      try {
+        await supabase
+          .from('conversas_whatsapp')
+          .update({
+            ultima_mensagem: trimmedText,
+            ultima_mensagem_em: nowIso,
+            updated_at: nowIso,
+          })
+          .eq('id', conversaId);
+      } catch (e) {
+        console.warn('[WhatsAppChat] Aviso ao atualizar conversa pós-envio:', e);
+      }
+
       return { success: true, message: messageRecord };
     }
 
@@ -255,6 +383,19 @@ export async function enviarMensagemWhatsApp(params: {
     if (resp.ok) {
       const respJson = await resp.json();
       if (respJson.success) {
+        const nowIso = respJson.message?.created_at || new Date().toISOString();
+        try {
+          await supabase
+            .from('conversas_whatsapp')
+            .update({
+              ultima_mensagem: trimmedText,
+              ultima_mensagem_em: nowIso,
+              updated_at: nowIso,
+            })
+            .eq('id', conversaId);
+        } catch (e) {
+          console.warn('[WhatsAppChat] Aviso ao atualizar conversa pós-envio fallback:', e);
+        }
         return { success: true, message: respJson.message };
       }
       return { success: false, error: respJson.error || 'Erro no processamento do envio.' };

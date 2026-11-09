@@ -555,6 +555,7 @@ export interface ConversaWhatsApp {
   nome_cliente: string;
   telefone_cliente: string;
   ultima_mensagem?: string | null;
+  ultima_mensagem_em?: string | null;
   mensagens_nao_lidas: number;
   modo_atendimento: ModoAtendimentoWhatsApp;
   status: StatusConversaWhatsApp;

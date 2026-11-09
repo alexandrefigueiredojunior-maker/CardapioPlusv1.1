@@ -35,6 +35,7 @@ import {
   atualizarStatusConversa,
   enviarMensagemWhatsApp,
   whatsAppSoundManager,
+  sortConversasByLatestMessage,
 } from '../../services/whatsappChat';
 import { checkDapiStatus, subscribeToDapiStatus, DapiConnectionState } from '../../services/dapi';
 import { WhatsAppView } from './WhatsAppView';
@@ -302,7 +303,7 @@ export const WhatsAppChatView: React.FC<WhatsAppChatViewProps> = ({ user }) => {
             const nova = payload.new as ConversaWhatsApp;
             setConversas((prev) => {
               if (prev.some((c) => c.id === nova.id)) return prev;
-              return [nova, ...prev];
+              return sortConversasByLatestMessage([nova, ...prev]);
             });
 
             // Dispara alerta se entrar aguardando atendente
@@ -311,9 +312,10 @@ export const WhatsAppChatView: React.FC<WhatsAppChatViewProps> = ({ user }) => {
             }
           } else if (payload.eventType === 'UPDATE') {
             const atualizada = payload.new as ConversaWhatsApp;
-            setConversas((prev) =>
-              prev.map((c) => (c.id === atualizada.id ? { ...c, ...atualizada } : c))
-            );
+            setConversas((prev) => {
+              const updated = prev.map((c) => (c.id === atualizada.id ? { ...c, ...atualizada } : c));
+              return sortConversasByLatestMessage(updated);
+            });
 
             // Dispara alerta se entrar em aguardando_atendente
             if (atualizada.status === 'aguardando_atendente' && soundEnabled) {
@@ -373,31 +375,77 @@ export const WhatsAppChatView: React.FC<WhatsAppChatViewProps> = ({ user }) => {
   }, [selectedConversaId]);
 
   /**
-   * 4. Supabase Realtime para a tabela `mensagens_whatsapp` da conversa selecionada
+   * 4. Supabase Realtime para a tabela `mensagens_whatsapp`
+   * Monitora novas mensagens recebidas ou enviadas em qualquer conversa.
+   * Reordena a lista imediatamente pela data da mensagem e atualiza a prévia.
    */
   useEffect(() => {
-    if (!selectedConversaId) return;
+    if (!restauranteId) return;
 
     const channel = supabase
-      .channel(`mensagens_whatsapp_${selectedConversaId}`)
+      .channel(`mensagens_whatsapp_realtime_${restauranteId}`)
       .on(
         'postgres_changes',
         {
           event: 'INSERT',
           schema: 'public',
           table: 'mensagens_whatsapp',
-          filter: `conversa_id=eq.${selectedConversaId}`,
         },
         (payload) => {
           const novaMsg = payload.new as MensagemWhatsApp;
-          setMensagens((prev) => {
-            if (prev.some((m) => m.id === novaMsg.id)) return prev;
-            return [...prev, novaMsg];
-          });
-          setTimeout(() => scrollToBottom(true), 60);
+          if (!novaMsg || !novaMsg.conversa_id) return;
 
-          // Ao receber nova mensagem enquanto a conversa está aberta, zera lidas
-          marcarConversaComoLida(selectedConversaId);
+          const msgTime = novaMsg.created_at || new Date().toISOString();
+
+          // Se pertencer à conversa atualmente aberta, adiciona na lista de mensagens
+          if (novaMsg.conversa_id === selectedConversaId) {
+            setMensagens((prev) => {
+              if (prev.some((m) => m.id === novaMsg.id)) return prev;
+              return [...prev, novaMsg];
+            });
+            setTimeout(() => scrollToBottom(true), 60);
+
+            // Zera contagem de não lidas para a conversa aberta
+            marcarConversaComoLida(selectedConversaId);
+          }
+
+          // Atualiza a conversa correspondente na lista e reordena imediatamente para o topo
+          setConversas((prev) => {
+            const existe = prev.some((c) => c.id === novaMsg.conversa_id);
+            if (!existe) {
+              loadConversas();
+              return prev;
+            }
+
+            const updatedList = prev.map((c) => {
+              if (c.id === novaMsg.conversa_id) {
+                const isSelected = c.id === selectedConversaId;
+                const unreadIncrement = !isSelected && novaMsg.remetente === 'cliente' ? 1 : 0;
+                return {
+                  ...c,
+                  ultima_mensagem: novaMsg.conteudo,
+                  ultima_mensagem_em: msgTime,
+                  updated_at: msgTime,
+                  mensagens_nao_lidas: (c.mensagens_nao_lidas || 0) + unreadIncrement,
+                };
+              }
+              return c;
+            });
+
+            return sortConversasByLatestMessage(updatedList);
+          });
+
+          // Atualiza também no Supabase para manter o banco sincronizado
+          Promise.resolve(
+            supabase
+              .from('conversas_whatsapp')
+              .update({
+                ultima_mensagem: novaMsg.conteudo,
+                ultima_mensagem_em: msgTime,
+                updated_at: msgTime,
+              })
+              .eq('id', novaMsg.conversa_id)
+          ).catch(() => {});
         }
       )
       .subscribe();
@@ -405,7 +453,7 @@ export const WhatsAppChatView: React.FC<WhatsAppChatViewProps> = ({ user }) => {
     return () => {
       supabase.removeChannel(channel);
     };
-  }, [selectedConversaId]);
+  }, [restauranteId, selectedConversaId, loadConversas]);
 
   /**
    * 5. Envio de mensagem pelo atendente via Edge Function DAPI-SEND-MESSAGE
@@ -427,16 +475,12 @@ export const WhatsAppChatView: React.FC<WhatsAppChatViewProps> = ({ user }) => {
       });
 
       if (!res.success) {
-        // Se ocorrer um erro, mantém o texto no campo e exibe a mensagem de erro
         setSendError(res.error || 'Falha ao enviar mensagem pelo WhatsApp.');
         return;
       }
 
-      // Se o envio for confirmado, limpa o campo de digitação
       setInputTexto('');
 
-      // Atualiza o histórico utilizando os dados do Supabase, sem criar mensagens fictícias
-      // Evita duplicar mensagens quando o Realtime receber a confirmação do envio
       if (res.message) {
         const msgReal = res.message;
         setMensagens((prev) => {
@@ -445,14 +489,21 @@ export const WhatsAppChatView: React.FC<WhatsAppChatViewProps> = ({ user }) => {
         });
       }
 
-      // Atualiza o preview na lista de conversas
-      setConversas((prev) =>
-        prev.map((c) =>
+      // Atualiza o preview e a data da última mensagem, reordenando a lista imediatamente para o topo
+      const nowIso = res.message?.created_at || new Date().toISOString();
+      setConversas((prev) => {
+        const updated = prev.map((c) =>
           c.id === selectedConversa.id
-            ? { ...c, ultima_mensagem: texto, updated_at: new Date().toISOString() }
+            ? {
+                ...c,
+                ultima_mensagem: texto,
+                ultima_mensagem_em: nowIso,
+                updated_at: nowIso,
+              }
             : c
-        )
-      );
+        );
+        return sortConversasByLatestMessage(updated);
+      });
 
       setTimeout(() => scrollToBottom(true), 60);
     } catch (err: any) {
@@ -547,9 +598,9 @@ export const WhatsAppChatView: React.FC<WhatsAppChatViewProps> = ({ user }) => {
     }
   };
 
-  // Filtragem das conversas
+  // Filtragem das conversas com ordenação estrita pela data da última mensagem
   const conversasFiltradas = useMemo(() => {
-    return conversas.filter((c) => {
+    const filtradas = conversas.filter((c) => {
       // Filtro de aba
       if (filterMode === 'aguardando' && c.status !== 'aguardando_atendente') return false;
       if (filterMode === 'manual' && c.modo_atendimento !== 'manual') return false;
@@ -563,6 +614,8 @@ export const WhatsAppChatView: React.FC<WhatsAppChatViewProps> = ({ user }) => {
       const matchMsg = (c.ultima_mensagem || '').toLowerCase().includes(term);
       return matchNome || matchTel || matchMsg;
     });
+
+    return sortConversasByLatestMessage(filtradas);
   }, [conversas, filterMode, searchTerm]);
 
   // Contadores
@@ -918,7 +971,7 @@ export const WhatsAppChatView: React.FC<WhatsAppChatViewProps> = ({ user }) => {
                             {conversa.nome_cliente || 'Cliente WhatsApp'}
                           </h4>
                           <span className="text-[10px] text-stone-400 font-medium whitespace-nowrap">
-                            {formatListTimestamp(conversa.updated_at || conversa.created_at)}
+                            {formatListTimestamp(conversa.ultima_mensagem_em || conversa.updated_at || conversa.created_at)}
                           </span>
                         </div>
 

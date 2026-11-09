@@ -1231,13 +1231,15 @@ export async function executeSendMessageInternal(params: {
     }
   }
 
-  // 4. Atualiza conversas_whatsapp (ultima_mensagem, updated_at)
+  // 4. Atualiza conversas_whatsapp (ultima_mensagem, ultima_mensagem_em, updated_at)
   try {
+    const nowIso = new Date().toISOString();
     await supabaseClient
       .from('conversas_whatsapp')
       .update({
         ultima_mensagem: texto,
-        updated_at: new Date().toISOString(),
+        ultima_mensagem_em: nowIso,
+        updated_at: nowIso,
       })
       .eq('id', conversa_id);
   } catch (updateErr) {
