@@ -22,6 +22,7 @@ import {
   WifiOff,
   Radio,
   ExternalLink,
+  Loader2,
 } from 'lucide-react';
 import { RestaurantUser, ConversaWhatsApp, MensagemWhatsApp, ModoAtendimentoWhatsApp } from '../../types';
 import { useRestaurant } from '../../context/RestaurantContext';
@@ -35,6 +36,7 @@ import {
   enviarMensagemWhatsApp,
   whatsAppSoundManager,
 } from '../../services/whatsappChat';
+import { checkDapiStatus, subscribeToDapiStatus, DapiConnectionState } from '../../services/dapi';
 import { WhatsAppView } from './WhatsAppView';
 
 interface WhatsAppChatViewProps {
@@ -42,8 +44,10 @@ interface WhatsAppChatViewProps {
 }
 
 export const WhatsAppChatView: React.FC<WhatsAppChatViewProps> = ({ user }) => {
-  const { restaurante } = useRestaurant();
+  const { restaurante, updateRestaurante } = useRestaurant();
   const restauranteId = restaurante?.id || user.restauranteId;
+  const restauranteRef = useRef(restaurante);
+  restauranteRef.current = restaurante;
 
   // Estados de Dados
   const [conversas, setConversas] = useState<ConversaWhatsApp[]>([]);
@@ -69,10 +73,167 @@ export const WhatsAppChatView: React.FC<WhatsAppChatViewProps> = ({ user }) => {
   // Alerta sonoro ativado/desativado
   const [soundEnabled, setSoundEnabled] = useState(true);
 
-  // Status da conexão do restaurante
-  const connectionStatus = (restaurante?.dapi_status || user.dapi_status || '').toLowerCase();
-  const isConnected = connectionStatus === 'connected';
-  const isExpired = connectionStatus === 'expired' || connectionStatus === 'token_expired';
+  // =========================================================================
+  // STATUS DINÂMICO DA CONEXÃO D-API
+  // Sincronização automática a cada 10s e Supabase Realtime
+  // =========================================================================
+  const [connectionState, setConnectionState] = useState<DapiConnectionState>(() => {
+    const raw = (restaurante?.dapi_status || user.dapi_status || '').toLowerCase();
+    if (raw === 'connected') return 'connected';
+    if (raw === 'expired' || raw === 'token_expired') return 'expired';
+    if (raw === 'connecting') return 'connecting';
+    return 'disconnected';
+  });
+  const [isCheckingConnection, setIsCheckingConnection] = useState<boolean>(false);
+  const [lastConnectionCheckTime, setLastConnectionCheckTime] = useState<string | null>(null);
+
+  const isConnected = connectionState === 'connected';
+  const isExpired = connectionState === 'expired';
+  const isConnecting = connectionState === 'connecting';
+
+  // Guardas de concorrência e ciclo de vida
+  const isCheckingRef = useRef<boolean>(false);
+  const isMountedRef = useRef<boolean>(true);
+
+  /**
+   * Consulta o estado real da sessão na D-API e atualiza imediatamente a interface e o banco.
+   * Evita requisições simultâneas utilizando isCheckingRef.
+   */
+  const checkConnection = useCallback(
+    async (isManual = false) => {
+      if (!restauranteId) return;
+      if (isCheckingRef.current) return;
+      isCheckingRef.current = true;
+
+      if (isManual) {
+        setIsCheckingConnection(true);
+      }
+
+      try {
+        const currentRest = restauranteRef.current;
+        const res = await checkDapiStatus(restauranteId, currentRest?.dapi_session_id);
+
+        if (!isMountedRef.current) return;
+        setLastConnectionCheckTime(new Date().toLocaleTimeString('pt-BR'));
+
+        let resolvedState: DapiConnectionState = 'disconnected';
+        if (res.status === 'connected' || res.connected) {
+          resolvedState = 'connected';
+        } else if (res.isExpired || res.status === 'expired') {
+          resolvedState = 'expired';
+        } else if (res.status === 'connecting') {
+          resolvedState = 'connecting';
+        } else if (res.status === 'qrcode') {
+          resolvedState = 'qrcode';
+        } else if (res.status === 'error') {
+          resolvedState = 'error';
+        } else {
+          resolvedState = 'disconnected';
+        }
+
+        setConnectionState(resolvedState);
+
+        // Se o restaurante no contexto possuir status divergente, atualiza
+        if (currentRest && currentRest.dapi_status !== resolvedState) {
+          updateRestaurante({
+            ...currentRest,
+            dapi_status: resolvedState,
+          });
+        }
+      } catch (err) {
+        console.warn('[WhatsAppChatView] Falha ao verificar status da conexão D-API:', err);
+      } finally {
+        isCheckingRef.current = false;
+        if (isMountedRef.current) {
+          setIsCheckingConnection(false);
+        }
+      }
+    },
+    [restauranteId, updateRestaurante]
+  );
+
+  /**
+   * Monitora em tempo real a coluna dapi_status da tabela restaurantes via Supabase Realtime
+   */
+  useEffect(() => {
+    if (!restauranteId) return;
+
+    const unsubscribe = subscribeToDapiStatus(restauranteId, (newStatus, updatedRow) => {
+      if (!isMountedRef.current) return;
+      const normalized = (newStatus || '').toLowerCase();
+      const currentRest = restauranteRef.current;
+
+      let resolvedState: DapiConnectionState = 'disconnected';
+      if (normalized === 'connected') {
+        resolvedState = 'connected';
+      } else if (normalized === 'expired' || normalized === 'token_expired') {
+        resolvedState = 'expired';
+      } else if (normalized === 'connecting') {
+        resolvedState = 'connecting';
+      } else if (normalized === 'qrcode') {
+        resolvedState = 'qrcode';
+      } else {
+        resolvedState = 'disconnected';
+      }
+
+      setConnectionState(resolvedState);
+
+      if (currentRest && currentRest.dapi_status !== resolvedState) {
+        updateRestaurante({
+          ...currentRest,
+          dapi_status: resolvedState,
+          ...(updatedRow || {}),
+        });
+      }
+    });
+
+    return () => {
+      unsubscribe();
+    };
+  }, [restauranteId, updateRestaurante]);
+
+  /**
+   * Polling automático a cada 10 segundos enquanto a tela WhatsApp estiver montada.
+   * Não consome requisições desnecessárias quando a aba do navegador estiver oculta.
+   */
+  useEffect(() => {
+    isMountedRef.current = true;
+    if (!restauranteId) return;
+
+    // Checagem imediata ao montar
+    checkConnection(false);
+
+    // Intervalo de 10 segundos
+    const timer = setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') {
+        return;
+      }
+      checkConnection(false);
+    }, 10000);
+
+    // Ao voltar para a aba do navegador, revalida imediatamente
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        checkConnection(false);
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
+    return () => {
+      isMountedRef.current = false;
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, [restauranteId, checkConnection]);
+
+  // Sincroniza estado caso o restaurante no contexto seja alterado externamente
+  useEffect(() => {
+    const raw = (restaurante?.dapi_status || user.dapi_status || '').toLowerCase();
+    if (raw === 'connected') setConnectionState('connected');
+    else if (raw === 'expired' || raw === 'token_expired') setConnectionState('expired');
+    else if (raw === 'connecting') setConnectionState('connecting');
+    else if (raw === 'disconnected' || raw === 'logged_out' || raw === 'desconectado') setConnectionState('disconnected');
+  }, [restaurante?.dapi_status, user.dapi_status]);
 
   // Referência para auto-scroll das mensagens
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
@@ -519,24 +680,63 @@ export const WhatsAppChatView: React.FC<WhatsAppChatViewProps> = ({ user }) => {
             <span className="hidden md:inline">{soundEnabled ? 'Som Ativo' : 'Mudo'}</span>
           </button>
 
-          {/* Badge de Conexão */}
+          {/* Indicadores de Conexão D-API: Conectado, Desconectado, Token Expirado, Reconectando / Verificando */}
           {isConnected ? (
-            <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-50 text-emerald-800 border border-emerald-200 shadow-2xs">
+            <span
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-50 text-emerald-800 border border-emerald-200 shadow-2xs transition-all"
+              title={lastConnectionCheckTime ? `Conectado à D-API (Verificado às ${lastConnectionCheckTime})` : 'Conectado à D-API'}
+            >
               <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
               <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
               <span className="hidden sm:inline">Conectado à D-API</span>
+              <span className="sm:hidden">Conectado</span>
             </span>
           ) : isExpired ? (
-            <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold bg-amber-50 text-amber-900 border border-amber-300 shadow-2xs animate-pulse">
+            <span
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold bg-amber-50 text-amber-900 border border-amber-300 shadow-2xs animate-pulse transition-all"
+              title="Token expirado. Clique em Gerenciar Conexão para renovar o pareamento."
+            >
               <AlertTriangle className="w-3.5 h-3.5 text-amber-600" />
               <span>Token Expirado</span>
             </span>
+          ) : isConnecting ? (
+            <span
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-sky-50 text-sky-800 border border-sky-200 shadow-2xs transition-all"
+              title="Reconectando sessão com a D-API..."
+            >
+              <Loader2 className="w-3.5 h-3.5 text-sky-600 animate-spin" />
+              <span className="hidden sm:inline">Reconectando WhatsApp...</span>
+              <span className="sm:hidden">Reconectando...</span>
+            </span>
+          ) : isCheckingConnection ? (
+            <span
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-blue-50 text-blue-800 border border-blue-200 shadow-2xs transition-all"
+              title="Verificando status de conexão na D-API..."
+            >
+              <Loader2 className="w-3.5 h-3.5 text-blue-600 animate-spin" />
+              <span className="hidden sm:inline">Verificando conexão...</span>
+              <span className="sm:hidden">Verificando...</span>
+            </span>
           ) : (
-            <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-stone-100 text-stone-600 border border-stone-200">
+            <span
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-stone-100 text-stone-600 border border-stone-200 transition-all"
+              title={lastConnectionCheckTime ? `Desconectado (Verificado às ${lastConnectionCheckTime})` : 'WhatsApp Desconectado'}
+            >
               <WifiOff className="w-3.5 h-3.5 text-stone-400" />
               <span>Desconectado</span>
             </span>
           )}
+
+          {/* Botão de Verificação Manual do Status */}
+          <button
+            type="button"
+            onClick={() => checkConnection(true)}
+            disabled={isCheckingConnection}
+            title={lastConnectionCheckTime ? `Verificar status da D-API agora (Última checagem: ${lastConnectionCheckTime})` : 'Verificar status da D-API agora'}
+            className="p-1.5 rounded-lg border border-stone-200 bg-white hover:bg-stone-50 text-stone-600 hover:text-stone-900 transition cursor-pointer disabled:opacity-50 flex items-center justify-center shadow-2xs"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${isCheckingConnection ? 'animate-spin text-emerald-600' : ''}`} />
+          </button>
 
           {/* Abrir Modal de QR Code / Conexão */}
           <button
@@ -1173,7 +1373,10 @@ export const WhatsAppChatView: React.FC<WhatsAppChatViewProps> = ({ user }) => {
               </div>
               <button
                 type="button"
-                onClick={() => setIsConnectionModalOpen(false)}
+                onClick={() => {
+                  setIsConnectionModalOpen(false);
+                  checkConnection(true);
+                }}
                 className="w-8 h-8 rounded-full bg-stone-100 hover:bg-stone-200 flex items-center justify-center text-stone-600 transition cursor-pointer"
               >
                 ✕

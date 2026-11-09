@@ -76,9 +76,10 @@ export const WhatsAppView: React.FC<WhatsAppViewProps> = ({ user }) => {
   const expiryTimerRef = useRef<NodeJS.Timeout | null>(null);
   const isRefreshingQrRef = useRef(false);
 
-  // Referência para timer de polling
+  // Referência para timer de polling e controle de concorrência
   const pollTimerRef = useRef<NodeJS.Timeout | null>(null);
   const isMountedRef = useRef(true);
+  const isCheckingRef = useRef(false);
 
   // Limpa timers na desmontagem
   useEffect(() => {
@@ -102,6 +103,9 @@ export const WhatsAppView: React.FC<WhatsAppViewProps> = ({ user }) => {
   const performStatusCheck = useCallback(
     async (isManual = false) => {
       if (!restauranteId) return;
+      if (isCheckingRef.current) return;
+      isCheckingRef.current = true;
+
       if (isManual) setIsCheckingStatusLive(true);
       setErrorMessage(null);
 
@@ -138,6 +142,7 @@ export const WhatsAppView: React.FC<WhatsAppViewProps> = ({ user }) => {
       } catch (err: any) {
         console.warn('[WhatsAppView] Erro ao sincronizar status:', err);
       } finally {
+        isCheckingRef.current = false;
         if (isManual && isMountedRef.current) {
           setIsCheckingStatusLive(false);
         }
@@ -211,7 +216,7 @@ export const WhatsAppView: React.FC<WhatsAppViewProps> = ({ user }) => {
   }, [restauranteId, updateRestaurante]);
 
   /**
-   * Consulta inicial de status e heartbeat automático a cada 15 segundos
+   * Consulta inicial de status e heartbeat automático a cada 10 segundos
    * Mantém a interface sempre atualizada em tempo real sem precisar atualizar a página
    */
   useEffect(() => {
@@ -220,13 +225,21 @@ export const WhatsAppView: React.FC<WhatsAppViewProps> = ({ user }) => {
     performStatusCheck(false);
 
     const heartbeatTimer = setInterval(() => {
-      if (!isQrModalOpen) {
+      if (!isQrModalOpen && typeof document !== 'undefined' && document.visibilityState === 'visible') {
         performStatusCheck(false);
       }
-    }, 15000);
+    }, 10000);
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible' && !isQrModalOpen) {
+        performStatusCheck(false);
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
 
     return () => {
       clearInterval(heartbeatTimer);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
   }, [restauranteId, isQrModalOpen, performStatusCheck]);
 
@@ -614,6 +627,11 @@ export const WhatsAppView: React.FC<WhatsAppViewProps> = ({ user }) => {
                 <AlertTriangle className="w-3.5 h-3.5 text-amber-700" />
                 <span>Expired (Token Expirado)</span>
               </span>
+            ) : connectionState === 'connecting' || isVerifying || isCheckingStatusLive ? (
+              <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold bg-sky-50 text-sky-800 border border-sky-300 shadow-2xs">
+                <Loader2 className="w-3.5 h-3.5 text-sky-600 animate-spin" />
+                <span>{connectionState === 'connecting' ? 'Reconectando...' : 'Verificando Conexão...'}</span>
+              </span>
             ) : isQrModalOpen ? (
               <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold bg-blue-50 text-blue-700 border border-blue-200 shadow-2xs">
                 <Radio className="w-3.5 h-3.5 text-blue-600 animate-pulse" />
@@ -630,7 +648,7 @@ export const WhatsAppView: React.FC<WhatsAppViewProps> = ({ user }) => {
 
         {/* ===================================================================== */}
         {/* INDICADOR VISUAL: STATUS DA SESSÃO (D-API) */}
-        {/* Exibe ícones dos status: Conectado, Desconectado, Expired */}
+        {/* Exibe ícones dos status: Conectado, Desconectado, Expired, Reconectando */}
         {/* ===================================================================== */}
         <div className="bg-white rounded-2xl border border-stone-200/80 p-5 sm:p-6 shadow-xs space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-stone-100">
@@ -651,15 +669,27 @@ export const WhatsAppView: React.FC<WhatsAppViewProps> = ({ user }) => {
                     Expired (Token Expirado)
                   </span>
                 )}
-                {connectionState === 'disconnected' && (
+                {connectionState === 'connecting' && (
+                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-sky-100 text-sky-800 border border-sky-300">
+                    <Loader2 className="w-3 h-3 text-sky-600 animate-spin" />
+                    Reconectando...
+                  </span>
+                )}
+                {(connectionState === 'disconnected' || connectionState === 'error') && !isCheckingStatusLive && (
                   <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-stone-100 text-stone-600 border border-stone-200">
                     <WifiOff className="w-3 h-3 text-stone-400" />
                     Desconectado
                   </span>
                 )}
+                {isCheckingStatusLive && connectionState !== 'connecting' && (
+                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-blue-100 text-blue-800 border border-blue-200">
+                    <Loader2 className="w-3 h-3 text-blue-600 animate-spin" />
+                    Verificando conexão...
+                  </span>
+                )}
               </div>
               <p className="text-xs text-stone-500 mt-0.5">
-                Monitoramento do token e conexão com o cluster da D-API
+                Monitoramento do token e conexão com o cluster da D-API (atualizado a cada 10s)
               </p>
             </div>
 
@@ -676,14 +706,14 @@ export const WhatsAppView: React.FC<WhatsAppViewProps> = ({ user }) => {
                 className="px-3 py-1.5 rounded-lg bg-stone-100 hover:bg-stone-200 active:bg-stone-300 text-stone-700 text-xs font-semibold transition flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                 title="Consultar status no endpoint da API"
               >
-                <RefreshCw className={`w-3.5 h-3.5 text-stone-500 ${isCheckingStatusLive ? 'animate-spin' : ''}`} />
+                <RefreshCw className={`w-3.5 h-3.5 text-stone-500 ${isCheckingStatusLive ? 'animate-spin text-emerald-600' : ''}`} />
                 <span>{isCheckingStatusLive ? 'Verificando...' : 'Verificar Status'}</span>
               </button>
             </div>
           </div>
 
-          {/* Grid com 3 Cards Visuais dos Status: Conectado, Desconectado, Expired */}
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          {/* Grid com 4 Cards Visuais dos Status: Conectado, Desconectado, Expired, Reconectando */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
             
             {/* 1. CARD CONECTADO */}
             <div
@@ -722,7 +752,7 @@ export const WhatsAppView: React.FC<WhatsAppViewProps> = ({ user }) => {
             {/* 2. CARD DESCONECTADO */}
             <div
               className={`relative rounded-xl p-3.5 border transition-all ${
-                connectionState === 'disconnected'
+                connectionState === 'disconnected' || connectionState === 'error'
                   ? 'bg-stone-100/90 border-stone-300 ring-2 ring-stone-400/20 shadow-xs'
                   : 'bg-stone-50/60 border-stone-200/70 opacity-60 hover:opacity-100'
               }`}
@@ -731,7 +761,7 @@ export const WhatsAppView: React.FC<WhatsAppViewProps> = ({ user }) => {
                 <div className="flex items-center gap-2.5">
                   <div
                     className={`w-9 h-9 rounded-xl flex items-center justify-center transition-all ${
-                      connectionState === 'disconnected'
+                      connectionState === 'disconnected' || connectionState === 'error'
                         ? 'bg-stone-600 text-white shadow-xs'
                         : 'bg-stone-200 text-stone-500'
                     }`}
@@ -747,7 +777,7 @@ export const WhatsAppView: React.FC<WhatsAppViewProps> = ({ user }) => {
                     </span>
                   </div>
                 </div>
-                {connectionState === 'disconnected' && (
+                {(connectionState === 'disconnected' || connectionState === 'error') && (
                   <span className="w-2.5 h-2.5 rounded-full bg-stone-400 ring-4 ring-stone-200" />
                 )}
               </div>
@@ -774,7 +804,7 @@ export const WhatsAppView: React.FC<WhatsAppViewProps> = ({ user }) => {
                   </div>
                   <div>
                     <span className="text-xs font-bold block text-amber-950">
-                      Expired
+                      Token Expirado
                     </span>
                     <span className="text-[11px] text-amber-800/80 block leading-tight">
                       Token expirado na API
@@ -783,6 +813,40 @@ export const WhatsAppView: React.FC<WhatsAppViewProps> = ({ user }) => {
                 </div>
                 {connectionState === 'expired' && (
                   <span className="w-2.5 h-2.5 rounded-full bg-amber-500 ring-4 ring-amber-200 animate-ping" />
+                )}
+              </div>
+            </div>
+
+            {/* 4. CARD RECONECTANDO / VERIFICANDO */}
+            <div
+              className={`relative rounded-xl p-3.5 border transition-all ${
+                connectionState === 'connecting' || isVerifying || isCheckingStatusLive
+                  ? 'bg-sky-50 border-sky-400 ring-2 ring-sky-400/40 shadow-xs'
+                  : 'bg-stone-50/60 border-stone-200/70 opacity-60 hover:opacity-100'
+              }`}
+            >
+              <div className="flex items-start justify-between">
+                <div className="flex items-center gap-2.5">
+                  <div
+                    className={`w-9 h-9 rounded-xl flex items-center justify-center transition-all ${
+                      connectionState === 'connecting' || isVerifying || isCheckingStatusLive
+                        ? 'bg-sky-600 text-white shadow-xs'
+                        : 'bg-stone-200 text-stone-500'
+                    }`}
+                  >
+                    <Loader2 className={`w-5 h-5 ${connectionState === 'connecting' || isVerifying || isCheckingStatusLive ? 'animate-spin' : ''}`} />
+                  </div>
+                  <div>
+                    <span className="text-xs font-bold block text-stone-900">
+                      {connectionState === 'connecting' ? 'Reconectando' : 'Verificando'}
+                    </span>
+                    <span className="text-[11px] text-stone-500 block leading-tight">
+                      {isCheckingStatusLive ? 'Checando D-API...' : 'Sincronizando estado'}
+                    </span>
+                  </div>
+                </div>
+                {(connectionState === 'connecting' || isVerifying || isCheckingStatusLive) && (
+                  <span className="w-2.5 h-2.5 rounded-full bg-sky-500 ring-4 ring-sky-200 animate-pulse" />
                 )}
               </div>
             </div>
