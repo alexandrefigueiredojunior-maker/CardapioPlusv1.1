@@ -15,14 +15,14 @@ import {
   ArrowLeft,
   RefreshCw,
   Sparkles,
-  UserCheck,
-  MessageSquare,
-  ShieldCheck,
   CheckCircle2,
   WifiOff,
-  Radio,
-  ExternalLink,
   Loader2,
+  Smile,
+  MoreVertical,
+  X,
+  Lock,
+  MessageSquare,
 } from 'lucide-react';
 import { RestaurantUser, ConversaWhatsApp, MensagemWhatsApp, ModoAtendimentoWhatsApp } from '../../types';
 import { useRestaurant } from '../../context/RestaurantContext';
@@ -39,6 +39,9 @@ import {
 } from '../../services/whatsappChat';
 import { checkDapiStatus, subscribeToDapiStatus, DapiConnectionState } from '../../services/dapi';
 import { WhatsAppView } from './WhatsAppView';
+
+// Textura sutil do papel de parede clássico do WhatsApp Web
+const WHATSAPP_WALLPAPER_SVG = `url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='320' height='320' viewBox='0 0 320 320' opacity='0.05'><g fill='%23000000'><path d='M40 30h20v20H40zM120 80h15v15h-15zM220 50h20v20h-20zM60 160h15v15H60zM180 140h20v20h-20zM260 190h15v15h-15zM90 240h20v20H90zM200 250h15v15h-15zM30 220l10-10 10 10-10 10zM150 30l10-10 10 10-10 10zM250 120l10-10 10 10-10 10zM140 210l10-10 10 10-10 10z'/><circle cx='80' cy='90' r='8'/><circle cx='170' cy='90' r='6'/><circle cx='270' cy='40' r='7'/><circle cx='120' cy='170' r='9'/><circle cx='230' cy='170' r='6'/><circle cx='40' cy='120' r='7'/><circle cx='160' cy='270' r='8'/><circle cx='250' cy='240' r='7'/></g></svg>")`;
 
 interface WhatsAppChatViewProps {
   user: RestaurantUser;
@@ -60,11 +63,14 @@ export const WhatsAppChatView: React.FC<WhatsAppChatViewProps> = ({ user }) => {
   const [inputTexto, setInputTexto] = useState('');
   const [sendError, setSendError] = useState<string | null>(null);
 
+  // Imagens com erro de carregamento (fallback para iniciais)
+  const [failedImageUrls, setFailedImageUrls] = useState<Set<string>>(new Set());
+
   // Estado de carregamento e erro da alternância do Juninho
   const [updatingModoConversaId, setUpdatingModoConversaId] = useState<string | null>(null);
   const [modoError, setModoError] = useState<string | null>(null);
 
-  // Filtros e Busca
+  // Filtros e Busca (Estilo WhatsApp Web: Todas, Aguardando/Não lidas, Manual, Juninho)
   const [searchTerm, setSearchTerm] = useState('');
   const [filterMode, setFilterMode] = useState<'todos' | 'aguardando' | 'manual' | 'automatico'>('todos');
 
@@ -92,9 +98,13 @@ export const WhatsAppChatView: React.FC<WhatsAppChatViewProps> = ({ user }) => {
   const isExpired = connectionState === 'expired';
   const isConnecting = connectionState === 'connecting';
 
-  // Guardas de concorrência e ciclo de vida
+  // Guardas de concorrência e desmontagem
   const isCheckingRef = useRef<boolean>(false);
   const isMountedRef = useRef<boolean>(true);
+
+  // Referência para auto-scroll das mensagens e textarea
+  const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
   /**
    * Consulta o estado real da sessão na D-API e atualiza imediatamente a interface e o banco.
@@ -142,7 +152,7 @@ export const WhatsAppChatView: React.FC<WhatsAppChatViewProps> = ({ user }) => {
           });
         }
       } catch (err) {
-        console.warn('[WhatsAppChatView] Falha ao verificar status da conexão D-API:', err);
+        console.warn('[WhatsAppChatView] Falha ao verificar conexão D-API:', err);
       } finally {
         isCheckingRef.current = false;
         if (isMountedRef.current) {
@@ -236,10 +246,6 @@ export const WhatsAppChatView: React.FC<WhatsAppChatViewProps> = ({ user }) => {
     else if (raw === 'disconnected' || raw === 'logged_out' || raw === 'desconectado') setConnectionState('disconnected');
   }, [restaurante?.dapi_status, user.dapi_status]);
 
-  // Referência para auto-scroll das mensagens
-  const messagesEndRef = useRef<HTMLDivElement | null>(null);
-  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
-
   // Limpa erro de modo de atendimento ao trocar de conversa
   useEffect(() => {
     setModoError(null);
@@ -258,6 +264,7 @@ export const WhatsAppChatView: React.FC<WhatsAppChatViewProps> = ({ user }) => {
 
   /**
    * 1. Carga inicial das conversas do restaurante autenticado
+   * Ordena estritamente pela data da última mensagem
    */
   const loadConversas = useCallback(async () => {
     if (!restauranteId) return;
@@ -480,6 +487,9 @@ export const WhatsAppChatView: React.FC<WhatsAppChatViewProps> = ({ user }) => {
       }
 
       setInputTexto('');
+      if (textareaRef.current) {
+        textareaRef.current.style.height = 'auto';
+      }
 
       if (res.message) {
         const msgReal = res.message;
@@ -519,7 +529,6 @@ export const WhatsAppChatView: React.FC<WhatsAppChatViewProps> = ({ user }) => {
 
   /**
    * 6. Alterna modo de atendimento individual entre automático (Juninho) e manual (atendente humano)
-   * Atualiza exclusivamente a conversa selecionada utilizando seu id.
    */
   const handleToggleJuninho = async (conversa: ConversaWhatsApp) => {
     if (updatingModoConversaId) return;
@@ -529,7 +538,6 @@ export const WhatsAppChatView: React.FC<WhatsAppChatViewProps> = ({ user }) => {
     const novoModo: ModoAtendimentoWhatsApp =
       modoAnterior === 'automatico' ? 'manual' : 'automatico';
 
-    // Se estiver ativando o modo manual, remove também da lista de espera 'aguardando_atendente'
     const novoStatus =
       novoModo === 'manual' && statusAnterior === 'aguardando_atendente'
         ? 'em_atendimento'
@@ -538,7 +546,7 @@ export const WhatsAppChatView: React.FC<WhatsAppChatViewProps> = ({ user }) => {
     setUpdatingModoConversaId(conversa.id);
     setModoError(null);
 
-    // Atualização otimista imediata para refletir o estado visualmente
+    // Atualização otimista imediata
     setConversas((prev) =>
       prev.map((c) =>
         c.id === conversa.id
@@ -551,7 +559,6 @@ export const WhatsAppChatView: React.FC<WhatsAppChatViewProps> = ({ user }) => {
       const res = await toggleModoAtendimento(conversa.id, novoModo);
 
       if (!res.success) {
-        // Reverte a atualização otimista em caso de erro
         setConversas((prev) =>
           prev.map((c) =>
             c.id === conversa.id
@@ -563,14 +570,12 @@ export const WhatsAppChatView: React.FC<WhatsAppChatViewProps> = ({ user }) => {
         return;
       }
 
-      // Se o status da conversa também precisar ser ajustado (ex: saindo de aguardando_atendente)
       if (novoStatus !== statusAnterior) {
         await atualizarStatusConversa(conversa.id, novoStatus);
         whatsAppSoundManager.clearNotification(conversa.id);
       }
     } catch (err: any) {
       console.error('[WhatsAppChatView] Erro ao alternar atendimento:', err);
-      // Reverte o estado otimista
       setConversas((prev) =>
         prev.map((c) =>
           c.id === conversa.id
@@ -602,7 +607,7 @@ export const WhatsAppChatView: React.FC<WhatsAppChatViewProps> = ({ user }) => {
   const conversasFiltradas = useMemo(() => {
     const filtradas = conversas.filter((c) => {
       // Filtro de aba
-      if (filterMode === 'aguardando' && c.status !== 'aguardando_atendente') return false;
+      if (filterMode === 'aguardando' && c.status !== 'aguardando_atendente' && (c.mensagens_nao_lidas || 0) === 0) return false;
       if (filterMode === 'manual' && c.modo_atendimento !== 'manual') return false;
       if (filterMode === 'automatico' && c.modo_atendimento !== 'automatico') return false;
 
@@ -620,14 +625,10 @@ export const WhatsAppChatView: React.FC<WhatsAppChatViewProps> = ({ user }) => {
 
   // Contadores
   const aguardandoCount = useMemo(() => {
-    return conversas.filter((c) => c.status === 'aguardando_atendente').length;
+    return conversas.filter((c) => c.status === 'aguardando_atendente' || (c.mensagens_nao_lidas || 0) > 0).length;
   }, [conversas]);
 
-  const totalNaoLidas = useMemo(() => {
-    return conversas.reduce((acc, c) => acc + (c.mensagens_nao_lidas || 0), 0);
-  }, [conversas]);
-
-  // Formata hora/data amigável para lista de mensagens
+  // Formata hora amigável para mensagens (HH:mm)
   const formatTime = (isoString?: string) => {
     if (!isoString) return '';
     try {
@@ -638,7 +639,7 @@ export const WhatsAppChatView: React.FC<WhatsAppChatViewProps> = ({ user }) => {
     }
   };
 
-  // Formata data amigável para cabeçalho do item da lista
+  // Formata data amigável para a lista lateral (ex: 14:22, Ontem, 08/11/2026)
   const formatListTimestamp = (isoString?: string) => {
     if (!isoString) return '';
     try {
@@ -668,6 +669,44 @@ export const WhatsAppChatView: React.FC<WhatsAppChatViewProps> = ({ user }) => {
     }
   };
 
+  // Separador de datas no chat estilo WhatsApp Web (HOJE, ONTEM, 24 DE OUTUBRO)
+  const getMessageDateDivider = (isoString?: string): string => {
+    if (!isoString) return '';
+    try {
+      const date = new Date(isoString);
+      const now = new Date();
+      const isToday =
+        date.getDate() === now.getDate() &&
+        date.getMonth() === now.getMonth() &&
+        date.getFullYear() === now.getFullYear();
+      if (isToday) return 'HOJE';
+
+      const yesterday = new Date();
+      yesterday.setDate(yesterday.getDate() - 1);
+      const isYesterday =
+        date.getDate() === yesterday.getDate() &&
+        date.getMonth() === yesterday.getMonth() &&
+        date.getFullYear() === yesterday.getFullYear();
+      if (isYesterday) return 'ONTEM';
+
+      const monthNames = [
+        'JANEIRO', 'FEVEREIRO', 'MARÇO', 'ABRIL', 'MAIO', 'JUNHO',
+        'JULHO', 'AGOSTO', 'SETEMBRO', 'OUTUBRO', 'NOVEMBRO', 'DEZEMBRO',
+      ];
+      const day = date.getDate();
+      const month = monthNames[date.getMonth()];
+      const isThisYear = date.getFullYear() === now.getFullYear();
+      return isThisYear ? `${day} DE ${month}` : `${day} DE ${month} DE ${date.getFullYear()}`;
+    } catch {
+      return '';
+    }
+  };
+
+  const getMessageDayKey = (isoString?: string): string => {
+    if (!isoString) return '';
+    return isoString.slice(0, 10);
+  };
+
   // Formata número de telefone
   const formatPhone = (phone?: string) => {
     if (!phone) return '';
@@ -681,210 +720,211 @@ export const WhatsAppChatView: React.FC<WhatsAppChatViewProps> = ({ user }) => {
     return phone;
   };
 
+  // Extrai iniciais reais do contato (sem fotos aleatórias)
+  const getContactInitials = (name?: string) => {
+    if (!name) return 'C';
+    const parts = name.trim().split(/\s+/).filter(Boolean);
+    if (parts.length === 0) return 'C';
+    if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+    return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
+  };
+
+  // Ajusta altura dinâmica do textarea
+  const handleTextareaChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
+    setInputTexto(e.target.value);
+    if (textareaRef.current) {
+      textareaRef.current.style.height = 'auto';
+      textareaRef.current.style.height = `${Math.min(textareaRef.current.scrollHeight, 120)}px`;
+    }
+  };
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      handleEnviarMensagem();
+    }
+  };
+
+  // Foto de perfil disponível ou fallback seguro
+  const getProfilePhotoUrl = (conversa: ConversaWhatsApp): string | null => {
+    const rawPhoto =
+      conversa.foto_perfil ||
+      (conversa as any).foto_url ||
+      (conversa as any).avatar_url ||
+      null;
+    if (!rawPhoto || failedImageUrls.has(rawPhoto)) return null;
+    return rawPhoto;
+  };
+
   return (
-    <div className="flex-1 flex flex-col h-[calc(100vh-65px)] bg-stone-100 overflow-hidden select-none">
+    <div className="flex-1 flex flex-col h-full bg-[#f0f2f5] overflow-hidden select-none font-sans text-[#111b21]">
       
       {/* ===================================================================== */}
-      {/* BARRA SUPERIOR DE STATUS E CONTROLE DE CONEXÃO D-API */}
-      {/* ===================================================================== */}
-      <div className="bg-white border-b border-stone-200 px-4 py-2.5 flex items-center justify-between flex-shrink-0 z-10 shadow-xs">
-        <div className="flex items-center gap-3">
-          <div className="flex items-center gap-2">
-            <div className="w-8 h-8 rounded-lg bg-emerald-600 flex items-center justify-center text-white shadow-xs">
-              <svg viewBox="0 0 24 24" fill="currentColor" className="w-5 h-5">
-                <path d="M12.04 2C6.58 2 2.13 6.45 2.13 11.91C2.13 13.66 2.59 15.36 3.45 16.86L2.05 22L7.3 20.62C8.75 21.41 10.38 21.83 12.04 21.83C17.5 21.83 21.95 17.38 21.95 11.92C21.95 9.27 20.92 6.78 19.05 4.91C17.18 3.03 14.69 2 12.04 2ZM12.04 20.15C10.56 20.15 9.11 19.76 7.85 19.01L7.55 18.83L4.43 19.65L5.26 16.61L5.06 16.29C4.24 14.99 3.8 13.47 3.8 11.91C3.8 7.37 7.5 3.67 12.05 3.67C14.25 3.67 16.31 4.53 17.87 6.09C19.42 7.65 20.28 9.72 20.28 11.92C20.28 16.46 16.58 20.15 12.04 20.15Z" />
-              </svg>
-            </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <span className="font-bold text-stone-900 text-sm">WhatsApp Web</span>
-                {aguardandoCount > 0 && (
-                  <span className="px-2 py-0.5 rounded-full bg-amber-500 text-white font-extrabold text-[11px] animate-pulse flex items-center gap-1 shadow-xs">
-                    <AlertTriangle className="w-3 h-3" />
-                    <span>{aguardandoCount} aguardando</span>
-                  </span>
-                )}
-              </div>
-              <p className="text-[11px] text-stone-500 hidden sm:block">
-                Atendimento em tempo real com controle individual do Robô
-              </p>
-            </div>
-          </div>
-        </div>
-
-        {/* Status da Sessão + Botão de Configuração de QR Code */}
-        <div className="flex items-center gap-2">
-          {/* Botão de Som */}
-          <button
-            type="button"
-            onClick={() => setSoundEnabled((prev) => !prev)}
-            title={soundEnabled ? 'Silenciar alertas sonoros' : 'Ativar alertas sonoros'}
-            className={`p-2 rounded-lg border text-xs font-medium transition cursor-pointer flex items-center gap-1.5 ${
-              soundEnabled
-                ? 'bg-stone-50 border-stone-200 text-stone-700 hover:bg-stone-100'
-                : 'bg-stone-100 border-stone-300 text-stone-400 line-through'
-            }`}
-          >
-            {soundEnabled ? (
-              <Volume2 className="w-4 h-4 text-emerald-600" />
-            ) : (
-              <VolumeX className="w-4 h-4 text-stone-400" />
-            )}
-            <span className="hidden md:inline">{soundEnabled ? 'Som Ativo' : 'Mudo'}</span>
-          </button>
-
-          {/* Indicadores de Conexão D-API: Conectado, Desconectado, Token Expirado, Reconectando / Verificando */}
-          {isConnected ? (
-            <span
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-50 text-emerald-800 border border-emerald-200 shadow-2xs transition-all"
-              title={lastConnectionCheckTime ? `Conectado à D-API (Verificado às ${lastConnectionCheckTime})` : 'Conectado à D-API'}
-            >
-              <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
-              <span className="hidden sm:inline">Conectado à D-API</span>
-              <span className="sm:hidden">Conectado</span>
-            </span>
-          ) : isExpired ? (
-            <span
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold bg-amber-50 text-amber-900 border border-amber-300 shadow-2xs animate-pulse transition-all"
-              title="Token expirado. Clique em Gerenciar Conexão para renovar o pareamento."
-            >
-              <AlertTriangle className="w-3.5 h-3.5 text-amber-600" />
-              <span>Token Expirado</span>
-            </span>
-          ) : isConnecting ? (
-            <span
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-sky-50 text-sky-800 border border-sky-200 shadow-2xs transition-all"
-              title="Reconectando sessão com a D-API..."
-            >
-              <Loader2 className="w-3.5 h-3.5 text-sky-600 animate-spin" />
-              <span className="hidden sm:inline">Reconectando WhatsApp...</span>
-              <span className="sm:hidden">Reconectando...</span>
-            </span>
-          ) : isCheckingConnection ? (
-            <span
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-blue-50 text-blue-800 border border-blue-200 shadow-2xs transition-all"
-              title="Verificando status de conexão na D-API..."
-            >
-              <Loader2 className="w-3.5 h-3.5 text-blue-600 animate-spin" />
-              <span className="hidden sm:inline">Verificando conexão...</span>
-              <span className="sm:hidden">Verificando...</span>
-            </span>
-          ) : (
-            <span
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-stone-100 text-stone-600 border border-stone-200 transition-all"
-              title={lastConnectionCheckTime ? `Desconectado (Verificado às ${lastConnectionCheckTime})` : 'WhatsApp Desconectado'}
-            >
-              <WifiOff className="w-3.5 h-3.5 text-stone-400" />
-              <span>Desconectado</span>
-            </span>
-          )}
-
-          {/* Botão de Verificação Manual do Status */}
-          <button
-            type="button"
-            onClick={() => checkConnection(true)}
-            disabled={isCheckingConnection}
-            title={lastConnectionCheckTime ? `Verificar status da D-API agora (Última checagem: ${lastConnectionCheckTime})` : 'Verificar status da D-API agora'}
-            className="p-1.5 rounded-lg border border-stone-200 bg-white hover:bg-stone-50 text-stone-600 hover:text-stone-900 transition cursor-pointer disabled:opacity-50 flex items-center justify-center shadow-2xs"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${isCheckingConnection ? 'animate-spin text-emerald-600' : ''}`} />
-          </button>
-
-          {/* Abrir Modal de QR Code / Conexão */}
-          <button
-            type="button"
-            onClick={() => setIsConnectionModalOpen(true)}
-            className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 active:scale-95 text-white font-semibold text-xs transition flex items-center gap-1.5 cursor-pointer shadow-xs"
-          >
-            <QrCode className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">{isConnected ? 'Gerenciar Conexão' : 'Conectar QR Code'}</span>
-          </button>
-        </div>
-      </div>
-
-      {/* ===================================================================== */}
-      {/* ÁREA PRINCIPAL: LAYOUT DE 2 COLUNAS (LISTA À ESQUERDA, CHAT À DIREITA) */}
+      {/* ESTRUTURA PRINCIPAL WHATSAPP WEB: 2 COLUNAS INTEGRALMENTE RESPONSIVAS */}
       {/* ===================================================================== */}
       <div className="flex-1 flex overflow-hidden relative">
 
         {/* ----------------------------------------------------------------- */}
-        {/* COLUNA ESQUERDA: LISTA DE CONVERSAS */}
+        {/* COLUNA ESQUERDA: LISTA DE CONVERSAS (WHATSAPP WEB SIDEBAR)        */}
         {/* ----------------------------------------------------------------- */}
         <div
-          className={`w-full md:w-80 lg:w-96 bg-white border-r border-stone-200 flex flex-col flex-shrink-0 transition-all duration-200 z-10 ${
+          className={`w-full md:w-[360px] lg:w-[410px] xl:w-[440px] bg-white border-r border-[#e9edef] flex flex-col flex-shrink-0 transition-all duration-200 z-10 ${
             selectedConversaId ? 'hidden md:flex' : 'flex'
           }`}
         >
-          {/* Campo de Busca */}
-          <div className="p-3 border-b border-stone-100 bg-stone-50/70 space-y-2">
-            <div className="relative">
-              <Search className="w-4 h-4 text-stone-400 absolute left-3 top-1/2 -translate-y-1/2" />
+          {/* TOPO DA COLUNA ESQUERDA (Header WhatsApp Web) */}
+          <div className="h-[60px] bg-[#f0f2f5] px-4 flex items-center justify-between border-b border-[#e9edef] flex-shrink-0">
+            {/* Perfil do Estabelecimento */}
+            <div className="flex items-center gap-3">
+              <div className="relative">
+                <div className="w-10 h-10 rounded-full bg-[#dfe5e7] text-[#54656f] flex items-center justify-center font-bold text-sm shadow-2xs overflow-hidden">
+                  {restaurante?.logo_url ? (
+                    <img
+                      src={restaurante.logo_url}
+                      alt={restaurante.nome || 'Restaurante'}
+                      className="w-full h-full object-cover"
+                      onError={() => {}}
+                    />
+                  ) : (
+                    <span>{getContactInitials(restaurante?.nome || user.restaurantName || 'R')}</span>
+                  )}
+                </div>
+                {/* Ponto indicador de conexão */}
+                <span
+                  title={isConnected ? 'Conectado à D-API' : isExpired ? 'Token Expirado' : 'Desconectado'}
+                  className={`absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full border-2 border-white ${
+                    isConnected
+                      ? 'bg-[#25d366]'
+                      : isExpired
+                      ? 'bg-amber-500 animate-pulse'
+                      : isConnecting
+                      ? 'bg-sky-500 animate-spin'
+                      : 'bg-stone-400'
+                  }`}
+                />
+              </div>
+              <div className="min-w-0">
+                <h3 className="text-sm font-semibold text-[#111b21] truncate leading-tight">
+                  {restaurante?.nome || user.restaurantName || 'WhatsApp'}
+                </h3>
+                <span className="text-[11px] text-[#667781] block truncate leading-tight">
+                  {isConnected ? 'D-API Conectada' : isExpired ? 'Token Expirado' : isConnecting ? 'Verificando...' : 'Desconectado'}
+                </span>
+              </div>
+            </div>
+
+            {/* Ações do Header (Ícones discretos padrão WhatsApp Web) */}
+            <div className="flex items-center gap-1 text-[#54656f]">
+              {/* Alerta Sonoro */}
+              <button
+                type="button"
+                onClick={() => setSoundEnabled((prev) => !prev)}
+                title={soundEnabled ? 'Silenciar notificações sonoras' : 'Ativar notificações sonoras'}
+                className="p-2 rounded-full hover:bg-[#e9edef] transition cursor-pointer"
+              >
+                {soundEnabled ? (
+                  <Volume2 className="w-5 h-5 text-[#54656f]" />
+                ) : (
+                  <VolumeX className="w-5 h-5 text-stone-400" />
+                )}
+              </button>
+
+              {/* Botão de Atualizar Status Manual */}
+              <button
+                type="button"
+                onClick={() => checkConnection(true)}
+                disabled={isCheckingConnection}
+                title={lastConnectionCheckTime ? `Verificar conexão D-API (Última checagem: ${lastConnectionCheckTime})` : 'Verificar conexão D-API agora'}
+                className="p-2 rounded-full hover:bg-[#e9edef] transition cursor-pointer disabled:opacity-50"
+              >
+                <RefreshCw className={`w-4 h-4 text-[#54656f] ${isCheckingConnection ? 'animate-spin text-[#00a884]' : ''}`} />
+              </button>
+
+              {/* Gerenciar Conexão D-API / QR Code */}
+              <button
+                type="button"
+                onClick={() => setIsConnectionModalOpen(true)}
+                title={isConnected ? 'Gerenciar conexão D-API' : 'Conectar WhatsApp via QR Code'}
+                className="p-2 rounded-full hover:bg-[#e9edef] text-[#54656f] hover:text-[#00a884] transition cursor-pointer"
+              >
+                <QrCode className="w-5 h-5" />
+              </button>
+            </div>
+          </div>
+
+          {/* ÁREA DE BUSCA & FILTROS (WhatsApp Web Search + Clean Chips) */}
+          <div className="p-2 border-b border-[#e9edef] bg-white space-y-2">
+            {/* Campo de Busca com fundo #f0f2f5 */}
+            <div className="relative flex items-center bg-[#f0f2f5] rounded-lg px-3 py-1.5 focus-within:bg-white focus-within:ring-1 focus-within:ring-[#00a884] transition-all">
+              <Search className="w-4 h-4 text-[#54656f] mr-3 flex-shrink-0" />
               <input
                 type="text"
+                placeholder="Pesquisar ou começar uma nova conversa"
                 value={searchTerm}
                 onChange={(e) => setSearchTerm(e.target.value)}
-                placeholder="Pesquisar cliente ou conversa..."
-                className="w-full pl-9 pr-3 py-2 bg-white rounded-lg border border-stone-200 text-xs text-stone-800 placeholder-stone-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500 transition"
+                className="w-full bg-transparent text-[14px] text-[#111b21] placeholder-[#667781] outline-hidden"
               />
               {searchTerm && (
                 <button
                   type="button"
                   onClick={() => setSearchTerm('')}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-stone-400 hover:text-stone-600 text-xs px-1"
+                  className="p-1 text-[#54656f] hover:text-[#111b21] cursor-pointer"
                 >
-                  ✕
+                  <X className="w-3.5 h-3.5" />
                 </button>
               )}
             </div>
 
-            {/* Abas de Filtros Rápidos */}
-            <div className="flex items-center gap-1 overflow-x-auto pb-0.5 scrollbar-none text-[11px] font-medium">
+            {/* Chips de Filtro (Todas, Não lidas/Aguardando, Manual, Juninho) */}
+            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pt-0.5">
               <button
                 type="button"
                 onClick={() => setFilterMode('todos')}
-                className={`px-2.5 py-1 rounded-md transition cursor-pointer whitespace-nowrap ${
+                className={`px-3 py-1 rounded-full text-[13px] transition cursor-pointer whitespace-nowrap ${
                   filterMode === 'todos'
-                    ? 'bg-emerald-600 text-white font-bold shadow-2xs'
-                    : 'bg-white text-stone-600 border border-stone-200 hover:bg-stone-100'
+                    ? 'bg-[#e7fce3] text-[#008069] font-medium'
+                    : 'bg-[#f0f2f5] text-[#54656f] hover:bg-[#e9edef]'
                 }`}
               >
-                Todas ({conversas.length})
+                Todas
               </button>
+
               <button
                 type="button"
                 onClick={() => setFilterMode('aguardando')}
-                className={`px-2.5 py-1 rounded-md transition cursor-pointer whitespace-nowrap flex items-center gap-1 ${
+                className={`px-3 py-1 rounded-full text-[13px] transition cursor-pointer whitespace-nowrap flex items-center gap-1.5 ${
                   filterMode === 'aguardando'
-                    ? 'bg-amber-500 text-white font-bold shadow-2xs'
-                    : 'bg-white text-stone-600 border border-stone-200 hover:bg-stone-100'
+                    ? 'bg-[#e7fce3] text-[#008069] font-medium'
+                    : 'bg-[#f0f2f5] text-[#54656f] hover:bg-[#e9edef]'
                 }`}
               >
                 <span>Aguardando</span>
                 {aguardandoCount > 0 && (
-                  <span className="w-4 h-4 rounded-full bg-amber-600 text-white text-[9px] font-black flex items-center justify-center">
+                  <span className="w-4 h-4 rounded-full bg-[#25d366] text-white text-[10px] font-bold flex items-center justify-center">
                     {aguardandoCount}
                   </span>
                 )}
               </button>
+
               <button
                 type="button"
                 onClick={() => setFilterMode('manual')}
-                className={`px-2.5 py-1 rounded-md transition cursor-pointer whitespace-nowrap ${
+                className={`px-3 py-1 rounded-full text-[13px] transition cursor-pointer whitespace-nowrap ${
                   filterMode === 'manual'
-                    ? 'bg-orange-600 text-white font-bold shadow-2xs'
-                    : 'bg-white text-stone-600 border border-stone-200 hover:bg-stone-100'
+                    ? 'bg-[#e7fce3] text-[#008069] font-medium'
+                    : 'bg-[#f0f2f5] text-[#54656f] hover:bg-[#e9edef]'
                 }`}
               >
                 Manual
               </button>
+
               <button
                 type="button"
                 onClick={() => setFilterMode('automatico')}
-                className={`px-2.5 py-1 rounded-md transition cursor-pointer whitespace-nowrap ${
+                className={`px-3 py-1 rounded-full text-[13px] transition cursor-pointer whitespace-nowrap ${
                   filterMode === 'automatico'
-                    ? 'bg-emerald-600 text-white font-bold shadow-2xs'
-                    : 'bg-white text-stone-600 border border-stone-200 hover:bg-stone-100'
+                    ? 'bg-[#e7fce3] text-[#008069] font-medium'
+                    : 'bg-[#f0f2f5] text-[#54656f] hover:bg-[#e9edef]'
                 }`}
               >
                 Juninho
@@ -892,19 +932,19 @@ export const WhatsAppChatView: React.FC<WhatsAppChatViewProps> = ({ user }) => {
             </div>
           </div>
 
-          {/* Lista de Conversas com Scroll */}
-          <div className="flex-1 overflow-y-auto divide-y divide-stone-100">
+          {/* LISTA DE CONVERSAS (WhatsApp Web Rows - 72px de altura) */}
+          <div className="flex-1 overflow-y-auto divide-y divide-[#f0f2f5] bg-white">
             {isLoadingConversas ? (
-              <div className="p-8 text-center text-stone-400 space-y-2">
-                <RefreshCw className="w-6 h-6 animate-spin mx-auto text-emerald-600" />
-                <p className="text-xs">Carregando conversas do WhatsApp...</p>
+              <div className="p-12 text-center text-[#667781] space-y-3">
+                <RefreshCw className="w-6 h-6 animate-spin mx-auto text-[#00a884]" />
+                <p className="text-xs">Carregando conversas...</p>
               </div>
             ) : conversasFiltradas.length === 0 ? (
-              <div className="p-8 text-center text-stone-400 space-y-2">
+              <div className="p-10 text-center text-[#667781] space-y-2">
                 <MessageSquare className="w-8 h-8 mx-auto text-stone-300" />
-                <p className="text-xs font-medium text-stone-600">Nenhuma conversa encontrada</p>
-                <p className="text-[11px] text-stone-400">
-                  {searchTerm ? 'Tente buscar por outro termo' : 'Novas conversas de clientes aparecerão aqui automaticamente via Realtime.'}
+                <p className="text-sm font-medium text-[#111b21]">Nenhuma conversa encontrada</p>
+                <p className="text-xs text-[#667781]">
+                  {searchTerm ? 'Nenhum resultado para a pesquisa.' : 'Novas conversas de clientes aparecerão aqui automaticamente.'}
                 </p>
               </div>
             ) : (
@@ -913,108 +953,92 @@ export const WhatsAppChatView: React.FC<WhatsAppChatViewProps> = ({ user }) => {
                 const isAguardando = conversa.status === 'aguardando_atendente';
                 const isRoboAtivo = conversa.modo_atendimento === 'automatico';
                 const hasUnread = (conversa.mensagens_nao_lidas || 0) > 0;
-
-                // Iniciais do cliente
-                const initials = (conversa.nome_cliente || 'Cliente')
-                  .split(' ')
-                  .map((n) => n[0])
-                  .filter(Boolean)
-                  .slice(0, 2)
-                  .join('')
-                  .toUpperCase();
+                const photoUrl = getProfilePhotoUrl(conversa);
+                const initials = getContactInitials(conversa.nome_cliente);
 
                 return (
                   <div
                     key={conversa.id}
                     onClick={() => setSelectedConversaId(conversa.id)}
-                    className={`p-3.5 transition-all cursor-pointer relative group ${
+                    className={`h-[72px] flex items-center px-3.5 cursor-pointer transition-colors relative border-b border-[#f0f2f5] ${
                       isSelected
-                        ? 'bg-emerald-50/70 border-l-4 border-emerald-600'
+                        ? 'bg-[#f0f2f5]'
                         : isAguardando
-                        ? 'bg-amber-50/60 hover:bg-amber-50 border-l-4 border-amber-500'
-                        : 'hover:bg-stone-50'
+                        ? 'bg-amber-50/50 hover:bg-amber-50/80'
+                        : 'hover:bg-[#f5f6f6]'
                     }`}
                   >
-                    <div className="flex items-start gap-3">
-                      {/* Avatar do Cliente com Badge de Modo */}
-                      <div className="relative flex-shrink-0">
-                        <div
-                          className={`w-11 h-11 rounded-full flex items-center justify-center font-bold text-sm shadow-2xs ${
-                            isAguardando
-                              ? 'bg-amber-500 text-white ring-2 ring-amber-300'
-                              : isSelected
-                              ? 'bg-emerald-600 text-white'
-                              : 'bg-stone-200 text-stone-700'
-                          }`}
-                        >
-                          {initials}
-                        </div>
-                        {/* Indicador de Modo de Atendimento (Juninho vs Manual) */}
+                    {/* Avatar do Contato (48x48 circular) */}
+                    <div className="relative flex-shrink-0 mr-3">
+                      <div className="w-12 h-12 rounded-full overflow-hidden bg-[#dfe5e7] text-[#54656f] font-semibold text-sm flex items-center justify-center shadow-2xs">
+                        {photoUrl ? (
+                          <img
+                            src={photoUrl}
+                            alt={conversa.nome_cliente || 'Cliente'}
+                            className="w-full h-full object-cover"
+                            onError={() => {
+                              setFailedImageUrls((prev) => new Set(prev).add(photoUrl));
+                            }}
+                          />
+                        ) : (
+                          <span>{initials}</span>
+                        )}
+                      </div>
+
+                      {/* Badge discreto de Modo (Robô Juninho vs Manual) */}
+                      <span
+                        title={isRoboAtivo ? 'Atendimento automático pelo Juninho' : 'Atendimento manual por atendente'}
+                        className={`absolute -bottom-0.5 -right-0.5 w-4 h-4 rounded-full flex items-center justify-center border-2 border-white shadow-2xs ${
+                          isRoboAtivo ? 'bg-[#008069] text-white' : 'bg-orange-500 text-white'
+                        }`}
+                      >
+                        {isRoboAtivo ? <Bot className="w-2.5 h-2.5" /> : <User className="w-2.5 h-2.5" />}
+                      </span>
+                    </div>
+
+                    {/* Conteúdo textual da conversa */}
+                    <div className="flex-1 min-w-0 pr-1 flex flex-col justify-center">
+                      {/* Linha Superior: Nome do Contato + Horário */}
+                      <div className="flex items-center justify-between gap-1 mb-0.5">
                         <span
-                          title={isRoboAtivo ? 'Juninho ativo nesta conversa' : 'Atendimento manual ativo'}
-                          className={`absolute -bottom-1 -right-1 w-5 h-5 rounded-full flex items-center justify-center border-2 border-white shadow-xs ${
-                            isRoboAtivo ? 'bg-emerald-600 text-white' : 'bg-orange-500 text-white'
+                          className={`text-[15px] truncate leading-tight ${
+                            hasUnread ? 'text-[#111b21] font-semibold' : 'text-[#111b21] font-normal'
                           }`}
                         >
-                          {isRoboAtivo ? <Bot className="w-2.5 h-2.5" /> : <User className="w-2.5 h-2.5" />}
+                          {conversa.nome_cliente || 'Cliente'}
+                        </span>
+                        <span
+                          className={`text-[12px] whitespace-nowrap ml-2 ${
+                            hasUnread ? 'text-[#25d366] font-semibold' : 'text-[#667781]'
+                          }`}
+                        >
+                          {formatListTimestamp(conversa.ultima_mensagem_em || conversa.updated_at || conversa.created_at)}
                         </span>
                       </div>
 
-                      {/* Informações da Conversa */}
-                      <div className="flex-1 min-w-0">
-                        <div className="flex items-center justify-between gap-1 mb-0.5">
-                          <h4
-                            className={`text-xs font-bold truncate ${
-                              isSelected ? 'text-emerald-950 font-extrabold' : 'text-stone-900'
-                            }`}
-                          >
-                            {conversa.nome_cliente || 'Cliente WhatsApp'}
-                          </h4>
-                          <span className="text-[10px] text-stone-400 font-medium whitespace-nowrap">
-                            {formatListTimestamp(conversa.ultima_mensagem_em || conversa.updated_at || conversa.created_at)}
-                          </span>
-                        </div>
-
-                        {/* Telefone */}
-                        <p className="text-[11px] text-stone-500 font-mono mb-1 truncate">
-                          {formatPhone(conversa.telefone_cliente)}
-                        </p>
-
-                        {/* Snippet da Última Mensagem */}
+                      {/* Linha Inferior: Telefone / Prévia + Badges */}
+                      <div className="flex items-center justify-between gap-2">
                         <p
-                          className={`text-xs line-clamp-1 leading-snug ${
-                            hasUnread
-                              ? 'text-stone-900 font-bold'
-                              : 'text-stone-500'
+                          className={`text-[13px] truncate leading-tight ${
+                            hasUnread ? 'text-[#111b21] font-medium' : 'text-[#667781]'
                           }`}
                         >
-                          {conversa.ultima_mensagem || 'Conversa iniciada'}
+                          {conversa.ultima_mensagem || (
+                            <span className="italic text-stone-400 font-mono text-[12px]">
+                              {formatPhone(conversa.telefone_cliente)}
+                            </span>
+                          )}
                         </p>
 
-                        {/* Badges de Status e Não Lidas */}
-                        <div className="mt-2 flex items-center justify-between gap-1">
-                          <div className="flex items-center gap-1.5 flex-wrap">
-                            {isAguardando && (
-                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black bg-amber-500 text-white animate-pulse shadow-2xs">
-                                <AlertTriangle className="w-2.5 h-2.5" />
-                                Aguardando Atendente
-                              </span>
-                            )}
-                            <span
-                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-semibold ${
-                                isRoboAtivo
-                                  ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                                  : 'bg-orange-50 text-orange-700 border border-orange-200'
-                              }`}
-                            >
-                              {isRoboAtivo ? <Bot className="w-2.5 h-2.5 text-emerald-600" /> : <User className="w-2.5 h-2.5 text-orange-600" />}
-                              <span>{isRoboAtivo ? 'Juninho' : 'Manual'}</span>
+                        <div className="flex items-center gap-1.5 flex-shrink-0">
+                          {isAguardando && (
+                            <span className="text-[10px] font-semibold bg-amber-100 text-amber-800 px-1.5 py-0.2 rounded-md">
+                              Aguardando
                             </span>
-                          </div>
+                          )}
 
-                          {/* Contador de Não Lidas */}
                           {hasUnread && (
-                            <span className="w-5 h-5 rounded-full bg-emerald-600 text-white font-black text-[11px] flex items-center justify-center flex-shrink-0 shadow-xs animate-bounce">
+                            <span className="min-w-[20px] h-5 rounded-full bg-[#25d366] text-white text-[11px] font-bold px-1.5 flex items-center justify-center shadow-2xs">
                               {conversa.mensagens_nao_lidas}
                             </span>
                           )}
@@ -1029,399 +1053,313 @@ export const WhatsAppChatView: React.FC<WhatsAppChatViewProps> = ({ user }) => {
         </div>
 
         {/* ----------------------------------------------------------------- */}
-        {/* COLUNA DIREITA: HISTÓRICO DA CONVERSA E ENVIO */}
+        {/* COLUNA DIREITA: CHAT DO WHATSAPP OU TELA DE BOAS-VINDAS           */}
         {/* ----------------------------------------------------------------- */}
-        <div
-          className={`flex-1 flex flex-col bg-[#efeae2] overflow-hidden ${
-            !selectedConversaId ? 'hidden md:flex' : 'flex'
-          }`}
-          style={{
-            backgroundImage: `radial-gradient(#d1d7db 1px, transparent 1px)`,
-            backgroundSize: '24px 24px',
-          }}
-        >
-          {selectedConversa ? (
-            <>
-              {/* Cabeçalho do Chat Selecionado */}
-              <div className="bg-white border-b border-stone-200 px-4 py-3 flex items-center justify-between flex-shrink-0 shadow-xs">
-                <div className="flex items-center gap-3 min-w-0">
-                  {/* Botão Voltar (Mobile) */}
-                  <button
-                    type="button"
-                    onClick={() => setSelectedConversaId(null)}
-                    className="md:hidden p-1.5 -ml-1 text-stone-600 hover:text-stone-900 rounded-lg hover:bg-stone-100 cursor-pointer"
-                  >
-                    <ArrowLeft className="w-5 h-5" />
-                  </button>
+        {selectedConversa ? (
+          <div className="flex-1 flex flex-col bg-[#efeae2] h-full overflow-hidden relative">
+            
+            {/* CABEÇALHO DA CONVERSA (WhatsApp Web Chat Header - Height 60px) */}
+            <div className="h-[60px] bg-[#f0f2f5] px-4 flex items-center justify-between border-b border-[#e9edef] z-10 flex-shrink-0 shadow-2xs">
+              <div className="flex items-center gap-3 min-w-0">
+                {/* Botão Voltar para lista em dispositivos móveis */}
+                <button
+                  type="button"
+                  onClick={() => setSelectedConversaId(null)}
+                  className="md:hidden p-1.5 -ml-1 text-[#54656f] hover:text-[#111b21] rounded-full hover:bg-[#e9edef] transition cursor-pointer"
+                  title="Voltar para a lista de conversas"
+                >
+                  <ArrowLeft className="w-5 h-5" />
+                </button>
 
-                  {/* Avatar do Cliente */}
-                  <div className="w-10 h-10 rounded-full bg-emerald-600 text-white font-bold flex items-center justify-center text-sm shadow-xs flex-shrink-0">
-                    {(selectedConversa.nome_cliente || 'C')[0]?.toUpperCase()}
-                  </div>
-
-                  {/* Nome e Telefone */}
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2">
-                      <h3 className="font-bold text-stone-900 text-sm truncate">
-                        {selectedConversa.nome_cliente || 'Cliente'}
-                      </h3>
-                      {selectedConversa.status === 'aguardando_atendente' && (
-                        <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[10px] font-bold border border-amber-300 animate-pulse">
-                          Aguardando
-                        </span>
-                      )}
-                    </div>
-                    <div className="flex items-center gap-2 text-xs text-stone-500 font-mono">
-                      <span>{formatPhone(selectedConversa.telefone_cliente)}</span>
-                    </div>
+                {/* Avatar do Contato */}
+                <div className="relative flex-shrink-0">
+                  <div className="w-10 h-10 rounded-full overflow-hidden bg-[#dfe5e7] text-[#54656f] font-semibold text-sm flex items-center justify-center shadow-2xs">
+                    {getProfilePhotoUrl(selectedConversa) ? (
+                      <img
+                        src={getProfilePhotoUrl(selectedConversa)!}
+                        alt={selectedConversa.nome_cliente || 'Cliente'}
+                        className="w-full h-full object-cover"
+                        onError={() => {
+                          const badUrl = getProfilePhotoUrl(selectedConversa);
+                          if (badUrl) setFailedImageUrls((prev) => new Set(prev).add(badUrl));
+                        }}
+                      />
+                    ) : (
+                      <span>{getContactInitials(selectedConversa.nome_cliente)}</span>
+                    )}
                   </div>
                 </div>
 
-                {/* CONTROLE DO JUNINHO: Botão individual no cabeçalho da conversa */}
-                <div className="flex items-center gap-2">
-                  <div className="flex items-center gap-1.5 bg-stone-50 border border-stone-200 rounded-xl p-1 shadow-2xs">
-                    {/* Indicação visual do status atual */}
+                {/* Nome, Telefone e Estado da Conversa */}
+                <div className="min-w-0">
+                  <h2 className="text-[16px] font-medium text-[#111b21] truncate leading-tight">
+                    {selectedConversa.nome_cliente || 'Cliente'}
+                  </h2>
+                  <p className="text-[12px] text-[#667781] truncate leading-tight mt-0.5 flex items-center gap-1.5">
+                    <span className="font-mono">{formatPhone(selectedConversa.telefone_cliente)}</span>
+                    <span>•</span>
                     {selectedConversa.modo_atendimento === 'automatico' ? (
-                      <span className="text-[11px] font-bold px-2 py-1 rounded-lg flex items-center gap-1.5 bg-emerald-100 text-emerald-800 transition">
-                        <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-                        <Bot className="w-3.5 h-3.5 text-emerald-700" />
-                        <span className="hidden sm:inline">Juninho Ativo</span>
+                      <span className="text-[#008069] font-medium flex items-center gap-1">
+                        <Bot className="w-3 h-3" /> Juninho ativo
                       </span>
                     ) : (
-                      <span className="text-[11px] font-bold px-2 py-1 rounded-lg flex items-center gap-1.5 bg-stone-200 text-stone-700 transition">
-                        <User className="w-3.5 h-3.5 text-stone-600" />
-                        <span className="hidden sm:inline">Manual</span>
+                      <span className="text-orange-700 font-medium flex items-center gap-1">
+                        <User className="w-3 h-3" /> Atendimento manual
                       </span>
                     )}
-
-                    {/* Botão de Alternância entre Automático (Juninho) e Manual */}
-                    <button
-                      type="button"
-                      onClick={() => handleToggleJuninho(selectedConversa)}
-                      disabled={updatingModoConversaId === selectedConversa.id}
-                      className={`px-3 py-1 rounded-lg text-xs font-bold transition flex items-center gap-1.5 cursor-pointer active:scale-95 shadow-xs disabled:opacity-60 disabled:cursor-not-allowed ${
-                        selectedConversa.modo_atendimento === 'automatico'
-                          ? 'bg-orange-600 hover:bg-orange-700 text-white'
-                          : 'bg-emerald-600 hover:bg-emerald-700 text-white'
-                      }`}
-                      title={
-                        selectedConversa.modo_atendimento === 'automatico'
-                          ? 'Desativar atendimento automático e assumir manualmente'
-                          : 'Ativar atendimento automático pelo assistente Juninho'
-                      }
-                    >
-                      {updatingModoConversaId === selectedConversa.id ? (
-                        <>
-                          <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                          <span>Atualizando...</span>
-                        </>
-                      ) : selectedConversa.modo_atendimento === 'automatico' ? (
-                        <>
-                          <User className="w-3.5 h-3.5" />
-                          <span>Pausar Juninho</span>
-                        </>
-                      ) : (
-                        <>
-                          <Bot className="w-3.5 h-3.5" />
-                          <span>Ativar Juninho</span>
-                        </>
-                      )}
-                    </button>
-                  </div>
-
-                  {/* Ação de Finalizar Atendimento */}
-                  {selectedConversa.status !== 'finalizada' ? (
-                    <button
-                      type="button"
-                      onClick={() => handleAlterarStatus('finalizada')}
-                      title="Marcar conversa como finalizada"
-                      className="px-2.5 py-1.5 rounded-lg border border-stone-200 text-stone-600 hover:text-stone-900 hover:bg-stone-100 text-xs font-medium cursor-pointer transition hidden lg:inline-flex items-center gap-1"
-                    >
-                      <Check className="w-3.5 h-3.5 text-stone-500" />
-                      <span>Concluir</span>
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => handleAlterarStatus('em_atendimento')}
-                      className="px-2.5 py-1.5 rounded-lg border border-stone-200 text-stone-600 hover:text-stone-900 hover:bg-stone-100 text-xs font-medium cursor-pointer transition hidden lg:inline-flex"
-                    >
-                      <span>Reabrir</span>
-                    </button>
-                  )}
+                  </p>
                 </div>
               </div>
 
-              {/* Mensagem de Erro na alternância do modo de atendimento (se houver) */}
-              {modoError && (
-                <div className="bg-red-50 border-b border-red-200 px-4 py-2 text-xs text-red-700 flex items-center justify-between gap-2 shadow-2xs">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <AlertTriangle className="w-4 h-4 text-red-600 flex-shrink-0" />
-                    <span className="truncate">
-                      <strong>Erro ao atualizar modo:</strong> {modoError}
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setModoError(null)}
-                    className="text-red-500 hover:text-red-800 font-bold px-1.5 py-0.5 rounded text-xs cursor-pointer flex-shrink-0"
-                    title="Fechar aviso de erro"
-                  >
-                    ✕
-                  </button>
-                </div>
-              )}
-
-              {/* Banner de Aviso de Modo de Atendimento */}
-              <div
-                className={`px-4 py-2 text-xs flex items-center justify-between border-b ${
-                  selectedConversa.modo_atendimento === 'automatico'
-                    ? 'bg-emerald-50/90 text-emerald-950 border-emerald-100'
-                    : 'bg-orange-50/90 text-orange-950 border-orange-200'
-                }`}
-              >
-                <div className="flex items-center gap-2 min-w-0">
-                  {selectedConversa.modo_atendimento === 'automatico' ? (
-                    <>
-                      <Bot className="w-4 h-4 text-emerald-600 animate-pulse flex-shrink-0" />
-                      <span className="truncate sm:overflow-visible sm:whitespace-normal">
-                        <strong>Juninho Ativo:</strong> O assistente virtual está respondendo as dúvidas e recebendo pedidos deste cliente automaticamente pelo WhatsApp.
-                      </span>
-                    </>
-                  ) : (
-                    <>
-                      <UserCheck className="w-4 h-4 text-orange-600 flex-shrink-0" />
-                      <span className="truncate sm:overflow-visible sm:whitespace-normal">
-                        <strong>Atendimento Manual:</strong> O Juninho está pausado. Você ou sua equipe assumiram o controle desta conversa.
-                      </span>
-                    </>
-                  )}
-                </div>
-
+              {/* Controles de Ação no Topo da Conversa */}
+              <div className="flex items-center gap-2">
+                {/* Botão de Alternância do Juninho */}
                 <button
                   type="button"
                   onClick={() => handleToggleJuninho(selectedConversa)}
                   disabled={updatingModoConversaId === selectedConversa.id}
-                  className="font-bold underline cursor-pointer hover:opacity-80 ml-2 whitespace-nowrap text-xs flex-shrink-0 disabled:opacity-50"
+                  title={
+                    selectedConversa.modo_atendimento === 'automatico'
+                      ? 'Pausar o Juninho para atender manualmente'
+                      : 'Ativar atendimento automático pelo Juninho'
+                  }
+                  className={`px-3 py-1.5 rounded-full text-xs font-semibold transition flex items-center gap-1.5 cursor-pointer shadow-2xs disabled:opacity-50 ${
+                    selectedConversa.modo_atendimento === 'automatico'
+                      ? 'bg-emerald-50 text-[#008069] border border-emerald-200 hover:bg-emerald-100'
+                      : 'bg-orange-50 text-orange-800 border border-orange-200 hover:bg-orange-100'
+                  }`}
                 >
-                  {updatingModoConversaId === selectedConversa.id
-                    ? 'Atualizando...'
-                    : selectedConversa.modo_atendimento === 'automatico'
-                    ? 'Pausar e Atender'
-                    : 'Reativar Juninho'}
+                  {updatingModoConversaId === selectedConversa.id ? (
+                    <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                  ) : selectedConversa.modo_atendimento === 'automatico' ? (
+                    <>
+                      <Bot className="w-3.5 h-3.5 text-[#008069]" />
+                      <span className="hidden sm:inline">Pausar Juninho</span>
+                    </>
+                  ) : (
+                    <>
+                      <Sparkles className="w-3.5 h-3.5 text-orange-600" />
+                      <span className="hidden sm:inline">Ativar Juninho</span>
+                    </>
+                  )}
+                </button>
+
+                {/* Botão de Concluir Conversa */}
+                {selectedConversa.status !== 'finalizada' ? (
+                  <button
+                    type="button"
+                    onClick={() => handleAlterarStatus('finalizada')}
+                    title="Concluir conversa"
+                    className="px-2.5 py-1.5 rounded-full text-xs font-medium text-[#54656f] hover:text-[#111b21] hover:bg-[#e9edef] transition flex items-center gap-1 cursor-pointer"
+                  >
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                    <span className="hidden lg:inline">Concluir</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => handleAlterarStatus('em_atendimento')}
+                    title="Reabrir conversa"
+                    className="px-2.5 py-1.5 rounded-full text-xs font-medium text-stone-500 hover:text-stone-800 hover:bg-[#e9edef] transition flex items-center gap-1 cursor-pointer"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5 text-stone-500" />
+                    <span className="hidden lg:inline">Reabrir</span>
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* AVISOS DE ERRO (Se houver falha de envio ou alternância) */}
+            {sendError && (
+              <div className="bg-red-50 border-b border-red-200 px-4 py-2 text-xs text-red-700 flex items-center justify-between z-10">
+                <div className="flex items-center gap-2">
+                  <AlertTriangle className="w-4 h-4 text-red-600 flex-shrink-0" />
+                  <span>{sendError}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSendError(null)}
+                  className="text-red-500 hover:text-red-800 font-bold ml-2 cursor-pointer"
+                >
+                  ✕
                 </button>
               </div>
+            )}
 
-              {/* Área de Histórico de Mensagens com Scroll */}
-              <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-3">
-                {isLoadingMensagens ? (
-                  <div className="flex items-center justify-center h-full text-stone-500 text-xs gap-2">
-                    <RefreshCw className="w-5 h-5 animate-spin text-emerald-600" />
-                    <span>Carregando histórico de mensagens...</span>
+            {modoError && (
+              <div className="bg-amber-50 border-b border-amber-200 px-4 py-2 text-xs text-amber-800 flex items-center justify-between z-10">
+                <div className="flex items-center gap-2">
+                  <AlertTriangle className="w-4 h-4 text-amber-600 flex-shrink-0" />
+                  <span>{modoError}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setModoError(null)}
+                  className="text-amber-500 hover:text-amber-800 font-bold ml-2 cursor-pointer"
+                >
+                  ✕
+                </button>
+              </div>
+            )}
+
+            {/* ÁREA DE MENSAGENS COM TEXTURA CLÁSSICA DO WHATSAPP WEB */}
+            <div
+              className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-1 relative"
+              style={{
+                backgroundColor: '#efeae2',
+                backgroundImage: WHATSAPP_WALLPAPER_SVG,
+              }}
+            >
+              {isLoadingMensagens ? (
+                <div className="h-full flex flex-col items-center justify-center text-[#667781] space-y-3">
+                  <RefreshCw className="w-7 h-7 animate-spin text-[#00a884]" />
+                  <p className="text-xs">Carregando histórico de mensagens...</p>
+                </div>
+              ) : mensagens.length === 0 ? (
+                <div className="h-full flex flex-col items-center justify-center text-[#667781] space-y-3">
+                  <div className="w-12 h-12 rounded-full bg-white/80 shadow-2xs flex items-center justify-center">
+                    <MessageSquare className="w-6 h-6 text-[#00a884]" />
                   </div>
-                ) : mensagens.length === 0 ? (
-                  <div className="flex flex-col items-center justify-center h-full text-center text-stone-500 space-y-2">
-                    <div className="w-12 h-12 rounded-full bg-white/80 shadow-xs flex items-center justify-center text-stone-400">
-                      <MessageSquare className="w-6 h-6" />
-                    </div>
-                    <p className="text-sm font-semibold text-stone-700">Nenhuma mensagem registrada</p>
-                    <p className="text-xs text-stone-500 max-w-sm">
-                      Envie uma mensagem abaixo para iniciar o diálogo com o cliente no WhatsApp.
+                  <div className="text-center max-w-sm">
+                    <p className="text-sm font-semibold text-[#111b21]">Início da conversa</p>
+                    <p className="text-xs text-[#667781] mt-1">
+                      Envie uma mensagem abaixo para iniciar o atendimento no WhatsApp.
                     </p>
                   </div>
-                ) : (
-                  mensagens.map((msg) => {
+                </div>
+              ) : (
+                <>
+                  {mensagens.map((msg, idx) => {
                     const isCliente = msg.remetente === 'cliente';
                     const isRobo = msg.remetente === 'robo';
                     const isAtendente = msg.remetente === 'atendente';
 
-                    return (
-                      <div
-                        key={msg.id}
-                        className={`flex flex-col ${
-                          isCliente ? 'items-start' : 'items-end'
-                        }`}
-                      >
-                        <div
-                          className={`max-w-[85%] sm:max-w-[70%] rounded-2xl px-4 py-2.5 shadow-xs relative transition-all ${
-                            isCliente
-                              ? 'bg-white text-stone-900 rounded-tl-xs border border-stone-200/60'
-                              : isRobo
-                              ? 'bg-indigo-50/95 text-stone-900 rounded-tr-xs border border-indigo-200/90'
-                              : 'bg-[#d9fdd3] text-stone-900 rounded-tr-xs border border-emerald-300/60'
-                          }`}
-                        >
-                          {/* Badge de Identificação do Remetente */}
-                          <div className="flex items-center justify-between gap-3 mb-1 text-[10px] font-bold pb-1 border-b border-black/5">
-                            {isCliente && (
-                              <span className="text-stone-600 flex items-center gap-1">
-                                <User className="w-3 h-3 text-stone-500" />
-                                <span>{selectedConversa.nome_cliente || 'Cliente'}</span>
-                              </span>
-                            )}
-                            {isRobo && (
-                              <span className="text-emerald-800 flex items-center gap-1 font-extrabold">
-                                <Bot className="w-3 h-3 text-emerald-600" />
-                                <span>Juninho (Assistente)</span>
-                              </span>
-                            )}
-                            {isAtendente && (
-                              <span className="text-emerald-800 flex items-center gap-1 font-extrabold">
-                                <UserCheck className="w-3 h-3 text-emerald-700" />
-                                <span>Atendente Humano</span>
-                              </span>
-                            )}
+                    // Verificação de divisor de data (Hoje, Ontem, Data)
+                    const isNewDay =
+                      idx === 0 ||
+                      getMessageDayKey(msg.created_at) !== getMessageDayKey(mensagens[idx - 1]?.created_at);
 
-                            {/* Hora */}
-                            <span className="text-[10px] font-medium text-stone-400">
-                              {formatTime(msg.created_at)}
+                    return (
+                      <React.Fragment key={msg.id || idx}>
+                        {/* Separador de Data estilo WhatsApp Web */}
+                        {isNewDay && (
+                          <div className="flex justify-center my-3 sticky top-1 z-10 select-none">
+                            <span className="px-3 py-1 rounded-md text-[12px] font-medium bg-white/95 text-[#54656f] shadow-2xs border border-[#e9edef]/80 uppercase tracking-wide">
+                              {getMessageDateDivider(msg.created_at)}
                             </span>
                           </div>
+                        )}
 
-                          {/* Conteúdo da Mensagem */}
-                          <div className="text-sm whitespace-pre-wrap break-words leading-relaxed">
-                            {msg.conteudo}
-                          </div>
+                        {/* Balão de Mensagem: Recebida (Branco à esquerda) vs Enviada (#d9fdd3 à direita) */}
+                        <div className={`flex w-full ${isCliente ? 'justify-start' : 'justify-end'} mb-1`}>
+                          <div
+                            className={`relative max-w-[85%] sm:max-w-[70%] md:max-w-[65%] px-3 pt-1.5 pb-1.5 shadow-2xs text-[#111b21] text-[14.2px] leading-[19px] ${
+                              isCliente
+                                ? 'bg-white rounded-lg rounded-tl-none border border-stone-200/50'
+                                : 'bg-[#d9fdd3] rounded-lg rounded-tr-none border border-emerald-200/40'
+                            }`}
+                          >
+                            {/* Identificador se a mensagem foi disparada pelo robô Juninho */}
+                            {isRobo && (
+                              <div className="flex items-center gap-1 text-[11px] font-semibold text-emerald-800 mb-0.5 select-none">
+                                <Bot className="w-3 h-3 text-[#008069]" />
+                                <span>Juninho</span>
+                              </div>
+                            )}
 
-                          {/* Indicador de Status de Entrega para Atendente */}
-                          {!isCliente && (
-                            <div className="flex items-center justify-end gap-1 mt-1">
-                              <CheckCheck className="w-3.5 h-3.5 text-emerald-600" />
+                            {/* Conteúdo da Mensagem com suporte a quebras de linha */}
+                            <div className="whitespace-pre-wrap break-words">{msg.conteudo}</div>
+
+                            {/* Horário e Indicadores de Entrega no canto inferior direito */}
+                            <div className="flex items-center justify-end gap-1 text-[11px] text-[#667781] mt-0.5 select-none float-right ml-3">
+                              <span>{formatTime(msg.created_at)}</span>
+                              {!isCliente && (
+                                <CheckCheck className="w-3.5 h-3.5 text-[#53bdeb]" />
+                              )}
                             </div>
-                          )}
+                          </div>
                         </div>
-                      </div>
+                      </React.Fragment>
                     );
-                  })
-                )}
-                <div ref={messagesEndRef} />
+                  })}
+                  <div ref={messagesEndRef} />
+                </>
+              )}
+            </div>
+
+            {/* CAMPO DE DIGITAÇÃO E ENVIO (WhatsApp Web Input Footer) */}
+            <div className="bg-[#f0f2f5] px-3 py-2 border-t border-[#e9edef] flex items-end gap-2 flex-shrink-0 z-10">
+              {/* Campo de Texto com Fundo Branco Arredondado */}
+              <div className="flex-1 bg-white rounded-lg border border-[#e9edef] px-3.5 py-2 flex items-center shadow-2xs focus-within:border-[#00a884] transition-all">
+                <textarea
+                  ref={textareaRef}
+                  rows={1}
+                  placeholder="Mensagem"
+                  value={inputTexto}
+                  onChange={handleTextareaChange}
+                  onKeyDown={handleKeyDown}
+                  disabled={isSending}
+                  className="w-full bg-transparent text-[15px] text-[#111b21] placeholder-[#667781] outline-hidden resize-none max-h-28 overflow-y-auto leading-[20px]"
+                />
               </div>
 
-              {/* Barra de Digitação e Envio */}
-              <div className="bg-white border-t border-stone-200 p-3 sm:p-4 flex-shrink-0">
-                {/* Mensagem de Erro no Envio */}
-                {sendError && (
-                  <div className="mb-2.5 max-w-4xl mx-auto px-3.5 py-2 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs flex items-center justify-between gap-2 shadow-2xs">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <AlertTriangle className="w-4 h-4 text-red-600 flex-shrink-0" />
-                      <span className="truncate">
-                        <strong>Erro ao enviar:</strong> {sendError}
-                      </span>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => setSendError(null)}
-                      className="text-red-500 hover:text-red-700 font-bold px-1.5 py-0.5 rounded text-xs cursor-pointer flex-shrink-0"
-                      title="Fechar aviso de erro"
-                    >
-                      ✕
-                    </button>
-                  </div>
+              {/* Botão de Envio Redondo Verde do WhatsApp (#00a884) */}
+              <button
+                type="button"
+                onClick={() => handleEnviarMensagem()}
+                disabled={isSending || !inputTexto.trim()}
+                title="Enviar mensagem (Enter)"
+                className="w-10 h-10 rounded-full bg-[#00a884] hover:bg-[#008f72] active:scale-95 text-white flex items-center justify-center transition shadow-2xs cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed flex-shrink-0"
+              >
+                {isSending ? (
+                  <RefreshCw className="w-4 h-4 animate-spin text-white" />
+                ) : (
+                  <Send className="w-4 h-4 text-white -mr-0.5" />
                 )}
-
-                <form
-                  onSubmit={handleEnviarMensagem}
-                  className="flex items-end gap-2 max-w-4xl mx-auto"
-                >
-                  <div className="flex-1 bg-stone-100 rounded-2xl border border-stone-200 px-3 py-2 focus-within:ring-2 focus-within:ring-emerald-500/30 focus-within:border-emerald-500 focus-within:bg-white transition flex items-center">
-                    <textarea
-                      ref={textareaRef}
-                      value={inputTexto}
-                      onChange={(e) => {
-                        setInputTexto(e.target.value);
-                        if (sendError) setSendError(null);
-                      }}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' && !e.shiftKey) {
-                          e.preventDefault();
-                          handleEnviarMensagem();
-                        }
-                      }}
-                      placeholder="Digite uma mensagem como atendente... (Pressione Enter para enviar)"
-                      rows={1}
-                      disabled={isSending}
-                      className="w-full bg-transparent resize-none text-xs sm:text-sm text-stone-800 placeholder-stone-400 focus:outline-none max-h-24 scrollbar-thin disabled:opacity-70"
-                    />
-                  </div>
-
-                  <button
-                    type="submit"
-                    disabled={!inputTexto.trim() || isSending}
-                    className="h-10 w-10 sm:w-auto sm:px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed text-white font-bold text-xs flex items-center justify-center gap-1.5 transition shadow-xs cursor-pointer flex-shrink-0"
-                  >
-                    {isSending ? (
-                      <RefreshCw className="w-4 h-4 animate-spin" />
-                    ) : (
-                      <>
-                        <Send className="w-4 h-4" />
-                        <span className="hidden sm:inline">Enviar</span>
-                      </>
-                    )}
-                  </button>
-                </form>
-
-                <div className="flex items-center justify-between text-[11px] text-stone-400 mt-2 px-1">
-                  <span>Enviando como <strong>Atendente</strong> para {formatPhone(selectedConversa.telefone_cliente)}</span>
-                  <span className="hidden sm:inline">Shift + Enter para quebra de linha</span>
-                </div>
+              </button>
+            </div>
+          </div>
+        ) : (
+          /* TELA INICIAL QUANDO NENHUMA CONVERSA ESTÁ SELECIONADA (WhatsApp Web Welcome) */
+          <div className="hidden md:flex flex-1 flex-col items-center justify-center bg-[#f0f2f5] border-b-[6px] border-[#00a884] p-8 text-center select-none">
+            <div className="max-w-md flex flex-col items-center">
+              {/* Ilustração Circular WhatsApp Web */}
+              <div className="w-24 h-24 rounded-full bg-[#dfe5e7]/80 flex items-center justify-center mb-6 shadow-xs">
+                <svg viewBox="0 0 24 24" fill="currentColor" className="w-12 h-12 text-[#00a884]">
+                  <path d="M12.04 2C6.58 2 2.13 6.45 2.13 11.91C2.13 13.66 2.59 15.36 3.45 16.86L2.05 22L7.3 20.62C8.75 21.41 10.38 21.83 12.04 21.83C17.5 21.83 21.95 17.38 21.95 11.92C21.95 9.27 20.92 6.78 19.05 4.91C17.18 3.03 14.69 2 12.04 2ZM12.04 20.15C10.56 20.15 9.11 19.76 7.85 19.01L7.55 18.83L4.43 19.65L5.26 16.61L5.06 16.29C4.24 14.99 3.8 13.47 3.8 11.91C3.8 7.37 7.5 3.67 12.05 3.67C14.25 3.67 16.31 4.53 17.87 6.09C19.42 7.65 20.28 9.72 20.28 11.92C20.28 16.46 16.58 20.15 12.04 20.15Z" />
+                </svg>
               </div>
-            </>
-          ) : (
-            /* Tela Vazia: Nenhuma Conversa Selecionada */
-            <div className="flex-1 flex flex-col items-center justify-center p-8 text-center bg-white/70 backdrop-blur-xs">
-              <div className="max-w-md space-y-4">
-                <div className="w-20 h-20 rounded-3xl bg-emerald-50 border border-emerald-200 text-emerald-600 flex items-center justify-center mx-auto shadow-sm">
-                  <svg viewBox="0 0 24 24" fill="currentColor" className="w-10 h-10">
-                    <path d="M12.04 2C6.58 2 2.13 6.45 2.13 11.91C2.13 13.66 2.59 15.36 3.45 16.86L2.05 22L7.3 20.62C8.75 21.41 10.38 21.83 12.04 21.83C17.5 21.83 21.95 17.38 21.95 11.92C21.95 9.27 20.92 6.78 19.05 4.91C17.18 3.03 14.69 2 12.04 2ZM12.04 20.15C10.56 20.15 9.11 19.76 7.85 19.01L7.55 18.83L4.43 19.65L5.26 16.61L5.06 16.29C4.24 14.99 3.8 13.47 3.8 11.91C3.8 7.37 7.5 3.67 12.05 3.67C14.25 3.67 16.31 4.53 17.87 6.09C19.42 7.65 20.28 9.72 20.28 11.92C20.28 16.46 16.58 20.15 12.04 20.15Z" />
-                  </svg>
-                </div>
 
-                <div>
-                  <h2 className="text-xl font-bold text-stone-900">
-                    WhatsApp Cardápio Plus
-                  </h2>
-                  <p className="text-xs text-stone-500 mt-1 leading-relaxed">
-                    Selecione uma conversa ao lado para visualizar o histórico de mensagens, atender chamados de suporte e controlar o atendimento automático do Juninho.
-                  </p>
-                </div>
+              <h2 className="text-[28px] font-light text-[#41525d] mb-3">
+                WhatsApp Web no Cardápio Plus
+              </h2>
 
-                <div className="pt-2 grid grid-cols-2 gap-2 text-left">
-                  <div className="p-3 rounded-xl bg-stone-50 border border-stone-200">
-                    <div className="flex items-center gap-1.5 text-xs font-bold text-stone-800">
-                      <Bot className="w-4 h-4 text-emerald-600" />
-                      <span>Juninho Automático</span>
-                    </div>
-                    <p className="text-[11px] text-stone-500 mt-1">
-                      Responde clientes e monta pedidos automaticamente pelo WhatsApp.
-                    </p>
-                  </div>
-                  <div className="p-3 rounded-xl bg-stone-50 border border-stone-200">
-                    <div className="flex items-center gap-1.5 text-xs font-bold text-stone-800">
-                      <UserCheck className="w-4 h-4 text-orange-600" />
-                      <span>Atendimento Manual</span>
-                    </div>
-                    <p className="text-[11px] text-stone-500 mt-1">
-                      Pause o Juninho a qualquer momento para conversar diretamente com seu cliente.
-                    </p>
-                  </div>
-                </div>
+              <p className="text-[14px] text-[#667781] leading-relaxed mb-8">
+                Envie e receba mensagens dos seus clientes em tempo real. O atendimento automático do Juninho atende pedidos de delivery enquanto você acompanha todas as conversas.
+              </p>
+
+              {/* Conexão e Criptografia */}
+              <div className="flex items-center gap-1.5 text-[12px] text-[#8696a0]">
+                <Lock className="w-3.5 h-3.5" />
+                <span>Conectado à D-API com sincronização em tempo real</span>
               </div>
             </div>
-          )}
-        </div>
+          </div>
+        )}
+
       </div>
 
       {/* ===================================================================== */}
-      {/* MODAL DE GERENCIAMENTO DA CONEXÃO D-API & QR CODE */}
+      {/* MODAL DE GERENCIAMENTO DA CONEXÃO D-API & QR CODE                    */}
       {/* ===================================================================== */}
       {isConnectionModalOpen && (
-        <div className="fixed inset-0 z-50 bg-stone-900/60 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
-          <div className="bg-white rounded-3xl max-w-4xl w-full max-h-[90vh] overflow-y-auto shadow-2xl border border-stone-200">
+        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
+          <div className="bg-white rounded-2xl max-w-4xl w-full max-h-[90vh] overflow-y-auto shadow-2xl border border-stone-200">
             <div className="sticky top-0 bg-white border-b border-stone-200 px-6 py-4 flex items-center justify-between z-10">
               <div className="flex items-center gap-2">
-                <QrCode className="w-5 h-5 text-emerald-600" />
-                <h3 className="font-bold text-stone-900 text-base">
-                  Configurações de Conexão WhatsApp (D-API)
+                <QrCode className="w-5 h-5 text-[#00a884]" />
+                <h3 className="font-bold text-[#111b21] text-base">
+                  Conexão WhatsApp (D-API)
                 </h3>
               </div>
               <button
@@ -1430,7 +1368,7 @@ export const WhatsAppChatView: React.FC<WhatsAppChatViewProps> = ({ user }) => {
                   setIsConnectionModalOpen(false);
                   checkConnection(true);
                 }}
-                className="w-8 h-8 rounded-full bg-stone-100 hover:bg-stone-200 flex items-center justify-center text-stone-600 transition cursor-pointer"
+                className="w-8 h-8 rounded-full bg-stone-100 hover:bg-stone-200 flex items-center justify-center text-[#54656f] transition cursor-pointer"
               >
                 ✕
               </button>

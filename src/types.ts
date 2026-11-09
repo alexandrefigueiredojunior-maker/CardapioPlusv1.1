@@ -559,6 +559,8 @@ export interface ConversaWhatsApp {
   mensagens_nao_lidas: number;
   modo_atendimento: ModoAtendimentoWhatsApp;
   status: StatusConversaWhatsApp;
+  foto_perfil?: string | null;
+  foto_url?: string | null;
   created_at: string;
   updated_at: string;
 }
