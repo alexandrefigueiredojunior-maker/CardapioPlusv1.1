@@ -256,11 +256,39 @@ export const WhatsAppChatView: React.FC<WhatsAppChatViewProps> = ({ user }) => {
     return conversas.find((c) => c.id === selectedConversaId) || null;
   }, [conversas, selectedConversaId]);
 
+  // Referências estáveis para callbacks assíncronos e Realtime (evita re-subscrições redundantes)
+  const selectedConversaIdRef = useRef(selectedConversaId);
+  selectedConversaIdRef.current = selectedConversaId;
+
+  const soundEnabledRef = useRef(soundEnabled);
+  soundEnabledRef.current = soundEnabled;
+
+  const conversasRef = useRef(conversas);
+  conversasRef.current = conversas;
+
   const scrollToBottom = (smooth = true) => {
     if (messagesEndRef.current) {
       messagesEndRef.current.scrollIntoView({ behavior: smooth ? 'smooth' : 'auto' });
     }
   };
+
+  /**
+   * Seleciona uma conversa, desbloqueia áudio se necessário, zera imediatamente o contador
+   * de mensagens não lidas na interface e persiste no banco de dados Supabase.
+   */
+  const handleSelectConversa = useCallback((conversaId: string) => {
+    whatsAppSoundManager.ensureAudioUnlocked();
+
+    setSelectedConversaId(conversaId);
+
+    // Zera contagem de não lidas na interface imediatamente
+    setConversas((prev) =>
+      prev.map((c) => (c.id === conversaId ? { ...c, mensagens_nao_lidas: 0 } : c))
+    );
+
+    // Persiste no banco Supabase
+    marcarConversaComoLida(conversaId);
+  }, []);
 
   /**
    * 1. Carga inicial das conversas do restaurante autenticado
@@ -314,24 +342,36 @@ export const WhatsAppChatView: React.FC<WhatsAppChatViewProps> = ({ user }) => {
             });
 
             // Dispara alerta se entrar aguardando atendente
-            if (nova.status === 'aguardando_atendente' && soundEnabled) {
+            if (nova.status === 'aguardando_atendente' && soundEnabledRef.current) {
               whatsAppSoundManager.triggerAlertIfNew(nova.id);
             }
           } else if (payload.eventType === 'UPDATE') {
             const atualizada = payload.new as ConversaWhatsApp;
             setConversas((prev) => {
-              const updated = prev.map((c) => (c.id === atualizada.id ? { ...c, ...atualizada } : c));
+              const updated = prev.map((c) => {
+                if (c.id === atualizada.id) {
+                  const isSelected = c.id === selectedConversaIdRef.current;
+                  return {
+                    ...c,
+                    ...atualizada,
+                    mensagens_nao_lidas: isSelected
+                      ? 0
+                      : (atualizada.mensagens_nao_lidas ?? c.mensagens_nao_lidas),
+                  };
+                }
+                return c;
+              });
               return sortConversasByLatestMessage(updated);
             });
 
             // Dispara alerta se entrar em aguardando_atendente
-            if (atualizada.status === 'aguardando_atendente' && soundEnabled) {
+            if (atualizada.status === 'aguardando_atendente' && soundEnabledRef.current) {
               whatsAppSoundManager.triggerAlertIfNew(atualizada.id);
             }
           } else if (payload.eventType === 'DELETE') {
             const removida = payload.old as { id: string };
             setConversas((prev) => prev.filter((c) => c.id !== removida.id));
-            if (selectedConversaId === removida.id) {
+            if (selectedConversaIdRef.current === removida.id) {
               setSelectedConversaId(null);
             }
           }
@@ -342,7 +382,7 @@ export const WhatsAppChatView: React.FC<WhatsAppChatViewProps> = ({ user }) => {
     return () => {
       supabase.removeChannel(channel);
     };
-  }, [restauranteId, soundEnabled, selectedConversaId]);
+  }, [restauranteId]);
 
   /**
    * 3. Carrega as mensagens ao selecionar uma conversa
@@ -367,9 +407,9 @@ export const WhatsAppChatView: React.FC<WhatsAppChatViewProps> = ({ user }) => {
         if (!isCancelled) setIsLoadingMensagens(false);
       });
 
-    // Marca mensagens como lidas
+    // Marca mensagens como lidas na abertura
     marcarConversaComoLida(selectedConversaId).then((success) => {
-      if (success) {
+      if (success && !isCancelled) {
         setConversas((prev) =>
           prev.map((c) => (c.id === selectedConversaId ? { ...c, mensagens_nao_lidas: 0 } : c))
         );
@@ -384,7 +424,7 @@ export const WhatsAppChatView: React.FC<WhatsAppChatViewProps> = ({ user }) => {
   /**
    * 4. Supabase Realtime para a tabela `mensagens_whatsapp`
    * Monitora novas mensagens recebidas ou enviadas em qualquer conversa.
-   * Reordena a lista imediatamente pela data da mensagem e atualiza a prévia.
+   * Reproduz som para mensagens recebidas de clientes e reordena imediatamente a lista.
    */
   useEffect(() => {
     if (!restauranteId) return;
@@ -403,20 +443,32 @@ export const WhatsAppChatView: React.FC<WhatsAppChatViewProps> = ({ user }) => {
           if (!novaMsg || !novaMsg.conversa_id) return;
 
           const msgTime = novaMsg.created_at || new Date().toISOString();
+          const currentSelectedId = selectedConversaIdRef.current;
+          const isSelected = novaMsg.conversa_id === currentSelectedId;
+          const isCliente = novaMsg.remetente === 'cliente';
 
-          // Se pertencer à conversa atualmente aberta, adiciona na lista de mensagens
-          if (novaMsg.conversa_id === selectedConversaId) {
+          // 1. SOM DE NOTIFICAÇÃO:
+          // Toca som exclusivamente para mensagens recebidas do cliente (remetente === 'cliente')
+          // Não toca para mensagens enviadas pelo próprio restaurante ('atendente') ou pelo Juninho ('robo')
+          // Toca mesmo se o usuário estiver vendo outra conversa ou a conversa atual
+          if (isCliente && soundEnabledRef.current) {
+            whatsAppSoundManager.playIncomingMessageSound(novaMsg.id);
+          }
+
+          // 2. Se pertencer à conversa atualmente aberta, adiciona na janela de chat
+          if (isSelected) {
             setMensagens((prev) => {
               if (prev.some((m) => m.id === novaMsg.id)) return prev;
               return [...prev, novaMsg];
             });
             setTimeout(() => scrollToBottom(true), 60);
 
-            // Zera contagem de não lidas para a conversa aberta
-            marcarConversaComoLida(selectedConversaId);
+            // Marca conversa como lida no Supabase
+            marcarConversaComoLida(currentSelectedId);
           }
 
-          // Atualiza a conversa correspondente na lista e reordena imediatamente para o topo
+          // 3. Atualiza a conversa na lista, incrementa mensagens não lidas e reordena para o topo
+          let computedUnreadForDb: number | null = null;
           setConversas((prev) => {
             const existe = prev.some((c) => c.id === novaMsg.conversa_id);
             if (!existe) {
@@ -426,14 +478,20 @@ export const WhatsAppChatView: React.FC<WhatsAppChatViewProps> = ({ user }) => {
 
             const updatedList = prev.map((c) => {
               if (c.id === novaMsg.conversa_id) {
-                const isSelected = c.id === selectedConversaId;
-                const unreadIncrement = !isSelected && novaMsg.remetente === 'cliente' ? 1 : 0;
+                const unreadCount = isSelected
+                  ? 0
+                  : isCliente
+                  ? (c.mensagens_nao_lidas || 0) + 1
+                  : (c.mensagens_nao_lidas || 0);
+
+                computedUnreadForDb = unreadCount;
+
                 return {
                   ...c,
                   ultima_mensagem: novaMsg.conteudo,
                   ultima_mensagem_em: msgTime,
                   updated_at: msgTime,
-                  mensagens_nao_lidas: (c.mensagens_nao_lidas || 0) + unreadIncrement,
+                  mensagens_nao_lidas: unreadCount,
                 };
               }
               return c;
@@ -442,15 +500,25 @@ export const WhatsAppChatView: React.FC<WhatsAppChatViewProps> = ({ user }) => {
             return sortConversasByLatestMessage(updatedList);
           });
 
-          // Atualiza também no Supabase para manter o banco sincronizado
+          // 4. Sincroniza também no Supabase para manter a contagem de não lidas e o horário persistidos
+          const updatePayload: Record<string, any> = {
+            ultima_mensagem: novaMsg.conteudo,
+            ultima_mensagem_em: msgTime,
+            updated_at: msgTime,
+          };
+
+          if (isSelected) {
+            updatePayload.mensagens_nao_lidas = 0;
+          } else if (isCliente) {
+            const currentConv = conversasRef.current.find((c) => c.id === novaMsg.conversa_id);
+            const calculated = (currentConv?.mensagens_nao_lidas || 0) + 1;
+            updatePayload.mensagens_nao_lidas = computedUnreadForDb !== null ? computedUnreadForDb : calculated;
+          }
+
           Promise.resolve(
             supabase
               .from('conversas_whatsapp')
-              .update({
-                ultima_mensagem: novaMsg.conteudo,
-                ultima_mensagem_em: msgTime,
-                updated_at: msgTime,
-              })
+              .update(updatePayload)
               .eq('id', novaMsg.conversa_id)
           ).catch(() => {});
         }
@@ -460,7 +528,7 @@ export const WhatsAppChatView: React.FC<WhatsAppChatViewProps> = ({ user }) => {
     return () => {
       supabase.removeChannel(channel);
     };
-  }, [restauranteId, selectedConversaId, loadConversas]);
+  }, [restauranteId, loadConversas]);
 
   /**
    * 5. Envio de mensagem pelo atendente via Edge Function DAPI-SEND-MESSAGE
@@ -818,12 +886,25 @@ export const WhatsAppChatView: React.FC<WhatsAppChatViewProps> = ({ user }) => {
               {/* Alerta Sonoro */}
               <button
                 type="button"
-                onClick={() => setSoundEnabled((prev) => !prev)}
-                title={soundEnabled ? 'Silenciar notificações sonoras' : 'Ativar notificações sonoras'}
-                className="p-2 rounded-full hover:bg-[#e9edef] transition cursor-pointer"
+                onClick={() => {
+                  whatsAppSoundManager.ensureAudioUnlocked();
+                  setSoundEnabled((prev) => {
+                    const next = !prev;
+                    if (next) {
+                      whatsAppSoundManager.playIncomingMessageSound();
+                    }
+                    return next;
+                  });
+                }}
+                title={soundEnabled ? 'Silenciar notificações sonoras' : 'Ativar notificações sonoras (clique para ativar e testar o som)'}
+                className={`p-2 rounded-full transition cursor-pointer ${
+                  soundEnabled
+                    ? 'text-[#008069] bg-[#e7fce3] hover:bg-[#d8f8d2]'
+                    : 'text-stone-400 hover:bg-[#e9edef]'
+                }`}
               >
                 {soundEnabled ? (
-                  <Volume2 className="w-5 h-5 text-[#54656f]" />
+                  <Volume2 className="w-5 h-5 text-[#008069]" />
                 ) : (
                   <VolumeX className="w-5 h-5 text-stone-400" />
                 )}
@@ -959,15 +1040,22 @@ export const WhatsAppChatView: React.FC<WhatsAppChatViewProps> = ({ user }) => {
                 return (
                   <div
                     key={conversa.id}
-                    onClick={() => setSelectedConversaId(conversa.id)}
+                    onClick={() => handleSelectConversa(conversa.id)}
                     className={`h-[72px] flex items-center px-3.5 cursor-pointer transition-colors relative border-b border-[#f0f2f5] ${
                       isSelected
                         ? 'bg-[#f0f2f5]'
+                        : hasUnread
+                        ? 'bg-[#f0f9f4]/70 hover:bg-[#e7f6ec]'
                         : isAguardando
                         ? 'bg-amber-50/50 hover:bg-amber-50/80'
                         : 'hover:bg-[#f5f6f6]'
                     }`}
                   >
+                    {/* Indicador visual de nova mensagem não lida na lateral esquerda */}
+                    {hasUnread && !isSelected && (
+                      <div className="absolute left-0 top-2 bottom-2 w-1 bg-[#25d366] rounded-r" />
+                    )}
+
                     {/* Avatar do Contato (48x48 circular) */}
                     <div className="relative flex-shrink-0 mr-3">
                       <div className="w-12 h-12 rounded-full overflow-hidden bg-[#dfe5e7] text-[#54656f] font-semibold text-sm flex items-center justify-center shadow-2xs">
@@ -1002,14 +1090,14 @@ export const WhatsAppChatView: React.FC<WhatsAppChatViewProps> = ({ user }) => {
                       <div className="flex items-center justify-between gap-1 mb-0.5">
                         <span
                           className={`text-[15px] truncate leading-tight ${
-                            hasUnread ? 'text-[#111b21] font-semibold' : 'text-[#111b21] font-normal'
+                            hasUnread ? 'text-[#111b21] font-bold' : 'text-[#111b21] font-normal'
                           }`}
                         >
                           {conversa.nome_cliente || 'Cliente'}
                         </span>
                         <span
                           className={`text-[12px] whitespace-nowrap ml-2 ${
-                            hasUnread ? 'text-[#25d366] font-semibold' : 'text-[#667781]'
+                            hasUnread ? 'text-[#25d366] font-bold' : 'text-[#667781]'
                           }`}
                         >
                           {formatListTimestamp(conversa.ultima_mensagem_em || conversa.updated_at || conversa.created_at)}
@@ -1020,7 +1108,7 @@ export const WhatsAppChatView: React.FC<WhatsAppChatViewProps> = ({ user }) => {
                       <div className="flex items-center justify-between gap-2">
                         <p
                           className={`text-[13px] truncate leading-tight ${
-                            hasUnread ? 'text-[#111b21] font-medium' : 'text-[#667781]'
+                            hasUnread ? 'text-[#111b21] font-semibold' : 'text-[#667781]'
                           }`}
                         >
                           {conversa.ultima_mensagem || (
@@ -1038,7 +1126,7 @@ export const WhatsAppChatView: React.FC<WhatsAppChatViewProps> = ({ user }) => {
                           )}
 
                           {hasUnread && (
-                            <span className="min-w-[20px] h-5 rounded-full bg-[#25d366] text-white text-[11px] font-bold px-1.5 flex items-center justify-center shadow-2xs">
+                            <span className="min-w-[20px] h-5 rounded-full bg-[#25d366] text-white text-[11px] font-bold px-1.5 flex items-center justify-center shadow-xs">
                               {conversa.mensagens_nao_lidas}
                             </span>
                           )}

@@ -412,15 +412,54 @@ export async function enviarMensagemWhatsApp(params: {
 }
 
 /**
- * Gerenciador de alerta sonoro Web Audio API para 'aguardando_atendente'
- * Garante que cada evento de chamada toque no máximo 1 vez (evita repetições).
+ * Gerenciador de alertas sonoros Web Audio API para WhatsApp
+ * - Alerta de fila ('aguardando_atendente')
+ * - Notificação de nova mensagem recebida de cliente com deduplicação de ID
+ * - Desbloqueio automático de políticas de autoplay dos navegadores
  */
 class WhatsAppSoundAlertManager {
   private audioCtx: AudioContext | null = null;
   private notifiedConversations = new Map<string, number>(); // conversaId -> timestamp do último alerta
+  private playedMessageIds = new Set<string>(); // IDs de mensagens já notificadas sonoramente
 
-  // Limite de 5 minutos antes de permitir tocar novamente para a mesma conversa
+  // Limite de 5 minutos antes de permitir tocar novamente para a mesma conversa em fila
   private REPEAT_COOLDOWN_MS = 5 * 60 * 1000;
+
+  constructor() {
+    this.initAutoplayUnlock();
+  }
+
+  /**
+   * Registra ouvintes para desbloquear o AudioContext no primeiro gesto do usuário
+   */
+  private initAutoplayUnlock() {
+    if (typeof window === 'undefined') return;
+
+    const unlock = () => {
+      this.ensureAudioUnlocked();
+      window.removeEventListener('click', unlock);
+      window.removeEventListener('keydown', unlock);
+      window.removeEventListener('touchstart', unlock);
+    };
+
+    window.addEventListener('click', unlock, { passive: true });
+    window.addEventListener('keydown', unlock, { passive: true });
+    window.addEventListener('touchstart', unlock, { passive: true });
+  }
+
+  /**
+   * Garante que o AudioContext seja inicializado ou retomado caso esteja suspenso
+   */
+  public ensureAudioUnlocked(): void {
+    try {
+      const ctx = this.getAudioContext();
+      if (ctx && ctx.state === 'suspended') {
+        ctx.resume().catch(() => {});
+      }
+    } catch {
+      // Ignora erro silenciosamente
+    }
+  }
 
   private getAudioContext(): AudioContext | null {
     if (typeof window === 'undefined') return null;
@@ -431,11 +470,75 @@ class WhatsAppSoundAlertManager {
         this.audioCtx = new AudioCtxClass();
       }
       if (this.audioCtx.state === 'suspended') {
-        this.audioCtx.resume();
+        this.audioCtx.resume().catch(() => {});
       }
       return this.audioCtx;
     } catch {
       return null;
+    }
+  }
+
+  /**
+   * Reproduz o som característico de nova mensagem recebida (estilo WhatsApp Web)
+   * Deduplica pelo ID da mensagem para evitar repetições entre Realtime e recarregamentos.
+   */
+  public playIncomingMessageSound(messageId?: string): boolean {
+    if (messageId) {
+      if (this.playedMessageIds.has(messageId)) {
+        return false;
+      }
+      this.playedMessageIds.add(messageId);
+
+      // Mantém no máximo 500 IDs para evitar vazamento de memória
+      if (this.playedMessageIds.size > 500) {
+        const oldestId = this.playedMessageIds.values().next().value;
+        if (oldestId) {
+          this.playedMessageIds.delete(oldestId);
+        }
+      }
+    }
+
+    try {
+      const ctx = this.getAudioContext();
+      if (!ctx) return false;
+
+      if (ctx.state === 'suspended') {
+        ctx.resume().catch(() => {});
+      }
+
+      const now = ctx.currentTime;
+
+      // Toque suave e brilhante em dois tons ascendentes (WhatsApp Incoming Message)
+      // Tom 1: Lá 880Hz
+      const osc1 = ctx.createOscillator();
+      const gain1 = ctx.createGain();
+      osc1.type = 'sine';
+      osc1.frequency.setValueAtTime(880, now);
+      gain1.gain.setValueAtTime(0, now);
+      gain1.gain.linearRampToValueAtTime(0.25, now + 0.015);
+      gain1.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
+      osc1.connect(gain1);
+      gain1.connect(ctx.destination);
+      osc1.start(now);
+      osc1.stop(now + 0.16);
+
+      // Tom 2: Mi alto 1318.5Hz (mais claro e brilhante)
+      const osc2 = ctx.createOscillator();
+      const gain2 = ctx.createGain();
+      osc2.type = 'sine';
+      osc2.frequency.setValueAtTime(1318.5, now + 0.07);
+      gain2.gain.setValueAtTime(0, now + 0.07);
+      gain2.gain.linearRampToValueAtTime(0.3, now + 0.085);
+      gain2.gain.exponentialRampToValueAtTime(0.001, now + 0.32);
+      osc2.connect(gain2);
+      gain2.connect(ctx.destination);
+      osc2.start(now + 0.07);
+      osc2.stop(now + 0.32);
+
+      return true;
+    } catch (e) {
+      console.warn('[WhatsAppSoundManager] Não foi possível reproduzir som de mensagem:', e);
+      return false;
     }
   }
 
@@ -463,6 +566,10 @@ class WhatsAppSoundAlertManager {
     try {
       const ctx = this.getAudioContext();
       if (!ctx) return;
+
+      if (ctx.state === 'suspended') {
+        ctx.resume().catch(() => {});
+      }
 
       const now = ctx.currentTime;
 
