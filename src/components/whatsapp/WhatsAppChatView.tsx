@@ -277,40 +277,48 @@ export const WhatsAppChatView: React.FC<WhatsAppChatViewProps> = ({ user }) => {
    * de mensagens não lidas na interface e persiste no banco de dados Supabase.
    */
   const handleSelectConversa = useCallback((conversaId: string) => {
+    if (!conversaId) return;
+
     whatsAppSoundManager.ensureAudioUnlocked();
 
     setSelectedConversaId(conversaId);
 
-    // Zera contagem de não lidas na interface imediatamente
+    // Zera contagem de não lidas na interface imediatamente e exclusivamente para a conversa selecionada
     setConversas((prev) =>
       prev.map((c) => (c.id === conversaId ? { ...c, mensagens_nao_lidas: 0 } : c))
     );
 
-    // Persiste no banco Supabase
+    // Persiste no banco Supabase exclusivamente para o ID desta conversa
     marcarConversaComoLida(conversaId);
   }, []);
 
   /**
    * 1. Carga inicial das conversas do restaurante autenticado
    * Ordena estritamente pela data da última mensagem
+   * NUNCA seleciona automaticamente nenhuma conversa ao abrir a tela ou carregar a lista,
+   * garantindo que nenhum indicador de mensagens não lidas seja apagado.
    */
   const loadConversas = useCallback(async () => {
     if (!restauranteId) return;
     setIsLoadingConversas(true);
     try {
       const data = await fetchConversasWhatsApp(restauranteId);
-      setConversas(data);
 
-      // Se há conversas e nenhuma selecionada em desktop, seleciona a primeira
-      if (data.length > 0 && !selectedConversaId && window.innerWidth >= 768) {
-        setSelectedConversaId(data[0].id);
-      }
+      // Preserva o estado de não lidas e mantém a conversa atualmente selecionada com 0 apenas se estiver aberta
+      setConversas(
+        data.map((c) => {
+          if (selectedConversaIdRef.current && c.id === selectedConversaIdRef.current) {
+            return { ...c, mensagens_nao_lidas: 0 };
+          }
+          return c;
+        })
+      );
     } catch (err) {
       console.warn('[WhatsAppChatView] Falha ao carregar conversas:', err);
     } finally {
       setIsLoadingConversas(false);
     }
-  }, [restauranteId, selectedConversaId]);
+  }, [restauranteId]);
 
   useEffect(() => {
     loadConversas();
@@ -351,12 +359,15 @@ export const WhatsAppChatView: React.FC<WhatsAppChatViewProps> = ({ user }) => {
               const updated = prev.map((c) => {
                 if (c.id === atualizada.id) {
                   const isSelected = c.id === selectedConversaIdRef.current;
+                  const unreadFromDb =
+                    typeof atualizada.mensagens_nao_lidas === 'number'
+                      ? atualizada.mensagens_nao_lidas
+                      : (c.mensagens_nao_lidas || 0);
+
                   return {
                     ...c,
                     ...atualizada,
-                    mensagens_nao_lidas: isSelected
-                      ? 0
-                      : (atualizada.mensagens_nao_lidas ?? c.mensagens_nao_lidas),
+                    mensagens_nao_lidas: isSelected ? 0 : unreadFromDb,
                   };
                 }
                 return c;
@@ -386,6 +397,8 @@ export const WhatsAppChatView: React.FC<WhatsAppChatViewProps> = ({ user }) => {
 
   /**
    * 3. Carrega as mensagens ao selecionar uma conversa
+   * Busca exclusivamente as mensagens da conversa selecionada.
+   * A marcação como lida é executada na seleção deliberada do usuário (handleSelectConversa).
    */
   useEffect(() => {
     if (!selectedConversaId) {
@@ -406,15 +419,6 @@ export const WhatsAppChatView: React.FC<WhatsAppChatViewProps> = ({ user }) => {
       .finally(() => {
         if (!isCancelled) setIsLoadingMensagens(false);
       });
-
-    // Marca mensagens como lidas na abertura
-    marcarConversaComoLida(selectedConversaId).then((success) => {
-      if (success && !isCancelled) {
-        setConversas((prev) =>
-          prev.map((c) => (c.id === selectedConversaId ? { ...c, mensagens_nao_lidas: 0 } : c))
-        );
-      }
-    });
 
     return () => {
       isCancelled = true;

@@ -125,6 +125,10 @@ export async function fetchConversasWhatsApp(restauranteId: string): Promise<Con
 
       return {
         ...conversa,
+        mensagens_nao_lidas:
+          typeof conversa.mensagens_nao_lidas === 'number'
+            ? conversa.mensagens_nao_lidas
+            : Number(conversa.mensagens_nao_lidas) || 0,
         ultima_mensagem: realUltimaMsg,
         ultima_mensagem_em: maxDate,
         updated_at: maxDate,
