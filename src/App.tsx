@@ -919,6 +919,10 @@ function AppContent() {
               ? 'WhatsApp'
               : activeTab === 'juninho'
               ? 'Juninho'
+              : activeTab === 'avaliacoes'
+              ? 'Avaliações'
+              : activeTab === 'planos'
+              ? 'Planos de Assinatura'
               : 'Painel'
           }
           restaurantName={restaurante?.nome || currentUser.restaurantName}
@@ -1164,11 +1168,18 @@ function AppContent() {
             initialSubTab={activeTab === 'impressora' ? 'impressora' : undefined}
           />
         ) : activeTab === 'avaliacoes' && currentUser ? (
-          <AvaliacoesView
-            restaurante={restaurante}
-            user={currentUser}
-            onUpdateRestaurante={updateRestaurante}
-          />
+          currentPlan === 'basico' ? (
+            <PlanoBloqueadoView
+              tabName="avaliacoes"
+              onNavigateToPlanos={() => setActiveTab('planos')}
+            />
+          ) : (
+            <AvaliacoesView
+              restaurante={restaurante}
+              user={currentUser}
+              onUpdateRestaurante={updateRestaurante}
+            />
+          )
         ) : activeTab === 'whatsapp' && currentUser ? (
           currentPlan === 'basico' ? (
             <PlanoBloqueadoView
@@ -1179,10 +1190,17 @@ function AppContent() {
             <WhatsAppChatView user={currentUser} />
           )
         ) : activeTab === 'juninho' && currentUser ? (
-          <JuninhoView
-            restaurante={restaurante}
-            user={currentUser}
-          />
+          currentPlan === 'basico' ? (
+            <PlanoBloqueadoView
+              tabName="juninho"
+              onNavigateToPlanos={() => setActiveTab('planos')}
+            />
+          ) : (
+            <JuninhoView
+              restaurante={restaurante}
+              user={currentUser}
+            />
+          )
         ) : activeTab === 'planos' ? (
           <PlanosView
             currentPlan={currentPlan}

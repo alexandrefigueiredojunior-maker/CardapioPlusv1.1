@@ -139,7 +139,15 @@ export const PlanosView: React.FC<PlanosViewProps> = ({
                   </li>
                   <li className="flex items-center gap-2.5 line-through decoration-stone-400">
                     <Lock className="w-3.5 h-3.5 text-stone-400 flex-shrink-0" />
-                    <span>Aba WhatsApp (Disparos e Automações)</span>
+                    <span>Aba WhatsApp (Disparos e Chat em Tempo Real)</span>
+                  </li>
+                  <li className="flex items-center gap-2.5 line-through decoration-stone-400">
+                    <Lock className="w-3.5 h-3.5 text-stone-400 flex-shrink-0" />
+                    <span>Aba Juninho (Assistente Virtual WhatsApp & Automações)</span>
+                  </li>
+                  <li className="flex items-center gap-2.5 line-through decoration-stone-400">
+                    <Lock className="w-3.5 h-3.5 text-stone-400 flex-shrink-0" />
+                    <span>Aba Avaliações (Feedbacks de Clientes & Métricas)</span>
                   </li>
                   <li className="flex items-center gap-2.5 line-through decoration-stone-400">
                     <Lock className="w-3.5 h-3.5 text-stone-400 flex-shrink-0" />
@@ -226,7 +234,11 @@ export const PlanosView: React.FC<PlanosViewProps> = ({
                   </li>
                   <li className="flex items-start gap-2.5 bg-orange-50/80 p-2 rounded-lg border border-orange-100">
                     <ShieldCheck className="w-4 h-4 text-orange-600 flex-shrink-0 mt-0.5" />
-                    <span><strong>Aba WhatsApp:</strong> disparos, integração e mensagens automáticas</span>
+                    <span><strong>Aba WhatsApp & Juninho:</strong> chat em tempo real, assistente virtual inteligente e notificações automáticas</span>
+                  </li>
+                  <li className="flex items-start gap-2.5 bg-orange-50/80 p-2 rounded-lg border border-orange-100">
+                    <ShieldCheck className="w-4 h-4 text-orange-600 flex-shrink-0 mt-0.5" />
+                    <span><strong>Aba Avaliações:</strong> sistema de pontuação por estrelas, elogios e feedbacks reais de clientes</span>
                   </li>
                   <li className="flex items-start gap-2.5 bg-orange-50/80 p-2 rounded-lg border border-orange-100">
                     <ShieldCheck className="w-4 h-4 text-orange-600 flex-shrink-0 mt-0.5" />

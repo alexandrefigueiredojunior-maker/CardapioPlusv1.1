@@ -3,7 +3,7 @@ import { Lock, ArrowRight, MessageCircle, Sparkles } from 'lucide-react';
 import { ActiveTab } from '../types';
 
 interface PlanoBloqueadoViewProps {
-  tabName: 'clientes' | 'promocoes' | 'whatsapp';
+  tabName: 'clientes' | 'promocoes' | 'whatsapp' | 'avaliacoes' | 'juninho';
   onNavigateToPlanos: () => void;
   onGoToWhatsAppChangeRequest?: () => void;
 }
@@ -19,7 +19,15 @@ const TAB_TITLES: Record<string, { title: string; desc: string }> = {
   },
   whatsapp: {
     title: 'Integração com WhatsApp',
-    desc: 'Os disparos de mensagens automáticas e conexão direta com o WhatsApp estão disponíveis exclusivamente no Plano Plus.',
+    desc: 'Os disparos de mensagens automáticas, conexão direta e chat em tempo real estão disponíveis exclusivamente no Plano Plus.',
+  },
+  avaliacoes: {
+    title: 'Avaliações de Clientes',
+    desc: 'O sistema de avaliação de pedidos, comentários e métricas de satisfação dos clientes estão disponíveis exclusivamente no Plano Plus.',
+  },
+  juninho: {
+    title: 'Assistente Virtual Juninho',
+    desc: 'O assistente inteligente Juninho, respostas automáticas com IA e notificações de pedidos estão disponíveis exclusivamente no Plano Plus.',
   },
 };
 

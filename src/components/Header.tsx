@@ -1,10 +1,10 @@
 import React from 'react';
-import { Search, Plus, Menu, DoorClosed, DoorOpen, Loader2 } from 'lucide-react';
+import { Plus, Menu, DoorClosed, DoorOpen, Loader2 } from 'lucide-react';
 
 interface HeaderProps {
   title?: string;
-  searchTerm: string;
-  onSearchChange: (val: string) => void;
+  searchTerm?: string;
+  onSearchChange?: (val: string) => void;
   onOpenNewOrder: () => void;
   onToggleMobileMenu?: () => void;
   isRestaurantOpen?: boolean;
@@ -18,8 +18,6 @@ interface HeaderProps {
 
 export const Header: React.FC<HeaderProps> = ({
   title = 'Pedidos',
-  searchTerm,
-  onSearchChange,
   onOpenNewOrder,
   onToggleMobileMenu,
   isRestaurantOpen = true,
@@ -27,11 +25,7 @@ export const Header: React.FC<HeaderProps> = ({
   isAcceptingOrders = true,
   onToggleStoreStatus,
   isTogglingStore = false,
-  onOpenPrinterSettings,
-  autoPrintEnabled = false,
 }) => {
-  const [showMobileSearch, setShowMobileSearch] = React.useState(false);
-
   return (
     <header className="bg-white border-b border-stone-200/90 px-3.5 sm:px-6 lg:px-8 py-3 flex items-center justify-between gap-3 sticky top-0 z-20">
       {/* Left: Page Title and status indicator */}
@@ -77,41 +71,8 @@ export const Header: React.FC<HeaderProps> = ({
         </div>
       </div>
 
-      {/* Right: Search + Fechar/Abrir Loja Button + New Order Button */}
-      <div className="flex items-center gap-2 sm:gap-3 flex-1 justify-end max-w-xl">
-        {/* Mobile Search Toggle Button */}
-        <button
-          type="button"
-          onClick={() => setShowMobileSearch(!showMobileSearch)}
-          className="md:hidden p-2 rounded-xl text-stone-600 hover:bg-stone-100 active:bg-stone-200 transition-colors"
-          aria-label="Buscar"
-        >
-          <Search className="w-4 h-4" />
-        </button>
-
-        {/* Desktop Search input */}
-        <div className="relative w-full max-w-xs hidden md:block">
-          <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none text-stone-400">
-            <Search className="w-4 h-4" />
-          </div>
-          <input
-            type="text"
-            value={searchTerm}
-            onChange={(e) => onSearchChange(e.target.value)}
-            placeholder="Buscar por cliente ou nº..."
-            className="w-full pl-9 pr-3 py-2 text-xs sm:text-sm rounded-xl border border-stone-200 bg-stone-50 text-stone-900 placeholder:text-stone-400 focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500 transition-all"
-          />
-          {searchTerm && (
-            <button
-              type="button"
-              onClick={() => onSearchChange('')}
-              className="absolute inset-y-0 right-0 pr-3 flex items-center text-xs text-stone-400 hover:text-stone-600 font-semibold"
-            >
-              ✕
-            </button>
-          )}
-        </div>
-
+      {/* Right: Fechar/Abrir Loja Button + New Order Button */}
+      <div className="flex items-center gap-2 sm:gap-3 flex-shrink-0">
         {/* Botão Fechar Loja / Abrir Loja */}
         {onToggleStoreStatus && (
           <button
@@ -151,42 +112,6 @@ export const Header: React.FC<HeaderProps> = ({
           <span className="xs:hidden">Novo</span>
         </button>
       </div>
-
-      {/* Mobile Expandable Search Bar */}
-      {showMobileSearch && (
-        <div className="md:hidden absolute top-full left-0 right-0 p-3 bg-white border-b border-stone-200 shadow-md z-30 flex items-center gap-2">
-          <div className="relative flex-1">
-            <Search className="w-4 h-4 text-stone-400 absolute left-3 top-2.5 pointer-events-none" />
-            <input
-              type="text"
-              autoFocus
-              value={searchTerm}
-              onChange={(e) => onSearchChange(e.target.value)}
-              placeholder="Buscar por cliente ou nº..."
-              className="w-full pl-9 pr-8 py-2 text-xs rounded-xl border border-stone-200 bg-stone-50 text-stone-900 focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500"
-            />
-            {searchTerm && (
-              <button
-                type="button"
-                onClick={() => onSearchChange('')}
-                className="absolute right-2.5 top-2.5 text-xs text-stone-400 font-bold"
-              >
-                ✕
-              </button>
-            )}
-          </div>
-          <button
-            type="button"
-            onClick={() => {
-              setShowMobileSearch(false);
-              onSearchChange('');
-            }}
-            className="text-xs font-semibold text-stone-500 px-2 py-1.5 rounded-lg hover:bg-stone-100"
-          >
-            Fechar
-          </button>
-        </div>
-      )}
     </header>
   );
 };
