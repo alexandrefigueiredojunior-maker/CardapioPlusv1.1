@@ -56,6 +56,15 @@ export const INTENCOES_PADRAO: IntencaoMeta[] = [
     acao_automatica: null,
   },
   {
+    intencao: 'atendimento_fora_horario',
+    nome: 'Atendimento fora do horário',
+    categoria: 'conversa',
+    descricao: 'Resposta enviada quando o cliente entrar em contato fora do horário de funcionamento do restaurante.',
+    mensagem_padrao: 'Olá, {nome}! 😊 No momento estamos fechados. Nosso horário de funcionamento é {horario_funcionamento}. Assim que abrirmos, teremos prazer em atender você! ❤️',
+    exemplos: ['Vocês estão abertos?', 'Tem alguém aí?', 'Quero fazer um pedido, mas está fechado?', 'Quando vocês abrem?'],
+    acao_automatica: 'Envia a mensagem personalizada quando o restaurante estiver fora do horário de funcionamento, sem iniciar o atendimento normal.',
+  },
+  {
     intencao: 'agradecimento',
     nome: 'Agradecimento',
     categoria: 'conversa',
@@ -236,9 +245,11 @@ export function renderPreviewMensagem(
 }
 
 /**
- * Consulta todas as intenções para um determinado restaurante diretamente no Supabase.
- * Apenas consulta a tabela public.configuracoes_intencoes (sem INSERT ou UPSERT).
- * Retorna os registros reais do Supabase preservando exatamente o campo intencao.
+ * Consulta as intenções do restaurante e garante que exista a configuração
+ * de atendimento fora do horário.
+ *
+ * A inserção utiliza somente colunas existentes em public.configuracoes_intencoes.
+ * Categoria, descrição e ação automática são metadados locais, não colunas do banco.
  */
 export async function fetchIntencoes(restauranteId: string): Promise<ConfiguracaoIntencao[]> {
   if (!supabase || !restauranteId) {
@@ -246,27 +257,67 @@ export async function fetchIntencoes(restauranteId: string): Promise<Configuraca
   }
 
   const cleanRestauranteId = restauranteId.trim();
+  const codigoForaHorario = 'atendimento_fora_horario';
 
-  // Consulta direta na tabela public.configuracoes_intencoes
-  const { data: dbRows, error: fetchError } = await supabase
-    .from('configuracoes_intencoes')
-    .select('*')
-    .eq('restaurante_id', cleanRestauranteId)
-    .order('created_at', { ascending: true });
+  const consultarIntencoes = async () => {
+    const { data, error } = await supabase
+      .from('configuracoes_intencoes')
+      .select('*')
+      .eq('restaurante_id', cleanRestauranteId)
+      .order('created_at', { ascending: true });
 
-  if (fetchError) {
-    console.error('[fetchIntencoes] Erro ao consultar public.configuracoes_intencoes:', fetchError);
-    throw fetchError;
+    if (error) {
+      console.error('[fetchIntencoes] Erro ao consultar public.configuracoes_intencoes:', error);
+      throw error;
+    }
+
+    return (data || []) as any[];
+  };
+
+  let rows = await consultarIntencoes();
+
+  const foraHorarioExiste = rows.some(
+    (row) => (row.intencao || '').trim().toLowerCase() === codigoForaHorario
+  );
+
+  // Cria somente se estiver faltando. Não altera registros ou mensagens existentes.
+  if (!foraHorarioExiste) {
+    const meta = INTENCAO_META_MAP.get(codigoForaHorario);
+
+    if (!meta) {
+      throw new Error('Metadados da intenção atendimento_fora_horario não encontrados.');
+    }
+
+    const { error: insertError } = await supabase
+      .from('configuracoes_intencoes')
+      .insert({
+        restaurante_id: cleanRestauranteId,
+        intencao: meta.intencao,
+        nome: meta.nome,
+        mensagem_padrao: meta.mensagem_padrao,
+        mensagem_personalizada: null,
+        exemplos: meta.exemplos,
+        ativo: true,
+      });
+
+    if (insertError) {
+      // Pode ter ocorrido uma criação simultânea por outra sessão.
+      rows = await consultarIntencoes();
+
+      const foiCriadaPorOutraSessao = rows.some(
+        (row) => (row.intencao || '').trim().toLowerCase() === codigoForaHorario
+      );
+
+      if (!foiCriadaPorOutraSessao) {
+        console.error('[fetchIntencoes] Erro ao criar atendimento_fora_horario:', insertError);
+        throw insertError;
+      }
+    } else {
+      rows = await consultarIntencoes();
+    }
   }
 
-  // Os registros já existem no Supabase. Retornamos diretamente os registros do banco,
-  // garantindo que a intenção selecionada use exatamente o campo `intencao` retornado pelo Supabase,
-  // sem converter, traduzir ou gerar outro código.
-  if (dbRows && dbRows.length > 0) {
-    return dbRows.map((row: any) => enriquecerIntencao(row));
-  }
-
-  return [];
+  return rows.map((row: any) => enriquecerIntencao(row));
 }
 
 /**

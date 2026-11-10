@@ -63,8 +63,6 @@ export const JuninhoView: React.FC<JuninhoViewProps> = ({ restaurante, user }) =
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
   const [searchTerm, setSearchTerm] = useState<string>('');
-  const [selectedCategory, setSelectedCategory] = useState<CategoriaIntencao | 'todas'>('todas');
-  const [filterStatus, setFilterStatus] = useState<'todas' | 'ativas' | 'personalizadas'>('todas');
   const [editingIntencao, setEditingIntencao] = useState<ConfiguracaoIntencao | null>(null);
 
   // Estados de dados das Notificações de Pedidos
@@ -327,27 +325,19 @@ export const JuninhoView: React.FC<JuninhoViewProps> = ({ restaurante, user }) =
     };
   }, [intencoes, notificacoes]);
 
-  // Filtro de intenções
+  // Busca de intenções: todas são exibidas quando o campo está vazio.
   const intencoesFiltradas = useMemo(() => {
+    if (!searchTerm.trim()) return intencoes;
+
+    const query = searchTerm.toLowerCase();
     return intencoes.filter((item) => {
-      if (selectedCategory !== 'todas' && item.categoria !== selectedCategory) {
-        return false;
-      }
-      if (filterStatus === 'ativas' && !item.ativo) return false;
-      if (filterStatus === 'personalizadas' && !item.mensagem_personalizada) return false;
-
-      if (searchTerm.trim()) {
-        const query = searchTerm.toLowerCase();
-        const matchNome = item.nome.toLowerCase().includes(query);
-        const matchDesc = item.descricao?.toLowerCase().includes(query);
-        const matchMsg = (item.mensagem_personalizada || item.mensagem_padrao).toLowerCase().includes(query);
-        const matchExemplos = item.exemplos?.some((ex) => ex.toLowerCase().includes(query));
-        return matchNome || matchDesc || matchMsg || matchExemplos;
-      }
-
-      return true;
+      const matchNome = item.nome.toLowerCase().includes(query);
+      const matchDesc = item.descricao?.toLowerCase().includes(query);
+      const matchMsg = (item.mensagem_personalizada || item.mensagem_padrao).toLowerCase().includes(query);
+      const matchExemplos = item.exemplos?.some((ex) => ex.toLowerCase().includes(query));
+      return matchNome || matchDesc || matchMsg || matchExemplos;
     });
-  }, [intencoes, selectedCategory, filterStatus, searchTerm]);
+  }, [intencoes, searchTerm]);
 
   // Ícone por categoria
   const getCategoryIcon = (categoria: CategoriaIntencao) => {
@@ -773,100 +763,8 @@ export const JuninhoView: React.FC<JuninhoViewProps> = ({ restaurante, user }) =
         {/* ============================================================== */}
         {activeMainSection === 'intencoes' && (
           <div className="space-y-6 animate-fade-in">
-            {/* Toolbar: Category Filters, Search, and Status */}
-            <div className="bg-white p-4 rounded-2xl border border-stone-200/80 shadow-2xs space-y-3.5">
-              <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
-                {/* Category Pills */}
-                <div className="flex items-center gap-1.5 overflow-x-auto pb-1 lg:pb-0">
-                  <button
-                    type="button"
-                    onClick={() => setSelectedCategory('todas')}
-                    className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer whitespace-nowrap ${
-                      selectedCategory === 'todas'
-                        ? 'bg-stone-900 text-white shadow-xs'
-                        : 'bg-stone-100 text-stone-600 hover:bg-stone-200/70'
-                    }`}
-                  >
-                    Todas as Intenções ({stats.totalIntencoes})
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setSelectedCategory('conversa')}
-                    className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer whitespace-nowrap ${
-                      selectedCategory === 'conversa'
-                        ? 'bg-orange-600 text-white shadow-xs'
-                        : 'bg-stone-100 text-stone-600 hover:bg-stone-200/70'
-                    }`}
-                  >
-                    <MessageSquare className="w-3.5 h-3.5" />
-                    <span>Conversa (4)</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setSelectedCategory('informacoes')}
-                    className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer whitespace-nowrap ${
-                      selectedCategory === 'informacoes'
-                        ? 'bg-blue-600 text-white shadow-xs'
-                        : 'bg-stone-100 text-stone-600 hover:bg-stone-200/70'
-                    }`}
-                  >
-                    <HelpCircle className="w-3.5 h-3.5" />
-                    <span>Informações (4)</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setSelectedCategory('pedidos')}
-                    className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer whitespace-nowrap ${
-                      selectedCategory === 'pedidos'
-                        ? 'bg-emerald-600 text-white shadow-xs'
-                        : 'bg-stone-100 text-stone-600 hover:bg-stone-200/70'
-                    }`}
-                  >
-                    <ShoppingBag className="w-3.5 h-3.5" />
-                    <span>Pedidos (4)</span>
-                  </button>
-                </div>
-
-                {/* Status Filter */}
-                <div className="flex items-center gap-2">
-                  <span className="text-[11px] font-bold text-stone-400 uppercase tracking-wider hidden sm:inline">
-                    Exibir:
-                  </span>
-                  <div className="inline-flex rounded-xl bg-stone-100 p-1 text-xs">
-                    <button
-                      type="button"
-                      onClick={() => setFilterStatus('todas')}
-                      className={`px-3 py-1.5 rounded-lg font-semibold transition-colors cursor-pointer ${
-                        filterStatus === 'todas' ? 'bg-white text-stone-900 shadow-2xs' : 'text-stone-600'
-                      }`}
-                    >
-                      Todas
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setFilterStatus('ativas')}
-                      className={`px-3 py-1.5 rounded-lg font-semibold transition-colors cursor-pointer ${
-                        filterStatus === 'ativas' ? 'bg-white text-stone-900 shadow-2xs' : 'text-stone-600'
-                      }`}
-                    >
-                      Ativas
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setFilterStatus('personalizadas')}
-                      className={`px-3 py-1.5 rounded-lg font-semibold transition-colors cursor-pointer ${
-                        filterStatus === 'personalizadas' ? 'bg-white text-stone-900 shadow-2xs' : 'text-stone-600'
-                      }`}
-                    >
-                      Personalizadas
-                    </button>
-                  </div>
-                </div>
-              </div>
-
+            {/* Barra de busca simplificada */}
+            <div className="bg-white p-3 rounded-2xl border border-stone-200/80 shadow-2xs">
               {/* Search bar */}
               <div className="relative">
                 <Search className="w-4 h-4 text-stone-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
@@ -901,18 +799,14 @@ export const JuninhoView: React.FC<JuninhoViewProps> = ({ restaurante, user }) =
                 <Bot className="w-10 h-10 text-stone-400 mx-auto" />
                 <p className="text-sm font-bold text-stone-800">Nenhuma intenção encontrada</p>
                 <p className="text-xs text-stone-500">
-                  Tente ajustar os filtros de busca ou categoria acima.
+                  Tente buscar por outro termo ou limpe a pesquisa.
                 </p>
                 <button
                   type="button"
-                  onClick={() => {
-                    setSearchTerm('');
-                    setSelectedCategory('todas');
-                    setFilterStatus('todas');
-                  }}
+                  onClick={() => setSearchTerm('')}
                   className="mt-3 px-4 py-2 rounded-xl text-xs font-bold bg-stone-100 hover:bg-stone-200 text-stone-800 transition cursor-pointer"
                 >
-                  Limpar Filtros
+                  Limpar busca
                 </button>
               </div>
             ) : (
