@@ -749,6 +749,7 @@ function AppContent() {
           restauranteId: currentUser.restauranteId,
           customerName: newOrder.customerName,
           customerPhone: newOrder.customerPhone,
+          clienteId: (newOrder as any).clienteId,
           deliveryType: newOrder.deliveryType,
           tableNumber: newOrder.tableNumber,
           deliveryAddress: newOrder.deliveryAddress,
@@ -1299,6 +1300,8 @@ function AppContent() {
         onClose={() => setIsNewOrderOpen(false)}
         onCreateOrder={handleCreateOrder}
         nextOrderNumber={nextOrderNumber}
+        restauranteId={currentUser?.restauranteId || restaurante?.id}
+        empresaId={currentUser?.empresaId || restaurante?.empresa_id}
       />
     </div>
   );

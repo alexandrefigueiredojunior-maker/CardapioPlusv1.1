@@ -200,6 +200,7 @@ export interface Order {
   orderNumber: string; // e.g. "#1042"
   customerName: string;
   customerPhone?: string;
+  clienteId?: string;
   deliveryType: DeliveryType;
   tableNumber?: string;
   deliveryAddress?: string;

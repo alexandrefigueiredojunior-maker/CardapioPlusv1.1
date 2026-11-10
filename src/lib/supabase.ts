@@ -919,6 +919,7 @@ export async function createDbOrder(params: {
   restauranteId: string;
   customerName: string;
   customerPhone?: string;
+  clienteId?: string;
   deliveryType: 'delivery' | 'retirada' | 'mesa';
   tableNumber?: string;
   deliveryAddress?: string;
@@ -929,8 +930,37 @@ export async function createDbOrder(params: {
   if (!supabase) return null;
 
   // 1. Criar ou buscar cliente
-  let clienteId: string | null = null;
-  if (params.customerName) {
+  let clienteId: string | null = params.clienteId || null;
+  const cleanPhone = params.customerPhone ? params.customerPhone.replace(/\D/g, '') : '';
+
+  if (!clienteId && cleanPhone && cleanPhone.length >= 10) {
+    try {
+      const existing = await findCustomerByPhoneOnly({
+        restauranteId: params.restauranteId,
+        telefone: cleanPhone,
+      });
+      if (existing?.id) {
+        clienteId = existing.id;
+        if (params.customerName && params.customerName.trim() !== '' && (!existing.nome || existing.nome.toLowerCase() === 'cliente')) {
+          await supabase.from('clientes').update({ nome: params.customerName.trim(), updated_at: new Date().toISOString() }).eq('id', clienteId);
+        }
+      } else {
+        const createdCustomer = await findOrCreateCustomerByPhone({
+          empresaId: params.empresaId,
+          restauranteId: params.restauranteId,
+          telefone: cleanPhone,
+          nome: params.customerName.trim() || 'Cliente',
+        });
+        if (createdCustomer?.id) {
+          clienteId = createdCustomer.id;
+        }
+      }
+    } catch (lookupErr) {
+      console.warn('Aviso ao consultar/criar cliente por telefone no createDbOrder:', lookupErr);
+    }
+  }
+
+  if (!clienteId && params.customerName) {
     const { data: existingClient } = await supabase
       .from('clientes')
       .select('id')
@@ -949,7 +979,8 @@ export async function createDbOrder(params: {
           empresa_id: params.empresaId,
           restaurante_id: params.restauranteId,
           nome: params.customerName.trim(),
-          telefone: params.customerPhone || '(11) 99999-0000',
+          telefone: cleanPhone || params.customerPhone || '(11) 99999-0000',
+          has_password: false,
         });
       if (!insertErr) clienteId = newClientId;
     }
