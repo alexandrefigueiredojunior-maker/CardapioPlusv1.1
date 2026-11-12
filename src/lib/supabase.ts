@@ -925,6 +925,7 @@ export async function createDbOrder(params: {
   deliveryAddress?: string;
   distanciaKm?: number;
   deliveryFee?: number;
+  orderNumber?: string | number;
   items: {
     id?: string;
     productId?: string;
@@ -1005,7 +1006,48 @@ export async function createDbOrder(params: {
       : 0.0;
   const total = subtotal + deliveryFee;
 
-  // 3. Inserir Pedido
+  // 3. Determinar número sequencial único do pedido
+  let targetOrderNum = 1001;
+  if (params.orderNumber) {
+    const parsedNum = parseInt(String(params.orderNumber).replace(/\D/g, ''), 10);
+    if (!isNaN(parsedNum) && parsedNum > 0) {
+      targetOrderNum = parsedNum;
+    }
+  }
+
+  // Consulta pedidos recentes para garantir que o número gerado é estritamente maior que qualquer pedido anterior
+  try {
+    const { data: recentOrders } = await supabase
+      .from('pedidos')
+      .select('codigo_pedido, numero_pedido')
+      .eq('restaurante_id', params.restauranteId)
+      .order('created_at', { ascending: false })
+      .limit(30);
+
+    if (recentOrders && recentOrders.length > 0) {
+      const existingNums = recentOrders
+        .map((p: any) => {
+          const fromCodigo = parseInt(String(p.codigo_pedido || '').replace(/\D/g, ''), 10);
+          const fromNumero = parseInt(String(p.numero_pedido || ''), 10);
+          const valids = [fromCodigo, fromNumero].filter((n) => !isNaN(n) && n > 0);
+          return valids.length > 0 ? Math.max(...valids) : 0;
+        })
+        .filter((n) => n > 0);
+
+      if (existingNums.length > 0) {
+        const maxDbNum = Math.max(...existingNums);
+        if (targetOrderNum <= maxDbNum) {
+          targetOrderNum = maxDbNum + 1;
+        }
+      }
+    }
+  } catch (numLookupErr) {
+    console.warn('Aviso ao consultar pedidos para numeração sequencial:', numLookupErr);
+  }
+
+  const codigo = `#${targetOrderNum}`;
+
+  // 4. Inserir Pedido
   let observacaoFinal = params.generalNotes?.trim() || '';
   if (params.deliveryType === 'mesa' && params.tableNumber) {
     const mesaNote = `[Mesa ${params.tableNumber}]`;
@@ -1021,6 +1063,8 @@ export async function createDbOrder(params: {
     tipo_entrega: params.deliveryType,
     status: 'novo',
     distancia_km: params.distanciaKm !== undefined ? params.distanciaKm : null,
+    codigo_pedido: codigo,
+    numero_pedido: targetOrderNum,
     mesa_numero: params.deliveryType === 'mesa' ? (params.tableNumber || null) : (params.tableNumber || null),
     endereco_entrega:
       params.deliveryType === 'mesa' && params.tableNumber
@@ -1044,9 +1088,13 @@ export async function createDbOrder(params: {
     throw pedidoError;
   }
 
-  // Atualizar código de pedido amigável (ex: #1042)
-  const codigo = `#${1000 + Number(pedido.numero_sequencial || 1)}`;
-  await supabase.from('pedidos').update({ codigo_pedido: codigo }).eq('id', pedido.id);
+  // Garantir atualização de codigo_pedido e numero_pedido
+  try {
+    await supabase
+      .from('pedidos')
+      .update({ codigo_pedido: codigo, numero_pedido: targetOrderNum })
+      .eq('id', pedido.id);
+  } catch {}
 
   // 4. Inserir Itens do Pedido e Adicionais
   const createdItemsList: any[] = [];
@@ -1187,9 +1235,9 @@ export function mapDbOrderToAppOrder(raw: any): Order {
     };
   });
 
-  const orderNum = raw.codigo_pedido
-    ? `#${String(raw.codigo_pedido).padStart(4, '0')}`
-    : '#----';
+  const rawCode = raw.codigo_pedido || raw.numero_pedido;
+  const cleanCode = rawCode ? String(rawCode).replace(/^#+/, '').trim() : '';
+  const orderNum = cleanCode ? `#${cleanCode}` : '#----';
   const customerName = raw.cliente_nome || raw.clientes?.nome || 'Cliente';
   const customerPhone = raw.cliente_telefone || raw.clientes?.telefone;
   const addressFormatted = formatAddressObjectToString(raw.endereco_entrega || raw.deliveryAddress || raw.endereco_detalhes);

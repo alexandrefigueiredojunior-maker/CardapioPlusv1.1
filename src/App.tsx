@@ -620,8 +620,11 @@ function AppContent() {
   // Next order number for new orders
   const nextOrderNumber = useMemo(() => {
     const numbers = orders
-      .map((o) => parseInt(o.orderNumber.replace('#', ''), 10))
-      .filter((n) => !isNaN(n));
+      .map((o) => {
+        const digits = (o.orderNumber || '').replace(/\D/g, '');
+        return parseInt(digits, 10);
+      })
+      .filter((n) => !isNaN(n) && n > 0);
     return numbers.length > 0 ? Math.max(...numbers) + 1 : 1001;
   }, [orders]);
 
@@ -755,6 +758,7 @@ function AppContent() {
           deliveryAddress: newOrder.deliveryAddress,
           distanciaKm: newOrder.distanciaKm,
           deliveryFee: newOrder.deliveryFee,
+          orderNumber: newOrder.orderNumber,
           items: newOrder.items,
           paymentMethod: (newOrder.paymentMethod === 'outro' ? 'pix' : newOrder.paymentMethod) as any,
           generalNotes: newOrder.generalNotes,
