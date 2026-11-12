@@ -20,6 +20,31 @@ export interface ViaCepAddress {
 }
 
 /**
+ * Detecta se uma string de complemento é na verdade uma faixa de numeração postal dos Correios/ViaCEP
+ * Exemplo: "de 1126/1127 ao fim", "de 971/972 a 1399/1400", "até 500", "lado ímpar", "(lado par)".
+ */
+export function isPostalRangeComplement(text?: string | null): boolean {
+  if (!text) return false;
+  const trimmed = text.trim().toLowerCase();
+  if (!trimmed) return false;
+  return (
+    /^(de\s+\d+|até\s+\d+|ate\s+\d+)/i.test(trimmed) ||
+    /^(lado\s+(par|ímpar|impar)|\(lado\s+(par|ímpar|impar)\))/i.test(trimmed) ||
+    /ao fim$/i.test(trimmed) ||
+    /de\s+\d+.*(a|ao fim)\s*/i.test(trimmed)
+  );
+}
+
+/**
+ * Remove faixas de numeração dos Correios do campo complemento (mantendo apenas complemento residencial real: apto, bloco, casa, fundos, etc.)
+ */
+export function sanitizeComplemento(text?: string | null): string {
+  if (!text) return '';
+  if (isPostalRangeComplement(text)) return '';
+  return text.trim();
+}
+
+/**
  * Consulta endereço a partir do CEP usando ViaCEP
  */
 export async function fetchAddressFromCep(rawCep: string): Promise<ViaCepAddress | null> {
@@ -33,7 +58,11 @@ export async function fetchAddressFromCep(rawCep: string): Promise<ViaCepAddress
     if (cached) {
       const parsed = JSON.parse(cached);
       if (parsed && !parsed.erro) {
-        return parsed;
+        return {
+          ...parsed,
+          // O campo 'complemento' do ViaCEP contém apenas o seccionamento dos Correios (ex: "de 1126/1127 ao fim"), nunca o complemento do morador (apto, bloco).
+          complemento: '',
+        };
       }
     }
   } catch {}
@@ -46,7 +75,8 @@ export async function fetchAddressFromCep(rawCep: string): Promise<ViaCepAddress
       const res: ViaCepAddress = {
         cep: data.cep || clean,
         logradouro: data.logradouro || '',
-        complemento: data.complemento || '',
+        // Nunca popula o complemento com a faixa de numeração postal dos Correios
+        complemento: '',
         bairro: data.bairro || '',
         localidade: data.localidade || '',
         uf: data.uf || '',

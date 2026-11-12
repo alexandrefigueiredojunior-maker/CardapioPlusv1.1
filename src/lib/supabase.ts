@@ -1136,7 +1136,13 @@ export function formatAddressObjectToString(rawAddress: any): string {
   if (typeof rawAddress === 'object') {
     const street = rawAddress.logradouro || rawAddress.rua || '';
     const num = rawAddress.numero || '';
-    const comp = rawAddress.complemento ? ` - ${rawAddress.complemento}` : '';
+    const rawComp = (rawAddress.complemento || '').trim();
+    const isPostalRange =
+      /^(de\s+\d+|até\s+\d+|ate\s+\d+)/i.test(rawComp) ||
+      /^(lado\s+(par|ímpar|impar)|\(lado\s+(par|ímpar|impar)\))/i.test(rawComp) ||
+      /ao fim$/i.test(rawComp) ||
+      /de\s+\d+.*(a|ao fim)\s*/i.test(rawComp);
+    const comp = !isPostalRange && rawComp ? ` - ${rawComp}` : '';
     const neigh = rawAddress.bairro ? `, ${rawAddress.bairro}` : '';
     const city = rawAddress.cidade ? `, ${rawAddress.cidade}` : '';
     const state = rawAddress.estado ? ` - ${rawAddress.estado}` : '';
@@ -3577,7 +3583,13 @@ export function parseCustomerAddress(addr: any): CustomerAddress | null {
   const cidade = (addr.cidade || '').trim();
   const estado = (addr.estado || 'MG').trim().toUpperCase().substring(0, 2);
   const cep = (addr.cep || '').trim();
-  const complemento = (addr.complemento || '').trim();
+  const rawComp = (addr.complemento || '').trim();
+  const isPostalRange =
+    /^(de\s+\d+|até\s+\d+|ate\s+\d+)/i.test(rawComp) ||
+    /^(lado\s+(par|ímpar|impar)|\(lado\s+(par|ímpar|impar)\))/i.test(rawComp) ||
+    /ao fim$/i.test(rawComp) ||
+    /de\s+\d+.*(a|ao fim)\s*/i.test(rawComp);
+  const complemento = isPostalRange ? '' : rawComp;
   const referencia = (addr.referencia || '').trim();
 
   if (!rua && !bairro) return null;

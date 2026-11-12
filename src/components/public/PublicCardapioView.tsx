@@ -106,6 +106,7 @@ import {
   calculateDeliveryForOrder,
   formatEstimateTime,
   fetchAddressFromCep,
+  sanitizeComplemento,
 } from '../../utils/distance';
 
 interface CartItem {
@@ -186,7 +187,7 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
             bairro: parsed.bairro,
             cidade: parsed.cidade,
             estado: parsed.estado || 'MG',
-            complemento: parsed.complemento || '',
+            complemento: sanitizeComplemento(parsed.complemento),
             referencia: parsed.referencia || '',
           };
         }
@@ -393,7 +394,7 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
       setAddressNumber(customerAddress.numero);
       setAddressBairro(customerAddress.bairro);
       setAddressCity(customerAddress.cidade);
-      setAddressComplement(customerAddress.complemento || '');
+      setAddressComplement(sanitizeComplemento(customerAddress.complemento));
       setAddressCep(customerAddress.cep || '');
     }
   }, [customerAddress]);
@@ -1528,7 +1529,8 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
             bairro: addressData.bairro || prev.bairro,
             cidade: addressData.localidade || prev.cidade || restaurante?.cidade || '',
             estado: addressData.uf || prev.estado || restaurante?.estado || 'MG',
-            complemento: addressData.complemento || prev.complemento,
+            // Preserva o complemento digitado pelo usuário (Apto, Bloco, etc.) sem injetar a faixa postal do ViaCEP
+            complemento: sanitizeComplemento(prev.complemento),
           }));
         } else {
           setAddressFormError('CEP não encontrado. Por favor, preencha o endereço manualmente.');
@@ -1574,7 +1576,7 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
       bairro: tempAddress.bairro.trim(),
       cidade: tempAddress.cidade.trim(),
       estado: tempAddress.estado.trim().toUpperCase().substring(0, 2),
-      complemento: tempAddress.complemento?.trim() || '',
+      complemento: sanitizeComplemento(tempAddress.complemento),
       referencia: tempAddress.referencia?.trim() || '',
     };
 

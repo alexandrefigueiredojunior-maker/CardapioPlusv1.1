@@ -47,7 +47,11 @@ import {
   parseCustomerAddress,
   formatAddressObjectToString,
 } from '../lib/supabase';
-import { calculateDeliveryForOrder, fetchAddressFromCep } from '../utils/distance';
+import {
+  calculateDeliveryForOrder,
+  fetchAddressFromCep,
+  sanitizeComplemento,
+} from '../utils/distance';
 import { useRestaurant } from '../context/RestaurantContext';
 
 interface SelectedOrderItem {
@@ -322,7 +326,8 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
             bairro: viacep.bairro || newAddr.bairro,
             cidade: viacep.localidade || newAddr.cidade || restaurante?.cidade || '',
             estado: viacep.uf || newAddr.estado || restaurante?.estado || 'MG',
-            complemento: viacep.complemento || newAddr.complemento,
+            // Preserva o complemento residencial digitado pelo atendente (Apto, Bloco, etc.)
+            complemento: sanitizeComplemento(newAddr.complemento),
           };
           setAddressData(updated);
           recalculateDeliveryFee(updated);
@@ -401,7 +406,7 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
               bairro: parsed.bairro || addressData.bairro,
               cidade: parsed.cidade || addressData.cidade || restaurante?.cidade || '',
               estado: parsed.estado || addressData.estado || restaurante?.estado || 'MG',
-              complemento: parsed.complemento || addressData.complemento || '',
+              complemento: sanitizeComplemento(parsed.complemento || addressData.complemento || ''),
               referencia: parsed.referencia || addressData.referencia || '',
             };
             setAddressData(loadedAddr);
