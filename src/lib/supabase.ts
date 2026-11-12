@@ -923,7 +923,18 @@ export async function createDbOrder(params: {
   deliveryType: 'delivery' | 'retirada' | 'mesa';
   tableNumber?: string;
   deliveryAddress?: string;
-  items: { name: string; quantity: number; price: number; notes?: string }[];
+  distanciaKm?: number;
+  deliveryFee?: number;
+  items: {
+    id?: string;
+    productId?: string;
+    name: string;
+    quantity: number;
+    price: number;
+    notes?: string;
+    adicionais?: { id?: string; name: string; price: number }[];
+    complements?: { name: string; price: number }[];
+  }[];
   paymentMethod: 'pix' | 'cartao_credito' | 'cartao_debito' | 'dinheiro';
   generalNotes?: string;
 }): Promise<Order | null> {
@@ -988,7 +999,10 @@ export async function createDbOrder(params: {
 
   // 2. Calcular totais
   const subtotal = params.items.reduce((acc, i) => acc + i.price * i.quantity, 0);
-  const deliveryFee = params.deliveryType === 'delivery' ? 5.0 : 0.0;
+  const deliveryFee =
+    params.deliveryType === 'delivery'
+      ? (params.deliveryFee !== undefined ? Number(params.deliveryFee) : 5.0)
+      : 0.0;
   const total = subtotal + deliveryFee;
 
   // 3. Inserir Pedido
@@ -1006,6 +1020,7 @@ export async function createDbOrder(params: {
     cliente_telefone: params.customerPhone || '',
     tipo_entrega: params.deliveryType,
     status: 'novo',
+    distancia_km: params.distanciaKm !== undefined ? params.distanciaKm : null,
     mesa_numero: params.deliveryType === 'mesa' ? (params.tableNumber || null) : (params.tableNumber || null),
     endereco_entrega:
       params.deliveryType === 'mesa' && params.tableNumber
@@ -1033,23 +1048,47 @@ export async function createDbOrder(params: {
   const codigo = `#${1000 + Number(pedido.numero_sequencial || 1)}`;
   await supabase.from('pedidos').update({ codigo_pedido: codigo }).eq('id', pedido.id);
 
-  // 4. Inserir Itens do Pedido
-  const itensPayload = params.items.map((item) => ({
-    pedido_id: pedido.id,
-    nome_produto: item.name,
-    quantidade: item.quantity,
-    preco_unitario: item.price,
-    valor_total: item.price * item.quantity,
-    observacao: item.notes,
-  }));
+  // 4. Inserir Itens do Pedido e Adicionais
+  const createdItemsList: any[] = [];
+  for (const item of params.items) {
+    const generatedItemId = crypto.randomUUID();
+    const itemAdicionais = item.adicionais || (item.complements as any[]) || [];
+    const itemRow = {
+      id: generatedItemId,
+      pedido_id: pedido.id,
+      nome_produto: item.name,
+      quantidade: item.quantity,
+      preco_unitario: item.price,
+      valor_total: item.price * item.quantity,
+      observacao: item.notes || null,
+    };
 
-  const { data: createdItems, error: itensError } = await supabase
-    .from('pedido_itens')
-    .insert(itensPayload)
-    .select('*');
+    const { error: itemError } = await supabase.from('pedido_itens').insert(itemRow);
 
-  if (itensError) {
-    console.error('Erro ao criar itens do pedido:', itensError);
+    if (!itemError) {
+      const addedAdicionais: any[] = [];
+      if (itemAdicionais.length > 0) {
+        const adicionaisPayload = itemAdicionais.map((ad: any) => ({
+          pedido_item_id: generatedItemId,
+          adicional_id: ad.id || null,
+          nome_adicional: ad.name,
+          preco: ad.price || 0,
+          quantidade: 1,
+        }));
+        try {
+          await supabase.from('pedido_item_adicionais').insert(adicionaisPayload);
+          addedAdicionais.push(...adicionaisPayload);
+        } catch (adErr) {
+          console.warn('Aviso ao registrar pedido_item_adicionais:', adErr);
+        }
+      }
+      createdItemsList.push({
+        ...itemRow,
+        pedido_item_adicionais: addedAdicionais,
+      });
+    } else {
+      console.error('Erro ao criar item do pedido:', itemError);
+    }
   }
 
   return mapDbOrderToAppOrder({
@@ -1059,7 +1098,7 @@ export async function createDbOrder(params: {
       nome: params.customerName,
       telefone: params.customerPhone,
     },
-    pedido_itens: createdItems || [],
+    pedido_itens: createdItemsList,
   });
 }
 

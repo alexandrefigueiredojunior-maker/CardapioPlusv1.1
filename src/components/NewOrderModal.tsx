@@ -19,16 +19,49 @@ import {
   MapPin,
   RefreshCw,
   Package,
+  Check,
+  Edit3,
+  Navigation,
+  Sparkles,
+  Info,
 } from 'lucide-react';
-import { DeliveryType, Order, OrderItem, Produto, Categoria } from '../types';
+import {
+  DeliveryType,
+  Order,
+  OrderItem,
+  Produto,
+  Categoria,
+  GrupoAdicional,
+  Adicional,
+  CustomerAddress,
+  FaixaEntrega,
+} from '../types';
 import { formatPhoneNumber, validateBrazilianPhone } from '../lib/phoneValidation';
 import {
   fetchProdutos,
   fetchCategorias,
+  fetchGruposAdicionais,
+  fetchFaixasEntrega,
   findCustomerByPhoneOnly,
   findOrCreateCustomerByPhone,
+  parseCustomerAddress,
+  formatAddressObjectToString,
 } from '../lib/supabase';
+import { calculateDeliveryForOrder, fetchAddressFromCep } from '../utils/distance';
 import { useRestaurant } from '../context/RestaurantContext';
+
+interface SelectedOrderItem {
+  id: string; // ID único desta linha de item no pedido
+  produto: Produto;
+  quantity: number;
+  selectedAdicionais: {
+    adicional: Adicional;
+    grupo: GrupoAdicional;
+  }[];
+  notes?: string;
+  unitPrice: number; // Preço base + soma dos adicionais
+  totalPrice: number; // unitPrice * quantity
+}
 
 interface NewOrderModalProps {
   isOpen: boolean;
@@ -54,9 +87,11 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
   const targetEmpresaId =
     propEmpresaId || restaurante?.empresa_id || currentUser?.empresaId || '';
 
-  // Estados do Cardápio Real
+  // Estados do Cardápio Real e Adicionais
   const [produtos, setProdutos] = useState<Produto[]>([]);
   const [categorias, setCategorias] = useState<Categoria[]>([]);
+  const [gruposAdicionais, setGruposAdicionais] = useState<GrupoAdicional[]>([]);
+  const [faixasEntrega, setFaixasEntrega] = useState<FaixaEntrega[]>([]);
   const [isLoadingMenu, setIsLoadingMenu] = useState(false);
   const [menuError, setMenuError] = useState<string | null>(null);
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
@@ -70,14 +105,49 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
   const [foundCustomerName, setFoundCustomerName] = useState<string | null>(null);
   const [foundCustomerId, setFoundCustomerId] = useState<string | null>(null);
 
-  // Estados do Pedido
+  // Estados de Endereço Estruturado e Taxa de Entrega (igual ao Cardápio Público)
   const [deliveryType, setDeliveryType] = useState<DeliveryType>('delivery');
-  const [address, setAddress] = useState('');
+  const [addressData, setAddressData] = useState<CustomerAddress>({
+    cep: '',
+    rua: '',
+    numero: '',
+    bairro: '',
+    cidade: restaurante?.cidade || '',
+    estado: restaurante?.estado || 'MG',
+    complemento: '',
+    referencia: '',
+  });
+  const [isSearchingCep, setIsSearchingCep] = useState(false);
+  const [cepError, setCepError] = useState<string | null>(null);
+
+  // Cálculo da Taxa de Entrega
+  const [isCalculatingFee, setIsCalculatingFee] = useState(false);
+  const [distanceKm, setDistanceKm] = useState<number | null>(null);
+  const [calculatedDeliveryFee, setCalculatedDeliveryFee] = useState<number>(
+    Number(restaurante?.taxa_entrega_padrao ?? 5.0)
+  );
+  const [customFeeOverride, setCustomFeeOverride] = useState<string>('');
+  const [isManualFeeOpen, setIsManualFeeOpen] = useState(false);
+  const [deliveryFeeWarning, setDeliveryFeeWarning] = useState<string | null>(null);
+
+  // Atendimento em Mesa
   const [tableNumber, setTableNumber] = useState('01');
   const [customTableNumber, setCustomTableNumber] = useState('');
-  const [selectedItems, setSelectedItems] = useState<{
-    [productId: string]: { produto: Produto; quantity: number; notes?: string };
-  }>({});
+
+  // Itens Selecionados no Pedido
+  const [orderItemsList, setOrderItemsList] = useState<SelectedOrderItem[]>([]);
+
+  // Modal de Personalização / Adicionais do Produto
+  const [customizingProduct, setCustomizingProduct] = useState<Produto | null>(null);
+  const [editingItemCartId, setEditingItemCartId] = useState<string | null>(null);
+  const [modalQuantity, setModalQuantity] = useState(1);
+  const [modalSelectedAdicionais, setModalSelectedAdicionais] = useState<
+    { adicional: Adicional; grupo: GrupoAdicional }[]
+  >([]);
+  const [modalItemNotes, setModalItemNotes] = useState('');
+  const [modalError, setModalError] = useState<string | null>(null);
+
+  // Pagamento e Observações Gerais
   const [notes, setNotes] = useState('');
   const [paymentMethod, setPaymentMethod] = useState<'pix' | 'cartao_credito' | 'cartao_debito' | 'dinheiro'>('pix');
   const [error, setError] = useState<string | null>(null);
@@ -85,22 +155,28 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
 
   // Ref para controle de requisições de consulta de telefone (cancelar requisição antiga)
   const phoneLookupAbortRef = useRef<number>(0);
+  // Ref para debounce do cálculo de frete
+  const deliveryCalcAbortRef = useRef<number>(0);
 
-  // Carrega produtos e categorias do restaurante real quando o modal abre
+  // Carrega produtos, categorias, grupos de adicionais e faixas de entrega
   const loadMenuData = useCallback(async () => {
     if (!targetRestauranteId) return;
     setIsLoadingMenu(true);
     setMenuError(null);
     try {
-      const [prods, cats] = await Promise.all([
+      const [prods, cats, grupos, faixas] = await Promise.all([
         fetchProdutos(targetRestauranteId),
         fetchCategorias(targetRestauranteId),
+        fetchGruposAdicionais(targetRestauranteId),
+        fetchFaixasEntrega(targetRestauranteId),
       ]);
       setProdutos(prods.filter((p) => p.disponivel !== false && p.status !== 'inativo'));
       setCategorias(cats.filter((c) => c.status !== 'inativo'));
+      setGruposAdicionais(grupos || []);
+      setFaixasEntrega(faixas || []);
     } catch (err: any) {
       console.error('Erro ao carregar cardápio no modal de novo pedido:', err);
-      setMenuError('Não foi possível carregar os produtos do cardápio.');
+      setMenuError('Não foi possível carregar os produtos e adicionais do cardápio.');
     } finally {
       setIsLoadingMenu(false);
     }
@@ -112,7 +188,157 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
     }
   }, [isOpen, targetRestauranteId, loadMenuData]);
 
-  // Consulta automática de cliente pelo telefone digitado (mesmo sistema do Cardápio Público)
+  // Grupos de adicionais aplicáveis a um produto específico
+  const getProductApplicableGrupos = useCallback(
+    (prod: Produto): GrupoAdicional[] => {
+      const productAdicIds = new Set(
+        Array.isArray(prod.adicionais_ids) ? prod.adicionais_ids : []
+      );
+
+      if (productAdicIds.size === 0) return [];
+
+      return gruposAdicionais
+        .filter((g) => g.status === 'ativo')
+        .map((g) => {
+          const matchingAdicionais = (g.adicionais || []).filter(
+            (a) =>
+              a.ativo !== false &&
+              a.status !== 'inativo' &&
+              (productAdicIds.has(a.id) || productAdicIds.has(g.id))
+          );
+          return {
+            ...g,
+            adicionais: matchingAdicionais,
+          };
+        })
+        .filter((g) => g.adicionais && g.adicionais.length > 0);
+    },
+    [gruposAdicionais]
+  );
+
+  // Consulta e cálculo da taxa de entrega conforme endereço (mesmo motor do cardápio público)
+  const recalculateDeliveryFee = useCallback(
+    async (targetAddr: CustomerAddress) => {
+      if (deliveryType !== 'delivery') {
+        setCalculatedDeliveryFee(0);
+        setDistanceKm(null);
+        setDeliveryFeeWarning(null);
+        return;
+      }
+
+      const hasMinAddress =
+        (targetAddr.rua && targetAddr.rua.trim().length > 0) ||
+        (targetAddr.bairro && targetAddr.bairro.trim().length > 0) ||
+        (targetAddr.cep && targetAddr.cep.replace(/\D/g, '').length === 8);
+
+      if (!hasMinAddress) {
+        setCalculatedDeliveryFee(Number(restaurante?.taxa_entrega_padrao ?? 5.0));
+        setDistanceKm(null);
+        setDeliveryFeeWarning(null);
+        return;
+      }
+
+      const calcId = ++deliveryCalcAbortRef.current;
+      setIsCalculatingFee(true);
+      setDeliveryFeeWarning(null);
+
+      try {
+        const restParam = {
+          id: targetRestauranteId,
+          taxa_entrega_padrao: Number(restaurante?.taxa_entrega_padrao ?? 5.0),
+          tempo_estimado_min_minutos: restaurante?.tempo_estimado_min_minutos,
+          tempo_estimado_max_minutos: restaurante?.tempo_estimado_max_minutos,
+          usar_taxa_distancia: restaurante?.usar_taxa_distancia,
+          latitude: restaurante?.latitude,
+          longitude: restaurante?.longitude,
+          cidade: restaurante?.cidade,
+          estado: restaurante?.estado,
+          cep: restaurante?.cep,
+        };
+
+        const result = await calculateDeliveryForOrder(
+          restParam,
+          targetAddr,
+          faixasEntrega
+        );
+
+        if (calcId !== deliveryCalcAbortRef.current) return;
+
+        setDistanceKm(result.distanceKm);
+
+        if (result.errorMessage) {
+          setDeliveryFeeWarning(result.errorMessage);
+          // Usa a taxa de entrega retornada ou a taxa padrão
+          setCalculatedDeliveryFee(result.taxaEntrega || Number(restaurante?.taxa_entrega_padrao ?? 5.0));
+        } else {
+          setCalculatedDeliveryFee(result.taxaEntrega);
+          setDeliveryFeeWarning(null);
+        }
+      } catch (calcErr) {
+        console.warn('Erro ao calcular taxa de entrega no modal manual:', calcErr);
+        if (calcId === deliveryCalcAbortRef.current) {
+          setCalculatedDeliveryFee(Number(restaurante?.taxa_entrega_padrao ?? 5.0));
+        }
+      } finally {
+        if (calcId === deliveryCalcAbortRef.current) {
+          setIsCalculatingFee(false);
+        }
+      }
+    },
+    [deliveryType, restaurante, targetRestauranteId, faixasEntrega]
+  );
+
+  // Recalcular quando mudar tipo de atendimento
+  useEffect(() => {
+    if (deliveryType === 'delivery') {
+      recalculateDeliveryFee(addressData);
+    } else {
+      setCalculatedDeliveryFee(0);
+      setDistanceKm(null);
+      setDeliveryFeeWarning(null);
+    }
+  }, [deliveryType, recalculateDeliveryFee, addressData]);
+
+  // Consulta automática de CEP via ViaCEP
+  const handleCepLookup = async (rawCep: string) => {
+    const clean = rawCep.replace(/\D/g, '');
+    const formatted = clean.length > 5 ? `${clean.substring(0, 5)}-${clean.substring(5, 8)}` : clean;
+
+    const newAddr: CustomerAddress = {
+      ...addressData,
+      cep: formatted,
+    };
+    setAddressData(newAddr);
+    setCepError(null);
+
+    if (clean.length === 8) {
+      setIsSearchingCep(true);
+      try {
+        const viacep = await fetchAddressFromCep(clean);
+        if (viacep && !viacep.erro) {
+          const updated: CustomerAddress = {
+            ...newAddr,
+            rua: viacep.logradouro || newAddr.rua,
+            bairro: viacep.bairro || newAddr.bairro,
+            cidade: viacep.localidade || newAddr.cidade || restaurante?.cidade || '',
+            estado: viacep.uf || newAddr.estado || restaurante?.estado || 'MG',
+            complemento: viacep.complemento || newAddr.complemento,
+          };
+          setAddressData(updated);
+          recalculateDeliveryFee(updated);
+        } else {
+          setCepError('CEP não encontrado. Preencha o endereço manualmente.');
+          recalculateDeliveryFee(newAddr);
+        }
+      } catch (cepErr) {
+        console.warn('Aviso ao consultar CEP:', cepErr);
+      } finally {
+        setIsSearchingCep(false);
+      }
+    }
+  };
+
+  // Consulta de cliente por telefone
   const handlePhoneChange = useCallback(
     async (rawPhone: string) => {
       const formatted = formatPhoneNumber(rawPhone);
@@ -124,7 +350,6 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
       const validation = validateBrazilianPhone(formatted);
       const cleanDigits = validation.cleanPhone;
 
-      // Se apagou ou tem menos de 10 dígitos, volta ao estado ocioso
       if (!cleanDigits || cleanDigits.length < 10) {
         setCustomerStatus('idle');
         setFoundCustomerName(null);
@@ -144,7 +369,6 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
           telefone: cleanDigits,
         });
 
-        // Ignora se houve outra digitação enquanto essa consulta ocorria
         if (lookupId !== phoneLookupAbortRef.current) return;
 
         if (existing) {
@@ -165,23 +389,23 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
             setFoundCustomerName(null);
           }
 
-          // Se tiver endereço previamente cadastrado e o campo de endereço estiver vazio, preenche
-          const profileAddr = (existing.endereco_entrega || existing.enderecoEntrega) as any;
-          if (profileAddr && !address) {
-            if (typeof profileAddr === 'string') {
-              setAddress(profileAddr);
-            } else if (typeof profileAddr === 'object') {
-              const formattedAddr = [
-                profileAddr.rua || profileAddr.logradouro,
-                profileAddr.numero,
-                profileAddr.complemento,
-                profileAddr.bairro,
-                profileAddr.cidade,
-              ]
-                .filter(Boolean)
-                .join(', ');
-              if (formattedAddr) setAddress(formattedAddr);
-            }
+          // Preenche endereço estruturado do cliente se existir
+          const rawProfileAddr = existing.endereco_entrega || existing.enderecoEntrega;
+          const parsed = parseCustomerAddress(rawProfileAddr);
+
+          if (parsed && (!addressData.rua || !addressData.bairro)) {
+            const loadedAddr: CustomerAddress = {
+              cep: parsed.cep || addressData.cep,
+              rua: parsed.rua || addressData.rua,
+              numero: parsed.numero || addressData.numero,
+              bairro: parsed.bairro || addressData.bairro,
+              cidade: parsed.cidade || addressData.cidade || restaurante?.cidade || '',
+              estado: parsed.estado || addressData.estado || restaurante?.estado || 'MG',
+              complemento: parsed.complemento || addressData.complemento || '',
+              referencia: parsed.referencia || addressData.referencia || '',
+            };
+            setAddressData(loadedAddr);
+            recalculateDeliveryFee(loadedAddr);
           }
         } else {
           setCustomerStatus('new');
@@ -199,53 +423,216 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
         }
       }
     },
-    [targetRestauranteId, error, address]
+    [targetRestauranteId, error, addressData, restaurante, recalculateDeliveryFee]
   );
 
-  // Alteração de quantidade de um produto
-  const handleQuantityChange = (produto: Produto, delta: number) => {
-    setSelectedItems((prev) => {
-      const current = prev[produto.id];
-      const currentQty = current ? current.quantity : 0;
-      const nextQty = Math.max(0, currentQty + delta);
+  // Abertura do Modal de Adicionais para um produto
+  const handleOpenCustomizeModal = (produto: Produto, existingItem?: SelectedOrderItem) => {
+    setCustomizingProduct(produto);
+    setModalError(null);
 
-      const updated = { ...prev };
-      if (nextQty === 0) {
-        delete updated[produto.id];
-      } else {
-        updated[produto.id] = {
-          produto,
-          quantity: nextQty,
-          notes: current?.notes,
-        };
-      }
-      return updated;
-    });
+    if (existingItem) {
+      setEditingItemCartId(existingItem.id);
+      setModalQuantity(existingItem.quantity);
+      setModalSelectedAdicionais([...existingItem.selectedAdicionais]);
+      setModalItemNotes(existingItem.notes || '');
+    } else {
+      setEditingItemCartId(null);
+      setModalQuantity(1);
+      setModalSelectedAdicionais([]);
+      setModalItemNotes('');
+    }
   };
 
-  // Itens selecionados formatados
-  const selectedItemsList = useMemo(() => {
-    return (Object.values(selectedItems) as { produto: Produto; quantity: number; notes?: string }[]).filter(
-      (item) => item.quantity > 0
+  // Toggle de opção de adicional no modal
+  const handleToggleAdicionalInModal = (
+    grupo: GrupoAdicional,
+    adicional: Adicional,
+    isSelected: boolean
+  ) => {
+    setModalError(null);
+    const grupoSelected = modalSelectedAdicionais.filter((item) => item.grupo.id === grupo.id);
+
+    if (isSelected) {
+      // Desmarcar
+      setModalSelectedAdicionais((prev) =>
+        prev.filter((item) => item.adicional.id !== adicional.id)
+      );
+    } else {
+      // Marcar
+      if (grupo.maximo === 1) {
+        // Opção única (Radio): substitui qualquer seleção deste grupo
+        setModalSelectedAdicionais((prev) => [
+          ...prev.filter((item) => item.grupo.id !== grupo.id),
+          { adicional, grupo },
+        ]);
+      } else {
+        // Múltipla escolha (Checkbox): respeita limite máximo do grupo
+        if (grupoSelected.length >= grupo.maximo) {
+          setModalError(`Você pode escolher no máximo ${grupo.maximo} opção(ões) em "${grupo.nome}".`);
+          return;
+        }
+        setModalSelectedAdicionais((prev) => [...prev, { adicional, grupo }]);
+      }
+    }
+  };
+
+  // Cálculo de Preço do Produto no Modal de Personalização
+  const modalBasePrice = useMemo(() => {
+    if (!customizingProduct) return 0;
+    return customizingProduct.preco_promocional && customizingProduct.preco_promocional > 0
+      ? customizingProduct.preco_promocional
+      : customizingProduct.preco;
+  }, [customizingProduct]);
+
+  const modalAdicionaisTotal = useMemo(() => {
+    return modalSelectedAdicionais.reduce((sum, item) => sum + (item.adicional.preco || 0), 0);
+  }, [modalSelectedAdicionais]);
+
+  const modalUnitTotal = modalBasePrice + modalAdicionaisTotal;
+  const modalGrandTotal = modalUnitTotal * modalQuantity;
+
+  // Confirmação do Produto Personalizado para a lista do Pedido
+  const handleConfirmCustomizedItem = () => {
+    if (!customizingProduct) return;
+    setModalError(null);
+
+    const applicable = getProductApplicableGrupos(customizingProduct);
+
+    // Validação de grupos obrigatórios e limites
+    for (const grupo of applicable) {
+      if (grupo.status === 'inativo') continue;
+      const count = modalSelectedAdicionais.filter((item) => item.grupo.id === grupo.id).length;
+      if (grupo.obrigatorio && count < (grupo.minimo || 1)) {
+        setModalError(
+          `O grupo "${grupo.nome}" é obrigatório. Selecione pelo menos ${grupo.minimo || 1} opção(ões).`
+        );
+        return;
+      }
+      if (count > grupo.maximo) {
+        setModalError(`O grupo "${grupo.nome}" permite no máximo ${grupo.maximo} opção(ões).`);
+        return;
+      }
+    }
+
+    const unitPrice = modalBasePrice + modalAdicionaisTotal;
+    const itemTotal = unitPrice * modalQuantity;
+
+    if (editingItemCartId) {
+      // Edição de item já existente na lista
+      setOrderItemsList((prev) =>
+        prev.map((item) =>
+          item.id === editingItemCartId
+            ? {
+                ...item,
+                quantity: modalQuantity,
+                selectedAdicionais: [...modalSelectedAdicionais],
+                notes: modalItemNotes.trim() || undefined,
+                unitPrice,
+                totalPrice: itemTotal,
+              }
+            : item
+        )
+      );
+    } else {
+      // Novo item inserido
+      const newItem: SelectedOrderItem = {
+        id: `orditem-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
+        produto: customizingProduct,
+        quantity: modalQuantity,
+        selectedAdicionais: [...modalSelectedAdicionais],
+        notes: modalItemNotes.trim() || undefined,
+        unitPrice,
+        totalPrice: itemTotal,
+      };
+      setOrderItemsList((prev) => [...prev, newItem]);
+    }
+
+    setCustomizingProduct(null);
+    setEditingItemCartId(null);
+  };
+
+  // Clique direto no produto da lista: se tiver adicionais abre o modal, se não adiciona direto
+  const handleProductCardClick = (produto: Produto) => {
+    const applicable = getProductApplicableGrupos(produto);
+    if (applicable.length > 0) {
+      handleOpenCustomizeModal(produto);
+    } else {
+      // Adiciona direto 1 unidade do produto simples
+      setOrderItemsList((prev) => {
+        const existingIdx = prev.findIndex(
+          (i) => i.produto.id === produto.id && i.selectedAdicionais.length === 0 && !i.notes
+        );
+        const price = produto.preco_promocional ?? produto.preco;
+
+        if (existingIdx >= 0) {
+          const updated = [...prev];
+          const curr = updated[existingIdx];
+          const newQty = curr.quantity + 1;
+          updated[existingIdx] = {
+            ...curr,
+            quantity: newQty,
+            totalPrice: curr.unitPrice * newQty,
+          };
+          return updated;
+        }
+
+        const newItem: SelectedOrderItem = {
+          id: `orditem-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
+          produto,
+          quantity: 1,
+          selectedAdicionais: [],
+          notes: undefined,
+          unitPrice: price,
+          totalPrice: price,
+        };
+        return [...prev, newItem];
+      });
+    }
+  };
+
+  // Alteração de quantidade de um item na lista de selecionados
+  const handleUpdateItemQuantity = (itemId: string, delta: number) => {
+    setOrderItemsList((prev) =>
+      prev
+        .map((item) => {
+          if (item.id === itemId) {
+            const nextQty = Math.max(0, item.quantity + delta);
+            return {
+              ...item,
+              quantity: nextQty,
+              totalPrice: item.unitPrice * nextQty,
+            };
+          }
+          return item;
+        })
+        .filter((item) => item.quantity > 0)
     );
-  }, [selectedItems]);
+  };
 
-  // Cálculo de Subtotal e Taxa de Entrega
+  // Remoção de item
+  const handleRemoveItem = (itemId: string) => {
+    setOrderItemsList((prev) => prev.filter((i) => i.id !== itemId));
+  };
+
+  // Subtotal dos itens
   const subtotal = useMemo(() => {
-    return selectedItemsList.reduce((sum, item) => {
-      const price = item.produto.preco_promocional ?? item.produto.preco;
-      return sum + price * item.quantity;
-    }, 0);
-  }, [selectedItemsList]);
+    return orderItemsList.reduce((sum, item) => sum + item.totalPrice, 0);
+  }, [orderItemsList]);
 
-  const deliveryFee = useMemo(() => {
+  // Taxa de entrega efetiva (permite override manual pelo atendente)
+  const effectiveDeliveryFee = useMemo(() => {
     if (deliveryType !== 'delivery') return 0;
-    return Number(restaurante?.taxa_entrega_padrao ?? 5.0);
-  }, [deliveryType, restaurante?.taxa_entrega_padrao]);
+    if (customFeeOverride !== '') {
+      const parsed = parseFloat(customFeeOverride.replace(',', '.'));
+      return !isNaN(parsed) && parsed >= 0 ? parsed : calculatedDeliveryFee;
+    }
+    return calculatedDeliveryFee;
+  }, [deliveryType, customFeeOverride, calculatedDeliveryFee]);
 
-  const total = subtotal + deliveryFee;
+  const total = subtotal + effectiveDeliveryFee;
 
-  // Filtragem dos produtos do cardápio real por categoria e busca
+  // Filtragem dos produtos por busca e categoria
   const filteredProducts = useMemo(() => {
     return produtos.filter((p) => {
       if (selectedCategory !== 'all' && p.categoria_id !== selectedCategory) {
@@ -260,6 +647,7 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
       return true;
     });
   }, [produtos, selectedCategory, productSearch]);
+
   // Submissão do Pedido
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -284,14 +672,24 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
       return;
     }
 
-    if (selectedItemsList.length === 0) {
+    if (orderItemsList.length === 0) {
       setError('Selecione pelo menos um item do cardápio para criar o pedido.');
       return;
     }
 
-    if (deliveryType === 'delivery' && !address.trim()) {
-      setError('Por favor, informe o endereço de entrega do cliente.');
-      return;
+    if (deliveryType === 'delivery') {
+      if (!addressData.rua.trim()) {
+        setError('Por favor, informe o nome da rua / logradouro de entrega.');
+        return;
+      }
+      if (!addressData.numero.trim()) {
+        setError('Por favor, informe o número da residência.');
+        return;
+      }
+      if (!addressData.bairro.trim()) {
+        setError('Por favor, informe o bairro de entrega.');
+        return;
+      }
     }
 
     setIsSubmitting(true);
@@ -318,15 +716,22 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
       }
 
       // 2. Monta itens no formato do OrderItem
-      const orderItems: OrderItem[] = selectedItemsList.map((item, index) => {
-        const price = item.produto.preco_promocional ?? item.produto.preco;
+      const finalItems: OrderItem[] = orderItemsList.map((item, index) => {
+        const adicionaisMapped = item.selectedAdicionais.map((ad) => ({
+          id: ad.adicional.id,
+          name: ad.adicional.nome,
+          price: ad.adicional.preco || 0,
+        }));
+
         return {
           id: `item-${item.produto.id}-${Date.now()}-${index}`,
           productId: item.produto.id,
           name: item.produto.nome,
           quantity: item.quantity,
-          price,
+          price: item.unitPrice,
           notes: item.notes,
+          adicionais: adicionaisMapped,
+          complements: adicionaisMapped,
         };
       });
 
@@ -339,6 +744,11 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
             : `Mesa ${tableNumber}`
           : undefined;
 
+      const formattedDeliveryAddress =
+        deliveryType === 'delivery'
+          ? formatAddressObjectToString(addressData) || 'Endereço a confirmar'
+          : undefined;
+
       const newOrder: Order = {
         id: `ord-${nextOrderNumber}`,
         empresaId: targetEmpresaId,
@@ -348,12 +758,12 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
         customerPhone: formatPhoneNumber(cleanPhone),
         clienteId: finalClienteId || undefined,
         deliveryType,
-        deliveryAddress:
-          deliveryType === 'delivery' ? address.trim() || 'Endereço a confirmar' : undefined,
+        deliveryAddress: formattedDeliveryAddress,
+        distanciaKm: deliveryType === 'delivery' && distanceKm !== null ? distanceKm : undefined,
         tableNumber: tableFinal,
-        items: orderItems,
+        items: finalItems,
         subtotal,
-        deliveryFee,
+        deliveryFee: effectiveDeliveryFee,
         discount: 0,
         totalValue: total,
         paymentMethod,
@@ -372,9 +782,19 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
       setCustomerStatus('idle');
       setFoundCustomerName(null);
       setFoundCustomerId(null);
-      setSelectedItems({});
-      setAddress('');
+      setOrderItemsList([]);
+      setAddressData({
+        cep: '',
+        rua: '',
+        numero: '',
+        bairro: '',
+        cidade: restaurante?.cidade || '',
+        estado: restaurante?.estado || 'MG',
+        complemento: '',
+        referencia: '',
+      });
       setNotes('');
+      setCustomFeeOverride('');
       onClose();
     } catch (err: any) {
       console.error('Erro ao registrar novo pedido manual:', err);
@@ -387,10 +807,10 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-50 bg-stone-900/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
-      <div className="bg-white rounded-2xl border border-stone-200 shadow-2xl w-full max-w-3xl overflow-hidden flex flex-col max-h-[92vh] my-auto animate-in fade-in zoom-in-95 duration-150">
+    <div className="fixed inset-0 z-50 bg-stone-900/60 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4 overflow-y-auto">
+      <div className="bg-white rounded-2xl border border-stone-200 shadow-2xl w-full max-w-4xl overflow-hidden flex flex-col max-h-[94vh] my-auto animate-in fade-in zoom-in-95 duration-150">
         {/* Header do Modal */}
-        <div className="px-5 py-4 border-b border-stone-200 bg-stone-50/80 flex items-center justify-between flex-shrink-0">
+        <div className="px-5 py-4 border-b border-stone-200 bg-stone-50/90 flex items-center justify-between flex-shrink-0">
           <div className="flex items-center gap-2.5">
             <div className="w-9 h-9 rounded-xl bg-orange-600 text-white flex items-center justify-center font-bold text-sm shadow-xs">
               <ShoppingBag className="w-5 h-5" />
@@ -405,7 +825,7 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
                 </span>
               </div>
               <p className="text-xs text-stone-500">
-                Lançamento manual no painel operacional com consulta e cadastro de cliente
+                Consulta automática de cliente, cálculo dinâmico de taxa por distância e adicionais do cardápio
               </p>
             </div>
           </div>
@@ -428,13 +848,13 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
           )}
 
           {/* ============================================================== */}
-          {/* 1. IDENTIFICAÇÃO DO CLIENTE (CONSULTA POR NÚMERO & CADASTRO)   */}
+          {/* 1. IDENTIFICAÇÃO DO CLIENTE & ENDEREÇO COM TAXA CALCULADA      */}
           {/* ============================================================== */}
-          <div className="p-4 rounded-2xl bg-stone-50 border border-stone-200/80 space-y-3">
+          <div className="p-4 rounded-2xl bg-stone-50 border border-stone-200/80 space-y-3.5">
             <div className="flex items-center justify-between">
               <h4 className="text-xs font-bold uppercase tracking-wider text-stone-700 flex items-center gap-1.5">
                 <UserCheck className="w-4 h-4 text-orange-600" />
-                <span>Dados do Cliente</span>
+                <span>Dados do Cliente & Entrega</span>
               </h4>
               <span className="text-[11px] text-stone-500">
                 Consulta automática por WhatsApp
@@ -555,27 +975,228 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
               </div>
             </div>
 
-            {/* Endereço (se Delivery) */}
+            {/* ============================================================== */}
+            {/* ENDEREÇO ESTRUTURADO + CÁLCULO DE TAXA (IGUAL CARDÁPIO PÚBLICO)*/}
+            {/* ============================================================== */}
             {deliveryType === 'delivery' && (
-              <div className="pt-1">
-                <label className="block text-xs font-bold text-stone-700 mb-1 flex items-center gap-1">
-                  <MapPin className="w-3.5 h-3.5 text-stone-400" />
-                  <span>Endereço de Entrega *</span>
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={address}
-                  onChange={(e) => setAddress(e.target.value)}
-                  placeholder="Rua, número, complemento e bairro"
-                  className="w-full px-3 py-2 text-xs sm:text-sm rounded-xl border border-stone-200 bg-white text-stone-900 focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500"
-                />
+              <div className="pt-2 border-t border-stone-200/60 space-y-3">
+                <div className="flex items-center justify-between">
+                  <label className="text-xs font-bold text-stone-800 flex items-center gap-1.5">
+                    <MapPin className="w-3.5 h-3.5 text-orange-600" />
+                    <span>Endereço de Entrega & Taxa</span>
+                  </label>
+                  <span className="text-[11px] text-stone-500">
+                    CEP preenche rua e bairro automaticamente
+                  </span>
+                </div>
+
+                {/* Linha 1: CEP com busca ViaCEP e Bairro */}
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  <div>
+                    <label className="block text-[11px] font-bold text-stone-600 mb-1">
+                      CEP
+                    </label>
+                    <div className="relative">
+                      <input
+                        type="text"
+                        maxLength={9}
+                        value={addressData.cep || ''}
+                        onChange={(e) => handleCepLookup(e.target.value)}
+                        placeholder="00000-000"
+                        className="w-full px-3 py-1.5 text-xs rounded-xl border border-stone-200 bg-white text-stone-900 focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500"
+                      />
+                      {isSearchingCep && (
+                        <div className="absolute right-2.5 top-1/2 -translate-y-1/2">
+                          <Loader2 className="w-3 h-3 animate-spin text-orange-600" />
+                        </div>
+                      )}
+                    </div>
+                    {cepError && (
+                      <span className="text-[10px] text-rose-500 mt-0.5 block">{cepError}</span>
+                    )}
+                  </div>
+
+                  <div className="sm:col-span-2">
+                    <label className="block text-[11px] font-bold text-stone-600 mb-1">
+                      Bairro *
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={addressData.bairro || ''}
+                      onChange={(e) => {
+                        const updated = { ...addressData, bairro: e.target.value };
+                        setAddressData(updated);
+                        recalculateDeliveryFee(updated);
+                      }}
+                      placeholder="Ex: Centro, Jardim das Flores..."
+                      className="w-full px-3 py-1.5 text-xs rounded-xl border border-stone-200 bg-white text-stone-900 focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500"
+                    />
+                  </div>
+                </div>
+
+                {/* Linha 2: Rua e Número */}
+                <div className="grid grid-cols-3 sm:grid-cols-4 gap-2.5">
+                  <div className="col-span-2 sm:col-span-3">
+                    <label className="block text-[11px] font-bold text-stone-600 mb-1">
+                      Rua / Avenida *
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={addressData.rua || ''}
+                      onChange={(e) => {
+                        const updated = { ...addressData, rua: e.target.value };
+                        setAddressData(updated);
+                        recalculateDeliveryFee(updated);
+                      }}
+                      placeholder="Ex: Rua das Palmeiras"
+                      className="w-full px-3 py-1.5 text-xs rounded-xl border border-stone-200 bg-white text-stone-900 focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold text-stone-600 mb-1">
+                      Número *
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={addressData.numero || ''}
+                      onChange={(e) => {
+                        const updated = { ...addressData, numero: e.target.value };
+                        setAddressData(updated);
+                        recalculateDeliveryFee(updated);
+                      }}
+                      placeholder="Ex: 120"
+                      className="w-full px-3 py-1.5 text-xs rounded-xl border border-stone-200 bg-white text-stone-900 focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500"
+                    />
+                  </div>
+                </div>
+
+                {/* Linha 3: Complemento, Referência e Cidade */}
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  <div>
+                    <label className="block text-[11px] font-bold text-stone-600 mb-1">
+                      Complemento (opcional)
+                    </label>
+                    <input
+                      type="text"
+                      value={addressData.complemento || ''}
+                      onChange={(e) =>
+                        setAddressData((prev) => ({ ...prev, complemento: e.target.value }))
+                      }
+                      placeholder="Ex: Apto 204, Bloco B"
+                      className="w-full px-3 py-1.5 text-xs rounded-xl border border-stone-200 bg-white text-stone-900 focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold text-stone-600 mb-1">
+                      Ponto de Referência
+                    </label>
+                    <input
+                      type="text"
+                      value={addressData.referencia || ''}
+                      onChange={(e) =>
+                        setAddressData((prev) => ({ ...prev, referencia: e.target.value }))
+                      }
+                      placeholder="Ex: Próximo à padaria"
+                      className="w-full px-3 py-1.5 text-xs rounded-xl border border-stone-200 bg-white text-stone-900 focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold text-stone-600 mb-1">
+                      Cidade / UF
+                    </label>
+                    <input
+                      type="text"
+                      value={`${addressData.cidade || restaurante?.cidade || ''}${
+                        addressData.estado ? ` - ${addressData.estado}` : ''
+                      }`}
+                      onChange={(e) =>
+                        setAddressData((prev) => ({ ...prev, cidade: e.target.value }))
+                      }
+                      placeholder="Cidade"
+                      className="w-full px-3 py-1.5 text-xs rounded-xl border border-stone-200 bg-stone-100 text-stone-700 focus:outline-none"
+                    />
+                  </div>
+                </div>
+
+                {/* Card de Status da Taxa de Entrega Consultada */}
+                <div className="p-3 rounded-xl bg-amber-50/70 border border-amber-200/80 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                  <div className="flex items-center gap-2">
+                    <Navigation className="w-4 h-4 text-orange-600 flex-shrink-0" />
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <span className="text-xs font-bold text-stone-900">
+                          Taxa de Entrega:
+                        </span>
+                        {isCalculatingFee ? (
+                          <span className="text-xs text-orange-700 flex items-center gap-1 font-medium">
+                            <Loader2 className="w-3 h-3 animate-spin" />
+                            Calculando distância...
+                          </span>
+                        ) : (
+                          <span className="text-sm font-black text-orange-600">
+                            R$ {effectiveDeliveryFee.toFixed(2).replace('.', ',')}
+                          </span>
+                        )}
+                        {distanceKm !== null && !isCalculatingFee && (
+                          <span className="text-[11px] px-1.5 py-0.5 rounded-md bg-orange-100 text-orange-800 font-bold">
+                            {distanceKm.toFixed(1)} km
+                          </span>
+                        )}
+                      </div>
+                      {deliveryFeeWarning ? (
+                        <p className="text-[11px] text-amber-800 mt-0.5">{deliveryFeeWarning}</p>
+                      ) : (
+                        <p className="text-[10px] text-stone-500 mt-0.5">
+                          Calculada automaticamente pelas faixas de distância cadastradas
+                        </p>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Botão de ajuste manual de taxa se necessário */}
+                  <div className="flex items-center gap-1.5 self-end sm:self-auto">
+                    {isManualFeeOpen ? (
+                      <div className="flex items-center gap-1">
+                        <span className="text-[10px] text-stone-500">R$</span>
+                        <input
+                          type="text"
+                          value={customFeeOverride}
+                          onChange={(e) => setCustomFeeOverride(e.target.value)}
+                          placeholder={calculatedDeliveryFee.toFixed(2)}
+                          className="w-16 px-2 py-1 text-xs rounded-lg border border-stone-300 bg-white text-stone-900 focus:outline-none focus:ring-1 focus:ring-orange-500"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCustomFeeOverride('');
+                            setIsManualFeeOpen(false);
+                          }}
+                          className="text-[10px] text-stone-400 hover:text-stone-700 px-1 py-0.5 cursor-pointer"
+                        >
+                          Resetar
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setIsManualFeeOpen(true)}
+                        className="text-[11px] text-orange-600 hover:text-orange-700 font-bold flex items-center gap-1 cursor-pointer"
+                      >
+                        <Edit3 className="w-3 h-3" />
+                        <span>Ajustar taxa</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
               </div>
             )}
 
             {/* Número da Mesa (se Mesa) */}
             {deliveryType === 'mesa' && (
-              <div className="grid grid-cols-2 gap-2 pt-1">
+              <div className="grid grid-cols-2 gap-2 pt-2 border-t border-stone-200/60">
                 <div>
                   <label className="block text-xs font-bold text-stone-700 mb-1">
                     Mesa Predefinida
@@ -615,7 +1236,7 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
           </div>
 
           {/* ============================================================== */}
-          {/* 2. CARDÁPIO REAL DO RESTAURANTE (SELEÇÃO DE PRODUTOS)          */}
+          {/* 2. CARDÁPIO REAL COM ADICIONAIS & SELEÇÃO DE PRODUTOS          */}
           {/* ============================================================== */}
           <div className="space-y-3">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
@@ -624,7 +1245,7 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
                   Cardápio do Restaurante
                 </label>
                 <p className="text-[11px] text-stone-500">
-                  Produtos sincronizados do cardápio digital oficial
+                  Selecione os produtos e personalize os adicionais com valores adicionais
                 </p>
               </div>
 
@@ -694,7 +1315,7 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
                 <div className="p-8 text-center text-stone-400 space-y-2">
                   <Loader2 className="w-6 h-6 animate-spin mx-auto text-orange-600" />
                   <p className="text-xs font-medium text-stone-600">
-                    Carregando cardápio do restaurante...
+                    Carregando cardápio e adicionais do restaurante...
                   </p>
                 </div>
               ) : menuError ? (
@@ -724,46 +1345,60 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
                   </p>
                 </div>
               ) : (
-                <div className="max-h-60 overflow-y-auto divide-y divide-stone-100 p-1.5 space-y-1">
+                <div className="max-h-64 overflow-y-auto divide-y divide-stone-100 p-1.5 space-y-1">
                   {filteredProducts.map((produto) => {
-                    const selected = selectedItems[produto.id];
-                    const qty = selected ? selected.quantity : 0;
+                    const applicableGrupos = getProductApplicableGrupos(produto);
+                    const hasAdicionais = applicableGrupos.length > 0;
                     const price = produto.preco_promocional ?? produto.preco;
+
+                    // Quantidade somada deste produto já inserida no pedido
+                    const totalQtyInOrder = orderItemsList
+                      .filter((i) => i.produto.id === produto.id)
+                      .reduce((acc, i) => acc + i.quantity, 0);
 
                     return (
                       <div
                         key={produto.id}
-                        className={`p-2 rounded-xl transition-all flex items-center justify-between gap-3 ${
-                          qty > 0
+                        className={`p-2.5 rounded-xl transition-all flex items-center justify-between gap-3 ${
+                          totalQtyInOrder > 0
                             ? 'bg-orange-50/70 border border-orange-200/80 shadow-2xs'
                             : 'bg-white hover:bg-stone-50 border border-transparent'
                         }`}
                       >
                         {/* Imagem + Nome e Preço */}
-                        <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                        <div
+                          onClick={() => handleProductCardClick(produto)}
+                          className="flex items-center gap-2.5 min-w-0 flex-1 cursor-pointer"
+                        >
                           {produto.imagem_url ? (
                             <img
                               src={produto.imagem_url}
                               alt={produto.nome}
-                              className="w-11 h-11 rounded-lg object-cover border border-stone-200/80 flex-shrink-0"
+                              className="w-12 h-12 rounded-xl object-cover border border-stone-200/80 flex-shrink-0"
                             />
                           ) : (
-                            <div className="w-11 h-11 rounded-lg bg-stone-100 border border-stone-200/80 text-stone-400 flex items-center justify-center flex-shrink-0 text-xs font-bold">
+                            <div className="w-12 h-12 rounded-xl bg-stone-100 border border-stone-200/80 text-stone-400 flex items-center justify-center flex-shrink-0 text-base font-bold">
                               🍽️
                             </div>
                           )}
 
                           <div className="min-w-0">
-                            <div className="flex items-center gap-1.5">
-                              <h5 className="text-xs font-bold text-stone-900 truncate">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <h5 className="text-xs sm:text-sm font-bold text-stone-900 truncate">
                                 {produto.nome}
                               </h5>
-                              {produto.categoria?.nome && (
-                                <span className="text-[10px] px-1.5 py-0.2 rounded-md bg-stone-100 text-stone-600 font-medium truncate hidden sm:inline">
-                                  {produto.categoria.nome}
+                              {hasAdicionais && (
+                                <span className="text-[10px] px-1.5 py-0.2 rounded-md bg-amber-100 text-amber-800 font-extrabold flex items-center gap-0.5">
+                                  <Sparkles className="w-2.5 h-2.5" />
+                                  <span>Adicionais ({applicableGrupos.length})</span>
                                 </span>
                               )}
                             </div>
+                            {produto.descricao && (
+                              <p className="text-[11px] text-stone-500 line-clamp-1 mt-0.5">
+                                {produto.descricao}
+                              </p>
+                            )}
                             <div className="flex items-center gap-1.5 mt-0.5">
                               <span className="text-xs font-extrabold text-orange-600">
                                 R$ {price.toFixed(2).replace('.', ',')}
@@ -777,36 +1412,35 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
                           </div>
                         </div>
 
-                        {/* Botões de Quantidade */}
+                        {/* Botão de Ação / Adicionar / Personalizar */}
                         <div className="flex items-center gap-1.5 flex-shrink-0">
-                          {qty > 0 && (
+                          {hasAdicionais ? (
                             <button
                               type="button"
-                              onClick={() => handleQuantityChange(produto, -1)}
-                              className="w-7 h-7 rounded-lg bg-white border border-stone-200 hover:bg-stone-100 text-stone-700 font-bold text-xs flex items-center justify-center transition cursor-pointer"
+                              onClick={() => handleOpenCustomizeModal(produto)}
+                              className={`h-8 px-3 rounded-xl font-bold text-xs flex items-center justify-center gap-1 transition cursor-pointer shadow-2xs ${
+                                totalQtyInOrder > 0
+                                  ? 'bg-orange-600 hover:bg-orange-700 text-white'
+                                  : 'bg-stone-900 hover:bg-stone-800 text-white'
+                              }`}
                             >
-                              <Minus className="w-3.5 h-3.5" />
+                              <Plus className="w-3.5 h-3.5" />
+                              <span>{totalQtyInOrder > 0 ? `+ (${totalQtyInOrder})` : 'Escolher Adicionais'}</span>
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => handleProductCardClick(produto)}
+                              className={`h-8 px-3 rounded-xl font-bold text-xs flex items-center justify-center gap-1 transition cursor-pointer ${
+                                totalQtyInOrder > 0
+                                  ? 'bg-orange-600 hover:bg-orange-700 text-white'
+                                  : 'bg-stone-100 hover:bg-stone-200 text-stone-800 border border-stone-200'
+                              }`}
+                            >
+                              <Plus className="w-3.5 h-3.5" />
+                              <span>{totalQtyInOrder > 0 ? `+ (${totalQtyInOrder})` : 'Adicionar'}</span>
                             </button>
                           )}
-
-                          {qty > 0 && (
-                            <span className="w-6 text-center text-xs font-extrabold text-stone-900">
-                              {qty}
-                            </span>
-                          )}
-
-                          <button
-                            type="button"
-                            onClick={() => handleQuantityChange(produto, 1)}
-                            className={`h-7 px-2.5 rounded-lg font-bold text-xs flex items-center justify-center gap-1 transition cursor-pointer ${
-                              qty > 0
-                                ? 'bg-orange-600 hover:bg-orange-700 text-white'
-                                : 'bg-stone-100 hover:bg-stone-200 text-stone-800 border border-stone-200'
-                            }`}
-                          >
-                            <Plus className="w-3.5 h-3.5" />
-                            {qty === 0 && <span>Adicionar</span>}
-                          </button>
                         </div>
                       </div>
                     );
@@ -817,40 +1451,110 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
           </div>
 
           {/* ============================================================== */}
-          {/* 3. RESUMO DOS ITENS SELECIONADOS NO PEDIDO                     */}
+          {/* 3. RESUMO DOS ITENS SELECIONADOS NO PEDIDO (COM ADICIONAIS)    */}
           {/* ============================================================== */}
-          {selectedItemsList.length > 0 && (
-            <div className="p-3.5 rounded-2xl bg-stone-50 border border-stone-200 space-y-2">
+          {orderItemsList.length > 0 && (
+            <div className="p-4 rounded-2xl bg-stone-50 border border-stone-200 space-y-2.5">
               <div className="flex items-center justify-between text-xs font-bold text-stone-700 uppercase tracking-wider">
-                <span>Itens Selecionados ({selectedItemsList.reduce((acc, i) => acc + i.quantity, 0)})</span>
+                <span>Itens Selecionados ({orderItemsList.reduce((acc, i) => acc + i.quantity, 0)})</span>
                 <span className="text-orange-600 font-extrabold">
                   Subtotal: R$ {subtotal.toFixed(2).replace('.', ',')}
                 </span>
               </div>
 
-              <div className="space-y-1.5 divide-y divide-stone-200/60 pt-1">
-                {selectedItemsList.map((item) => {
-                  const price = item.produto.preco_promocional ?? item.produto.preco;
-                  const itemTotal = price * item.quantity;
+              <div className="space-y-2 divide-y divide-stone-200/60 pt-1">
+                {orderItemsList.map((item) => {
+                  const hasComplements = item.selectedAdicionais.length > 0;
 
                   return (
-                    <div key={item.produto.id} className="pt-1.5 flex items-center justify-between text-xs">
-                      <div className="flex items-center gap-2">
-                        <span className="font-extrabold text-orange-600 bg-orange-100 px-1.5 py-0.2 rounded">
-                          {item.quantity}x
-                        </span>
-                        <span className="font-medium text-stone-800">{item.produto.nome}</span>
+                    <div key={item.id} className="pt-2 flex items-start justify-between gap-3 text-xs">
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-2">
+                          <span className="font-extrabold text-orange-600 bg-orange-100 px-1.5 py-0.5 rounded text-[11px]">
+                            {item.quantity}x
+                          </span>
+                          <span className="font-bold text-stone-900 text-xs sm:text-sm">
+                            {item.produto.nome}
+                          </span>
+                          <span className="text-[11px] text-stone-500 font-semibold">
+                            (R$ {item.unitPrice.toFixed(2).replace('.', ',')} un.)
+                          </span>
+                        </div>
+
+                        {/* Lista dos adicionais escolhidos */}
+                        {hasComplements && (
+                          <div className="pl-6 mt-1 flex flex-wrap gap-1">
+                            {item.selectedAdicionais.map((ad, adIdx) => (
+                              <span
+                                key={adIdx}
+                                className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-md bg-stone-200/70 text-stone-700 font-medium"
+                              >
+                                <span>+ {ad.adicional.nome}</span>
+                                {ad.adicional.preco > 0 && (
+                                  <span className="font-bold text-stone-900">
+                                    (+ R$ {ad.adicional.preco.toFixed(2).replace('.', ',')})
+                                  </span>
+                                )}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+
+                        {/* Observações do item */}
+                        {item.notes && (
+                          <div className="pl-6 mt-1 text-[11px] text-stone-500 italic">
+                            Obs: {item.notes}
+                          </div>
+                        )}
                       </div>
-                      <div className="flex items-center gap-2 font-semibold text-stone-700">
-                        <span>R$ {itemTotal.toFixed(2).replace('.', ',')}</span>
-                        <button
-                          type="button"
-                          onClick={() => handleQuantityChange(item.produto, -item.quantity)}
-                          className="text-stone-400 hover:text-rose-600 transition cursor-pointer p-0.5"
-                          title="Remover item"
-                        >
-                          <X className="w-3.5 h-3.5" />
-                        </button>
+
+                      {/* Controles de Quantidade e Preço Total do Item */}
+                      <div className="flex items-center gap-2.5 flex-shrink-0 pt-0.5">
+                        <span className="font-extrabold text-stone-900 text-xs sm:text-sm whitespace-nowrap">
+                          R$ {item.totalPrice.toFixed(2).replace('.', ',')}
+                        </span>
+
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => handleUpdateItemQuantity(item.id, -1)}
+                            className="w-6 h-6 rounded-md bg-white border border-stone-200 hover:bg-stone-100 text-stone-700 font-bold text-xs flex items-center justify-center cursor-pointer"
+                          >
+                            <Minus className="w-3 h-3" />
+                          </button>
+                          <span className="w-5 text-center text-xs font-bold text-stone-800">
+                            {item.quantity}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => handleUpdateItemQuantity(item.id, 1)}
+                            className="w-6 h-6 rounded-md bg-white border border-stone-200 hover:bg-stone-100 text-stone-700 font-bold text-xs flex items-center justify-center cursor-pointer"
+                          >
+                            <Plus className="w-3 h-3" />
+                          </button>
+                        </div>
+
+                        {/* Editar ou Remover */}
+                        <div className="flex items-center gap-1">
+                          {getProductApplicableGrupos(item.produto).length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => handleOpenCustomizeModal(item.produto, item)}
+                              className="p-1 rounded-md text-stone-400 hover:text-orange-600 transition cursor-pointer"
+                              title="Editar adicionais"
+                            >
+                              <Edit3 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveItem(item.id)}
+                            className="p-1 rounded-md text-stone-400 hover:text-rose-600 transition cursor-pointer"
+                            title="Remover item"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
                       </div>
                     </div>
                   );
@@ -881,13 +1585,13 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
 
             <div>
               <label className="block text-xs font-bold text-stone-700 mb-1">
-                Observações do Pedido
+                Observações Gerais do Pedido
               </label>
               <input
                 type="text"
                 value={notes}
                 onChange={(e) => setNotes(e.target.value)}
-                placeholder="Ex: Sem cebola, troco p/ R$ 50..."
+                placeholder="Ex: Troco para R$ 50, entregar na portaria..."
                 className="w-full px-3 py-2 text-xs sm:text-sm rounded-xl border border-stone-200 bg-white text-stone-900 focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500"
               />
             </div>
@@ -904,7 +1608,7 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
               <span className="text-[11px] text-orange-800">
                 Subtotal: R$ {subtotal.toFixed(2).replace('.', ',')}
                 {deliveryType === 'delivery' && (
-                  <span> + Taxa: R$ {deliveryFee.toFixed(2).replace('.', ',')}</span>
+                  <span> + Taxa: R$ {effectiveDeliveryFee.toFixed(2).replace('.', ',')}</span>
                 )}
               </span>
             </div>
@@ -925,7 +1629,7 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
             </button>
             <button
               type="submit"
-              disabled={isSubmitting || selectedItemsList.length === 0}
+              disabled={isSubmitting || orderItemsList.length === 0}
               className="px-5 py-2.5 text-xs font-bold text-white bg-orange-600 hover:bg-orange-700 active:bg-orange-800 rounded-xl transition-all shadow-md shadow-orange-600/20 inline-flex items-center gap-2 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
             >
               {isSubmitting ? (
@@ -942,6 +1646,208 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
             </button>
           </div>
         </form>
+
+        {/* ============================================================== */}
+        {/* MODAL DE SELEÇÃO DE ADICIONAIS & PERSONALIZAÇÃO DO PRODUTO     */}
+        {/* ============================================================== */}
+        {customizingProduct && (
+          <div className="fixed inset-0 z-60 bg-stone-900/70 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
+            <div className="bg-white rounded-2xl border border-stone-200 shadow-2xl w-full max-w-lg overflow-hidden flex flex-col max-h-[90vh] my-auto animate-in fade-in zoom-in-95 duration-150">
+              {/* Header do Produto */}
+              <div className="p-4 border-b border-stone-200 bg-stone-50 flex items-start justify-between gap-3 flex-shrink-0">
+                <div className="flex items-center gap-3 min-w-0">
+                  {customizingProduct.imagem_url ? (
+                    <img
+                      src={customizingProduct.imagem_url}
+                      alt={customizingProduct.nome}
+                      className="w-14 h-14 rounded-xl object-cover border border-stone-200 flex-shrink-0"
+                    />
+                  ) : (
+                    <div className="w-14 h-14 rounded-xl bg-orange-100 text-orange-600 flex items-center justify-center font-bold text-xl flex-shrink-0">
+                      🍽️
+                    </div>
+                  )}
+                  <div className="min-w-0">
+                    <h3 className="text-sm sm:text-base font-bold text-stone-900 truncate">
+                      {customizingProduct.nome}
+                    </h3>
+                    {customizingProduct.descricao && (
+                      <p className="text-xs text-stone-500 line-clamp-2 mt-0.5">
+                        {customizingProduct.descricao}
+                      </p>
+                    )}
+                    <div className="flex items-center gap-1.5 mt-1">
+                      <span className="text-xs font-extrabold text-orange-600">
+                        Base: R$ {modalBasePrice.toFixed(2).replace('.', ',')}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setCustomizingProduct(null)}
+                  className="p-1 rounded-lg text-stone-400 hover:text-stone-700 hover:bg-stone-200/60 cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              {/* Corpo com Grupos de Adicionais e Observação */}
+              <div className="p-4 sm:p-5 overflow-y-auto space-y-4 flex-1">
+                {modalError && (
+                  <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800 flex items-center gap-2">
+                    <AlertCircle className="w-4 h-4 text-rose-600 flex-shrink-0" />
+                    <span className="font-medium">{modalError}</span>
+                  </div>
+                )}
+
+                {/* Grupos de Adicionais Aplicáveis */}
+                {getProductApplicableGrupos(customizingProduct).length > 0 ? (
+                  <div className="space-y-4">
+                    {getProductApplicableGrupos(customizingProduct).map((grupo) => {
+                      const isRadio = grupo.maximo === 1;
+
+                      return (
+                        <div
+                          key={grupo.id}
+                          className="bg-stone-50 rounded-xl p-3.5 border border-stone-200/80 space-y-2.5"
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div>
+                              <div className="flex items-center gap-2">
+                                <h4 className="text-xs sm:text-sm font-bold text-stone-900">
+                                  {grupo.nome}
+                                </h4>
+                                {grupo.obrigatorio ? (
+                                  <span className="text-[10px] font-extrabold px-1.5 py-0.5 rounded bg-orange-100 text-orange-800 uppercase tracking-wide">
+                                    Obrigatório (Mín {grupo.minimo || 1})
+                                  </span>
+                                ) : (
+                                  <span className="text-[10px] text-stone-500 font-medium">
+                                    Opcional
+                                  </span>
+                                )}
+                              </div>
+                              {grupo.descricao && (
+                                <p className="text-[11px] text-stone-500 mt-0.5">
+                                  {grupo.descricao}
+                                </p>
+                              )}
+                            </div>
+                            <span className="text-[11px] font-bold text-stone-500 whitespace-nowrap">
+                              {isRadio ? 'Escolha 1' : `Até ${grupo.maximo}`}
+                            </span>
+                          </div>
+
+                          {/* Lista das Opções de Adicionais */}
+                          <div className="space-y-1.5 pt-1">
+                            {(grupo.adicionais || [])
+                              .filter((a) => a.ativo !== false && a.status !== 'inativo')
+                              .map((adicional) => {
+                                const isSelected = modalSelectedAdicionais.some(
+                                  (item) => item.adicional.id === adicional.id
+                                );
+
+                                return (
+                                  <button
+                                    key={adicional.id}
+                                    type="button"
+                                    onClick={() =>
+                                      handleToggleAdicionalInModal(grupo, adicional, isSelected)
+                                    }
+                                    className={`w-full flex items-center justify-between p-2.5 rounded-lg border text-left transition cursor-pointer ${
+                                      isSelected
+                                        ? 'bg-orange-50 border-orange-400 text-orange-950 font-medium shadow-2xs'
+                                        : 'bg-white border-stone-200 text-stone-800 hover:bg-stone-100/60'
+                                    }`}
+                                  >
+                                    <div className="flex items-center gap-2.5">
+                                      <div
+                                        className={`w-4 h-4 rounded-${
+                                          isRadio ? 'full' : 'md'
+                                        } flex items-center justify-center border transition ${
+                                          isSelected
+                                            ? 'bg-orange-600 border-orange-600 text-white'
+                                            : 'border-stone-300 bg-white'
+                                        }`}
+                                      >
+                                        {isSelected && <Check className="w-3 h-3" />}
+                                      </div>
+                                      <span className="text-xs font-semibold">
+                                        {adicional.nome}
+                                      </span>
+                                    </div>
+                                    <span className="text-xs font-bold text-stone-700">
+                                      {adicional.preco && adicional.preco > 0
+                                        ? `+ R$ ${adicional.preco.toFixed(2).replace('.', ',')}`
+                                        : 'Grátis'}
+                                    </span>
+                                  </button>
+                                );
+                              })}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <div className="p-4 text-center text-xs text-stone-500 bg-stone-50 rounded-xl">
+                    Este produto não possui grupos de adicionais cadastrados.
+                  </div>
+                )}
+
+                {/* Observações do Item */}
+                <div>
+                  <label className="block text-xs font-bold text-stone-800 mb-1">
+                    Observações do item (opcional)
+                  </label>
+                  <textarea
+                    value={modalItemNotes}
+                    onChange={(e) => setModalItemNotes(e.target.value)}
+                    placeholder="Ex: Sem cebola, molho à parte, bem passado..."
+                    rows={2}
+                    className="w-full p-2.5 bg-stone-50 border border-stone-200 rounded-xl text-xs focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500"
+                  />
+                </div>
+              </div>
+
+              {/* Rodapé com Seletor de Quantidade e Botão Confirmar */}
+              <div className="p-4 border-t border-stone-200 bg-stone-50/80 flex items-center justify-between gap-3 flex-shrink-0">
+                <div className="flex items-center border border-stone-200 rounded-xl bg-white p-1">
+                  <button
+                    type="button"
+                    onClick={() => setModalQuantity((q) => Math.max(1, q - 1))}
+                    className="w-8 h-8 rounded-lg flex items-center justify-center text-stone-600 hover:bg-stone-100 transition cursor-pointer"
+                  >
+                    <Minus className="w-4 h-4" />
+                  </button>
+                  <span className="w-8 text-center text-xs font-bold text-stone-900">
+                    {modalQuantity}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setModalQuantity((q) => q + 1)}
+                    className="w-8 h-8 rounded-lg flex items-center justify-center text-stone-600 hover:bg-stone-100 transition cursor-pointer"
+                  >
+                    <Plus className="w-4 h-4" />
+                  </button>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={handleConfirmCustomizedItem}
+                  className="flex-1 py-2.5 px-4 bg-orange-600 hover:bg-orange-700 active:bg-orange-800 text-white rounded-xl font-bold text-xs flex items-center justify-center gap-2 transition cursor-pointer shadow-md shadow-orange-600/20"
+                >
+                  <ShoppingBag className="w-4 h-4" />
+                  <span>
+                    {editingItemCartId ? 'Salvar Alterações' : 'Adicionar ao Pedido'} • R${' '}
+                    {modalGrandTotal.toFixed(2).replace('.', ',')}
+                  </span>
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

@@ -753,6 +753,8 @@ function AppContent() {
           deliveryType: newOrder.deliveryType,
           tableNumber: newOrder.tableNumber,
           deliveryAddress: newOrder.deliveryAddress,
+          distanciaKm: newOrder.distanciaKm,
+          deliveryFee: newOrder.deliveryFee,
           items: newOrder.items,
           paymentMethod: (newOrder.paymentMethod === 'outro' ? 'pix' : newOrder.paymentMethod) as any,
           generalNotes: newOrder.generalNotes,
