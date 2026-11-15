@@ -351,6 +351,7 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
   const [passwordSuccess, setPasswordSuccess] = useState<string | null>(null);
   const [isSavingPassword, setIsSavingPassword] = useState(false);
   const [isCustomerAuthenticated, setIsCustomerAuthenticated] = useState(false);
+  const authenticatedPhoneRef = useRef<string | null>(null);
 
   // Esqueci minha senha State (WhatsApp Edge Function)
   const [isForgotPasswordModalOpen, setIsForgotPasswordModalOpen] = useState(false);
@@ -722,6 +723,7 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
       // Carregar perfil e auth isolados para este restaurante
       const profileKey = `public_customer_profile_${restaurante.id}`;
       const savedProfile = localStorage.getItem(profileKey);
+      let restoredProfilePhone = '';
       if (savedProfile) {
         try {
           const parsed = JSON.parse(savedProfile);
@@ -730,6 +732,7 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
             setCustomerName(parsed.nome);
           }
           if (parsed.telefone) {
+            restoredProfilePhone = cleanPhoneNumber(parsed.telefone);
             setCustomerPhone(formatPhoneNumber(parsed.telefone));
           }
           const savedAddr = parseCustomerAddress(parsed.endereco_entrega || parsed.enderecoEntrega);
@@ -772,6 +775,8 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
       getCustomerCurrentSession(restaurante.id)
         .then((sessionProfile) => {
           if (sessionProfile) {
+            const sessionCleanPhone = cleanPhoneNumber(sessionProfile.telefone || restoredProfilePhone || '');
+            authenticatedPhoneRef.current = sessionCleanPhone || null;
             setIsCustomerAuthenticated(true);
             setCustomerProfile(sessionProfile);
             if (sessionProfile.nome) setCustomerName(sessionProfile.nome);
@@ -789,12 +794,16 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
             } catch {}
           } else {
             const authKey = `public_customer_authenticated_${restaurante.id}`;
-            setIsCustomerAuthenticated(localStorage.getItem(authKey) === 'true');
+            const hasLocalAuth = localStorage.getItem(authKey) === 'true';
+            authenticatedPhoneRef.current = hasLocalAuth ? (restoredProfilePhone || null) : null;
+            setIsCustomerAuthenticated(hasLocalAuth);
           }
         })
         .catch(() => {
           const authKey = `public_customer_authenticated_${restaurante.id}`;
-          setIsCustomerAuthenticated(localStorage.getItem(authKey) === 'true');
+          const hasLocalAuth = localStorage.getItem(authKey) === 'true';
+          authenticatedPhoneRef.current = hasLocalAuth ? (restoredProfilePhone || null) : null;
+          setIsCustomerAuthenticated(hasLocalAuth);
         });
     } catch (e) {
       console.warn('Erro ao restaurar dados do restaurante:', e);
@@ -938,9 +947,13 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
     }
   }, [restaurante?.id, customerProfile?.id, customerPhone, customerProfile?.telefone, isCustomerAuthenticated]);
 
-  // Carregar pedidos do cliente ao acessar a aba 'pedidos'
-  const loadCustomerOrdersList = useCallback(async (phoneToSearch?: string, explicitClienteId?: string | null) => {
+  // Carregar pedidos do cliente ao acessar a aba 'pedidos' (somente se autenticado com senha)
+  const loadCustomerOrdersList = useCallback(async (phoneToSearch?: string, explicitClienteId?: string | null, forceAuthenticated = false) => {
     if (!restaurante?.id) return;
+    if (!isCustomerAuthenticated && !forceAuthenticated) {
+      setCustomerOrdersList([]);
+      return;
+    }
     const targetPhone = phoneToSearch || customerPhone || searchOrdersPhone;
     const clean = cleanPhoneNumber(targetPhone);
     const targetClienteId = explicitClienteId !== undefined ? explicitClienteId : (customerProfile?.id || null);
@@ -960,18 +973,26 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
     } finally {
       setIsLoadingCustomerOrders(false);
     }
-  }, [customerPhone, searchOrdersPhone, customerProfile?.id, restaurante?.id]);
+  }, [customerPhone, searchOrdersPhone, customerProfile?.id, restaurante?.id, isCustomerAuthenticated]);
 
-  // Disparar ações específicas de cada aba quando a navegação mudar
+  // Limpar histórico se desautenticado e carregar pedidos automaticamente quando autenticado na aba 'pedidos'
   useEffect(() => {
+    if (!isCustomerAuthenticated) {
+      setCustomerOrdersList([]);
+      return;
+    }
     if (activeNavTab === 'pedidos') {
       loadCustomerOrdersList();
     }
+  }, [activeNavTab, isCustomerAuthenticated, loadCustomerOrdersList]);
+
+  // Disparar ações específicas da aba de perfil quando a navegação mudar
+  useEffect(() => {
     if (activeNavTab === 'perfil') {
       if (customerPhone) {
         syncCustomerData(customerPhone, customerName, true);
       }
-      if (customerProfile?.id) {
+      if (customerProfile?.id && isCustomerAuthenticated) {
         loadCustomerPontosHistory();
       }
     }
@@ -992,6 +1013,18 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
 
     let isCancelled = false;
     const clean = validation.cleanPhone;
+
+    // Se o usuário estava autenticado com outro número e alterou o telefone, revogar a sessão atual por segurança
+    if (isCustomerAuthenticated && authenticatedPhoneRef.current && clean !== authenticatedPhoneRef.current) {
+      authenticatedPhoneRef.current = null;
+      setIsCustomerAuthenticated(false);
+      setCustomerOrdersList([]);
+      setPontosHistorico([]);
+      try {
+        localStorage.removeItem(`public_customer_authenticated_${restaurante.id}`);
+      } catch {}
+      logoutCustomer(restaurante.id).catch(() => {});
+    }
 
     async function checkCustomerAccount() {
       setIsCheckingCustomerPhone(true);
@@ -1973,8 +2006,10 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
       setIsCheckoutModalOpen(false);
       setIsCartOpen(false);
 
-      // Atualizar pedidos do cliente em background e recarregar saldo de pontos forçado
-      loadCustomerOrdersList(phoneVal.cleanPhone);
+      // Atualizar pedidos do cliente em background (somente se autenticado com senha) e recarregar saldo de pontos
+      if (isCustomerAuthenticated) {
+        loadCustomerOrdersList(phoneVal.cleanPhone);
+      }
       syncCustomerData(phoneVal.cleanPhone, nameVal.cleanName, true);
       loadCustomerPontosHistory();
     } catch (err: any) {
@@ -2027,6 +2062,7 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
         return;
       }
 
+      authenticatedPhoneRef.current = phoneVal.cleanPhone;
       setPasswordSuccess('Senha criada com sucesso! Sua conta neste restaurante está protegida.');
       setIsCustomerAuthenticated(true);
       if (result.customer) {
@@ -2048,7 +2084,7 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
       } catch (e) {
         console.warn('Erro ao salvar auth:', e);
       }
-      loadCustomerOrdersList(phoneVal.cleanPhone, result.customer?.id);
+      loadCustomerOrdersList(phoneVal.cleanPhone, result.customer?.id, true);
       loadCustomerPontosHistory();
       setTimeout(() => {
         setIsCreatePasswordModalOpen(false);
@@ -2093,6 +2129,7 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
         return;
       }
 
+      authenticatedPhoneRef.current = phoneVal.cleanPhone;
       setPasswordSuccess('Login realizado com sucesso!');
       setIsCustomerAuthenticated(true);
 
@@ -2129,7 +2166,7 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
       } catch (e) {
         console.warn('Erro ao salvar auth:', e);
       }
-      loadCustomerOrdersList(phoneVal.cleanPhone, result.customer?.id);
+      loadCustomerOrdersList(phoneVal.cleanPhone, result.customer?.id, true);
       loadCustomerPontosHistory();
       setTimeout(() => {
         setIsLoginPasswordModalOpen(false);
@@ -2234,6 +2271,7 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
         return;
       }
 
+      authenticatedPhoneRef.current = phoneVal.cleanPhone;
       setForgotSuccess('Senha redefinida com sucesso! Você já está conectado.');
       setIsCustomerAuthenticated(true);
 
@@ -2269,7 +2307,7 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
         localStorage.setItem(`public_customer_authenticated_${restaurante.id}`, 'true');
       } catch {}
 
-      loadCustomerOrdersList(phoneVal.cleanPhone, res.customer?.id);
+      loadCustomerOrdersList(phoneVal.cleanPhone, res.customer?.id, true);
       loadCustomerPontosHistory();
 
       setTimeout(() => {
@@ -2326,6 +2364,7 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
     } catch {}
 
     // 3. Resetar todos os estados em memória para o estado limpo inicial
+    authenticatedPhoneRef.current = null;
     setIsCustomerAuthenticated(false);
     setCustomerProfile(null);
     setCustomerName('');
@@ -3328,7 +3367,7 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
                     Acompanhe seus pedidos em andamento e histórico.
                   </p>
                 </div>
-                {customerPhone && (
+                {isCustomerAuthenticated && (customerPhone || customerProfile?.id) && (
                   <button
                     type="button"
                     onClick={() => loadCustomerOrdersList()}
@@ -3341,54 +3380,87 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
                 )}
               </div>
 
-              {/* Se o cliente ainda não informou telefone, exibe campo de busca rápida */}
-              {!customerPhone ? (
-                <div className="bg-white rounded-2xl p-5 border border-stone-200 shadow-xs space-y-3">
-                  <div className="w-10 h-10 rounded-xl bg-orange-100 text-orange-600 flex items-center justify-center">
-                    <Phone className="w-5 h-5" />
+              {/* Bloqueio de segurança: histórico de pedidos exige autenticação com senha */}
+              {!isCustomerAuthenticated ? (
+                <div className="bg-white rounded-2xl p-6 border border-stone-200 shadow-xs text-center space-y-3.5 my-2">
+                  <div className="w-12 h-12 rounded-2xl bg-amber-100 text-amber-700 flex items-center justify-center mx-auto">
+                    <Lock className="w-6 h-6" />
                   </div>
-                  <div>
-                    <h3 className="text-sm font-bold text-stone-900">Consulte seus pedidos</h3>
-                    <p className="text-xs text-stone-500 mt-0.5">
-                      Informe seu número de WhatsApp para ver os pedidos realizados.
+                  <div className="space-y-1">
+                    <div className="inline-flex items-center gap-1 text-[10px] bg-amber-50 text-amber-800 border border-amber-200 px-2.5 py-0.5 rounded-full font-bold mb-1">
+                      <Lock className="w-3 h-3" />
+                      Exige Senha
+                    </div>
+                    <h3 className="text-sm font-bold text-stone-900">Histórico de Pedidos Protegido</h3>
+                    <p className="text-xs text-stone-500 max-w-xs mx-auto leading-relaxed">
+                      Para proteger seus dados, o histórico de pedidos só pode ser visualizado após entrar com sua senha. Você ainda pode fazer novos pedidos normalmente sem senha.
                     </p>
                   </div>
-                  <div className="flex gap-2">
-                    <input
-                      type="tel"
-                      value={searchOrdersPhone}
-                      onChange={(e) => {
-                        let val = e.target.value.replace(/\D/g, '');
-                        if (val.length > 11) val = val.substring(0, 11);
-                        setSearchOrdersPhone(formatPhoneNumber(val));
-                      }}
-                      placeholder="(00) 00000-0000"
-                      className="flex-1 p-2.5 bg-stone-50 border border-stone-200 rounded-xl text-xs focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const val = validateBrazilianPhone(searchOrdersPhone);
-                        if (val.isValid) {
-                          setCustomerPhone(formatPhoneNumber(val.cleanPhone));
-                          try {
-                            localStorage.setItem('public_customer_phone', formatPhoneNumber(val.cleanPhone));
-                          } catch {}
-                          loadCustomerOrdersList(val.cleanPhone);
-                        } else {
-                          alert('Informe um número de telefone brasileiro válido com DDD.');
-                        }
-                      }}
-                      className="px-4 py-2.5 bg-orange-600 hover:bg-orange-700 text-white text-xs font-bold rounded-xl transition cursor-pointer"
-                    >
-                      Buscar
-                    </button>
+                  <div className="flex flex-col sm:flex-row gap-2 pt-1 max-w-xs mx-auto">
+                    {customerProfile && !(customerProfile.has_password || customerProfile.hasPassword) ? (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPasswordError(null);
+                            setPasswordSuccess(null);
+                            setPasswordInput('');
+                            setPasswordConfirmInput('');
+                            setIsCreatePasswordModalOpen(true);
+                          }}
+                          className="flex-1 py-2.5 px-4 rounded-xl bg-orange-600 hover:bg-orange-700 text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-xs transition cursor-pointer"
+                        >
+                          <Lock className="w-3.5 h-3.5" />
+                          <span>Criar Senha</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPasswordError(null);
+                            setPasswordSuccess(null);
+                            setPasswordInput('');
+                            setIsLoginPasswordModalOpen(true);
+                          }}
+                          className="py-2.5 px-4 rounded-xl bg-stone-100 hover:bg-stone-200 text-stone-800 font-bold text-xs flex items-center justify-center gap-1.5 transition cursor-pointer"
+                        >
+                          <KeyRound className="w-3.5 h-3.5" />
+                          <span>Já tenho senha</span>
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPasswordError(null);
+                            setPasswordSuccess(null);
+                            setPasswordInput('');
+                            setIsLoginPasswordModalOpen(true);
+                          }}
+                          className="flex-1 py-2.5 px-4 rounded-xl bg-orange-600 hover:bg-orange-700 text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-xs transition cursor-pointer"
+                        >
+                          <KeyRound className="w-3.5 h-3.5" />
+                          <span>Entrar com Senha</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPasswordError(null);
+                            setPasswordSuccess(null);
+                            setPasswordInput('');
+                            setPasswordConfirmInput('');
+                            setIsCreatePasswordModalOpen(true);
+                          }}
+                          className="py-2.5 px-4 rounded-xl bg-stone-100 hover:bg-stone-200 text-stone-800 font-bold text-xs flex items-center justify-center gap-1.5 transition cursor-pointer"
+                        >
+                          <Lock className="w-3.5 h-3.5" />
+                          <span>Criar Senha</span>
+                        </button>
+                      </>
+                    )}
                   </div>
                 </div>
-              ) : null}
-
-              {/* Lista de Pedidos do Cliente */}
-              {isLoadingCustomerOrders ? (
+              ) : isLoadingCustomerOrders ? (
                 <div className="bg-stone-50 rounded-2xl p-8 text-center border border-stone-200 my-4">
                   <Loader2 className="w-6 h-6 animate-spin text-orange-600 mx-auto mb-2" />
                   <p className="text-xs text-stone-600 font-semibold">Carregando seus pedidos...</p>
