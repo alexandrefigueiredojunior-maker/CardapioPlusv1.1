@@ -1,5 +1,6 @@
 import qzModule from 'qz-tray';
 import { PrinterConfig } from '../types';
+import { supabase } from '../lib/supabase';
 
 export type QzConnectionStatus = 'disconnected' | 'connecting' | 'connected' | 'error';
 
@@ -26,6 +27,18 @@ interface QzApiShape {
     create: (printer: string | Record<string, unknown>, options?: Record<string, unknown>) => unknown;
   };
   print: (config: unknown, data: Array<Record<string, unknown> | string>) => Promise<unknown>;
+  security: {
+    setCertificatePromise: (
+      promiseHandler: (resolve: (cert: string) => void, reject: (err: unknown) => void) => void,
+      options?: { rejectOnFailure?: boolean }
+    ) => void;
+    setSignaturePromise: (
+      promiseFactory: (
+        toSign: string
+      ) => (resolve: (signature: string) => void, reject: (err: unknown) => void) => void
+    ) => void;
+    setSignatureAlgorithm: (algorithm: 'SHA1' | 'SHA256' | 'SHA512') => void;
+  };
   api?: {
     setTitle?: (title: string) => void;
     getVersion?: () => Promise<string>;
@@ -47,9 +60,12 @@ function getQzApi(): QzApiShape {
 
 let currentStatus: QzConnectionStatus = 'disconnected';
 let lastError: string | null = null;
+let lastSignError: string | null = null;
 let cachedPrinters: string[] = [];
+let cachedPublicCertificate: string | null = null;
 let connectingPromise: Promise<boolean> | null = null;
 let callbacksRegistered = false;
+let securityConfigured = false;
 let manualDisconnect = false;
 let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -147,11 +163,146 @@ export function formatQzError(err: unknown): string {
     return 'Conexão com o MenuJunior Print não está ativa. Clique em "Conectar impressora" para restabelecer.';
   }
 
+  if (lower.includes('failed to sign') || lower.includes('assinatura')) {
+    if (lastSignError) {
+      return lastSignError;
+    }
+    return 'Não foi possível assinar a solicitação no servidor. Verifique sua sessão de login e a configuração do MenuJunior Print.';
+  }
+
   if (lower.includes('timeout')) {
     return 'Tempo esgotado ao se comunicar com o MenuJunior Print.';
   }
 
   return rawMessage || 'Ocorreu um erro inesperado ao comunicar com o MenuJunior Print.';
+}
+
+async function fetchPublicCertificateFromServer(): Promise<string> {
+  if (cachedPublicCertificate) {
+    return cachedPublicCertificate;
+  }
+
+  const response = await fetch('/api/qz/certificate', {
+    method: 'GET',
+    headers: {
+      Accept: 'text/plain',
+    },
+    cache: 'no-store',
+  });
+
+  if (!response.ok) {
+    let errorMsg = 'Não foi possível obter o certificado público do MenuJunior Print.';
+    try {
+      const errJson = await response.json();
+      if (errJson?.error) errorMsg = String(errJson.error);
+    } catch {
+      // Mantém mensagem padrão
+    }
+    throw new Error(errorMsg);
+  }
+
+  const certText = (await response.text()).trim();
+  if (!certText || /PRIVATE KEY/i.test(certText) || !certText.includes('-----BEGIN CERTIFICATE-----')) {
+    throw new Error('Certificado público retornado pelo servidor é inválido.');
+  }
+
+  cachedPublicCertificate = certText;
+  return certText;
+}
+
+async function getAuthenticatedAccessToken(): Promise<string> {
+  if (!supabase) {
+    throw new Error('Autenticação não configurada. Faça login para assinar impressões do MenuJunior Print.');
+  }
+
+  const { data, error } = await supabase.auth.getSession();
+  const accessToken = data?.session?.access_token?.trim();
+
+  if (error || !accessToken) {
+    throw new Error('Sessão não autenticada. Faça login no sistema para assinar impressões do MenuJunior Print.');
+  }
+
+  return accessToken;
+}
+
+async function signPayloadWithServer(toSign: string): Promise<string> {
+  lastSignError = null;
+
+  try {
+    const accessToken = await getAuthenticatedAccessToken();
+
+    const response = await fetch('/api/qz/sign', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        Authorization: `Bearer ${accessToken}`,
+      },
+      body: JSON.stringify({ toSign }),
+    });
+
+    const contentType = response.headers.get('content-type') || '';
+    if (!response.ok) {
+      let errorMsg =
+        response.status === 401
+          ? 'Sessão inválida ou expirada. Faça login novamente para assinar impressões.'
+          : response.status === 429
+          ? 'Limite de solicitações de assinatura excedido. Aguarde alguns instantes e tente novamente.'
+          : 'Falha ao assinar requisição do MenuJunior Print no servidor.';
+
+      if (contentType.includes('application/json')) {
+        try {
+          const errData = await response.json();
+          if (errData?.error) errorMsg = String(errData.error);
+        } catch {
+          // Mantém mensagem padrão
+        }
+      }
+      throw new Error(errorMsg);
+    }
+
+    if (contentType.includes('application/json')) {
+      const data = await response.json();
+      if (!data?.signature || typeof data.signature !== 'string') {
+        throw new Error('Assinatura digital ausente na resposta do servidor.');
+      }
+      return data.signature;
+    }
+
+    const textSig = (await response.text()).trim();
+    if (!textSig) {
+      throw new Error('Assinatura digital vazia retornada pelo servidor.');
+    }
+    return textSig;
+  } catch (err) {
+    const msg =
+      err instanceof Error && err.message
+        ? err.message
+        : 'Não foi possível assinar a requisição do MenuJunior Print.';
+    lastSignError = msg;
+    lastError = msg;
+    notifyListeners();
+    throw new Error(msg);
+  }
+}
+
+function configureQzSecurity(qz: QzApiShape): void {
+  if (securityConfigured) return;
+  securityConfigured = true;
+
+  if (!qz.security) return;
+
+  qz.security.setSignatureAlgorithm('SHA512');
+
+  qz.security.setCertificatePromise((resolve, reject) => {
+    fetchPublicCertificateFromServer().then(resolve, reject);
+  });
+
+  qz.security.setSignaturePromise((toSign: string) => {
+    return (resolve, reject) => {
+      signPayloadWithServer(toSign).then(resolve, reject);
+    };
+  });
 }
 
 function registerWebSocketCallbacks(qz: QzApiShape): void {
@@ -219,6 +370,7 @@ export async function connectQzPrinter(options?: {
   silent?: boolean;
 }): Promise<boolean> {
   const qz = getQzApi();
+  configureQzSecurity(qz);
   registerWebSocketCallbacks(qz);
 
   if (reconnectTimer) {
@@ -240,6 +392,7 @@ export async function connectQzPrinter(options?: {
   const runConnect = async (): Promise<boolean> => {
     currentStatus = 'connecting';
     lastError = null;
+    lastSignError = null;
     notifyListeners();
 
     try {
@@ -267,9 +420,10 @@ export async function connectQzPrinter(options?: {
         const isHttps = typeof window !== 'undefined' && window.location?.protocol === 'https:';
         const errMsg = primaryErr instanceof Error ? primaryErr.message.toLowerCase() : '';
         const userDenied = errMsg.includes('denied') || errMsg.includes('blocked') || errMsg.includes('cancel');
+        const signFailed = errMsg.includes('failed to sign') || Boolean(lastSignError);
 
         // Caso esteja em HTTPS mas o agente local esteja ouvindo apenas em WS local sem TLS, tenta fallback local
-        if (isHttps && !userDenied) {
+        if (isHttps && !userDenied && !signFailed) {
           await tryConnectWithOptions(qz, {
             ...baseOptions,
             usingSecure: false,
@@ -342,6 +496,7 @@ export async function disconnectQzPrinter(): Promise<void> {
  */
 export async function findWindowsPrinters(): Promise<string[]> {
   try {
+    lastSignError = null;
     await ensureQzConnection();
     const qz = getQzApi();
     const result = await qz.printers.find();
@@ -382,6 +537,10 @@ export async function printHtmlWithQz(params: {
   }
 
   try {
+    // Exige sessão Supabase autenticada antes de tentar qualquer impressão silenciosa no MenuJunior Print
+    lastSignError = null;
+    await getAuthenticatedAccessToken();
+
     await ensureQzConnection();
     const qz = getQzApi();
 

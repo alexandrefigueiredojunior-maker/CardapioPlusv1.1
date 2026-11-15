@@ -1,8 +1,12 @@
 import express from 'express';
+import crypto from 'crypto';
+import net from 'net';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { createClient } from '@supabase/supabase-js';
 import dotenv from 'dotenv';
+import { Redis } from '@upstash/redis';
+import { Ratelimit } from '@upstash/ratelimit';
 import { fetchIfoodCatalogFromUrl, importIfoodCatalogToDatabase, normalizeIfoodCatalog } from './src/server/ifoodScraper';
 
 dotenv.config();
@@ -10,7 +14,13 @@ dotenv.config();
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
+const isVercelRuntime = process.env.VERCEL === '1' || Boolean(process.env.VERCEL_ENV);
+
 const app = express();
+if (isVercelRuntime) {
+  // Confia exclusivamente no salto imediato do proxy reverso da Vercel
+  app.set('trust proxy', 1);
+}
 const PORT = 3000;
 
 // Supabase backend client helper
@@ -188,6 +198,313 @@ function getBackendSupabase(authHeader?: string) {
 app.get('/api/health', (req, res) => {
   res.setHeader('Content-Type', 'application/json');
   res.json({ status: 'ok', timestamp: new Date().toISOString() });
+});
+
+function normalizePemEnv(rawValue?: string): string {
+  if (!rawValue) return '';
+  let normalized = rawValue.trim();
+  if (
+    (normalized.startsWith('"') && normalized.endsWith('"')) ||
+    (normalized.startsWith("'") && normalized.endsWith("'"))
+  ) {
+    normalized = normalized.slice(1, -1);
+  }
+  return normalized
+    .replace(/\\r\\n/g, '\n')
+    .replace(/\\n/g, '\n')
+    .replace(/\r\n/g, '\n')
+    .trim();
+}
+
+// QZ Tray / MenuJunior Print - Disponibiliza exclusivamente o certificado público PEM
+app.get('/api/qz/certificate', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const publicCertificate = normalizePemEnv(process.env.QZ_CERTIFICATE);
+
+  if (!publicCertificate) {
+    return res.status(500).json({
+      success: false,
+      error: 'Certificado público do QZ Tray não configurado no servidor.',
+    });
+  }
+
+  // Proteção adicional contra configuração invertida: jamais expor qualquer bloco PRIVATE KEY
+  if (
+    /PRIVATE KEY/i.test(publicCertificate) ||
+    !publicCertificate.includes('-----BEGIN CERTIFICATE-----') ||
+    !publicCertificate.includes('-----END CERTIFICATE-----')
+  ) {
+    console.error('[API /api/qz/certificate] QZ_CERTIFICATE configurado em formato inválido.');
+    return res.status(500).json({
+      success: false,
+      error: 'Configuração de certificado público inválida no servidor.',
+    });
+  }
+
+  res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+  return res.status(200).send(publicCertificate);
+});
+
+const QZ_SIGN_IP_MAX_REQUESTS = 30;
+const QZ_SIGN_USER_MAX_REQUESTS = 60;
+
+interface QzDistributedRateLimiters {
+  ipLimiter: Ratelimit;
+  userLimiter: Ratelimit;
+}
+
+let cachedQzRateLimiters: QzDistributedRateLimiters | null = null;
+let cachedUpstashSignature = '';
+
+function getQzRateLimiters(): QzDistributedRateLimiters | null {
+  const url = (process.env.UPSTASH_REDIS_REST_URL || process.env.KV_REST_API_URL || '').trim();
+  const token = (process.env.UPSTASH_REDIS_REST_TOKEN || process.env.KV_REST_API_TOKEN || '').trim();
+
+  if (!url || !token) {
+    return null;
+  }
+
+  const envSignature = `${url}:${token}`;
+  if (cachedQzRateLimiters && cachedUpstashSignature === envSignature) {
+    return cachedQzRateLimiters;
+  }
+
+  try {
+    const redis = new Redis({ url, token });
+    cachedQzRateLimiters = {
+      ipLimiter: new Ratelimit({
+        redis,
+        limiter: Ratelimit.slidingWindow(QZ_SIGN_IP_MAX_REQUESTS, '1 m'),
+        prefix: 'menujunior:qz:sign:ip',
+        ephemeralCache: false,
+        timeout: 3000,
+      }),
+      userLimiter: new Ratelimit({
+        redis,
+        limiter: Ratelimit.slidingWindow(QZ_SIGN_USER_MAX_REQUESTS, '1 m'),
+        prefix: 'menujunior:qz:sign:user',
+        ephemeralCache: false,
+        timeout: 3000,
+      }),
+    };
+    cachedUpstashSignature = envSignature;
+    return cachedQzRateLimiters;
+  } catch {
+    cachedQzRateLimiters = null;
+    cachedUpstashSignature = '';
+    return null;
+  }
+}
+
+async function consumeDistributedQzRateLimit(
+  limiter: Ratelimit,
+  identifier: string
+): Promise<
+  | { status: 'allowed' }
+  | { status: 'limited'; retryAfterSeconds: number }
+  | { status: 'unavailable' }
+> {
+  try {
+    const result = await limiter.limit(identifier);
+    if (result.reason === 'timeout') {
+      return { status: 'unavailable' };
+    }
+    if (!result.success) {
+      const retryAfterSeconds = Math.max(1, Math.ceil((result.reset - Date.now()) / 1000));
+      return { status: 'limited', retryAfterSeconds };
+    }
+    return { status: 'allowed' };
+  } catch {
+    return { status: 'unavailable' };
+  }
+}
+
+function normalizeValidIp(rawIp: unknown): string | null {
+  if (typeof rawIp !== 'string') return null;
+  let candidate = rawIp.trim();
+  if (!candidate) return null;
+
+  if (candidate.startsWith('::ffff:')) {
+    const mappedIpv4 = candidate.slice(7);
+    if (net.isIPv4(mappedIpv4)) {
+      candidate = mappedIpv4;
+    }
+  }
+
+  return net.isIP(candidate) !== 0 ? candidate : null;
+}
+
+function extractRightmostValidIp(headerValue: unknown): string | null {
+  const rawList = Array.isArray(headerValue) ? headerValue.join(',') : headerValue;
+  if (typeof rawList !== 'string' || !rawList.trim()) return null;
+
+  const parts = rawList.split(',');
+  for (let i = parts.length - 1; i >= 0; i -= 1) {
+    const valid = normalizeValidIp(parts[i]);
+    if (valid) return valid;
+  }
+
+  return null;
+}
+
+function getQzClientIp(req: express.Request): string {
+  // Em produção/preview na Vercel, prioriza x-vercel-forwarded-for e usa req.ip (trust proxy = 1) como fallback
+  if (isVercelRuntime) {
+    const vercelForwardedIp = extractRightmostValidIp(req.headers['x-vercel-forwarded-for']);
+    if (vercelForwardedIp) {
+      return vercelForwardedIp;
+    }
+
+    // Com trust proxy = 1, req.ip resolve o último salto confiável de x-forwarded-for (ignorando prefixos forjados à esquerda)
+    const trustedExpressIp = normalizeValidIp(req.ip);
+    if (trustedExpressIp) {
+      return trustedExpressIp;
+    }
+  }
+
+  // Em ambiente local/direto (fora do proxy da Vercel), ignora cabeçalhos encaminhados pelo cliente
+  const socketIp = normalizeValidIp(req.socket?.remoteAddress) || normalizeValidIp(req.ip);
+  return socketIp || 'unknown';
+}
+
+function extractBearerToken(authHeader: unknown): string | null {
+  if (typeof authHeader !== 'string') return null;
+  const trimmed = authHeader.trim();
+  if (!trimmed) return null;
+  const match = /^Bearer\s+(.+)$/i.exec(trimmed);
+  if (!match) return null;
+  const token = match[1].trim();
+  return token.length > 0 ? token : null;
+}
+
+// QZ Tray / MenuJunior Print - Assina requisições com RSA-SHA512 usando chave privada exclusiva de ambiente
+app.post('/api/qz/sign', express.text({ type: 'text/plain', limit: '64kb' }), async (req, res) => {
+  res.setHeader('Content-Type', 'application/json');
+  res.setHeader('Cache-Control', 'no-store');
+
+  // 0. Garante que o rate limiter distribuído via Upstash Redis esteja configurado e disponível (fail-closed)
+  const limiters = getQzRateLimiters();
+  if (!limiters) {
+    console.error('[API /api/qz/sign] Rate limiter distribuído (Upstash Redis) não configurado no servidor.');
+    return res.status(503).json({
+      success: false,
+      error: 'Serviço de controle de requisições temporariamente indisponível. Tente novamente em instantes.',
+    });
+  }
+
+  // 1. Limitação distribuída por IP antes de consultar o Supabase Auth
+  const clientIp = getQzClientIp(req);
+  const ipLimit = await consumeDistributedQzRateLimit(limiters.ipLimiter, clientIp);
+  if (ipLimit.status === 'unavailable') {
+    console.error('[API /api/qz/sign] Falha ao consultar limite por IP no Upstash Redis.');
+    return res.status(503).json({
+      success: false,
+      error: 'Serviço de controle de requisições temporariamente indisponível. Tente novamente em instantes.',
+    });
+  }
+  if (ipLimit.status === 'limited') {
+    res.setHeader('Retry-After', String(ipLimit.retryAfterSeconds));
+    return res.status(429).json({
+      success: false,
+      error: 'Limite de solicitações excedido. Aguarde alguns instantes e tente novamente.',
+    });
+  }
+
+  // 2. Exige token JWT Bearer válido do Supabase Auth
+  const token = extractBearerToken(req.headers.authorization);
+  if (!token) {
+    return res.status(401).json({
+      success: false,
+      error: 'Autenticação necessária.',
+    });
+  }
+
+  let authenticatedUserId: string;
+  try {
+    const supabaseClient = getBackendSupabase();
+    const { data: authData, error: authError } = await supabaseClient.auth.getUser(token);
+    if (authError || !authData?.user?.id) {
+      return res.status(401).json({
+        success: false,
+        error: 'Sessão inválida ou expirada.',
+      });
+    }
+    authenticatedUserId = authData.user.id;
+  } catch {
+    console.error('[API /api/qz/sign] Falha ao validar token de autenticação no servidor.');
+    return res.status(500).json({
+      success: false,
+      error: 'Não foi possível validar a autenticação no servidor.',
+    });
+  }
+
+  // 3. Limitação distribuída por usuário autenticado
+  const userLimit = await consumeDistributedQzRateLimit(limiters.userLimiter, authenticatedUserId);
+  if (userLimit.status === 'unavailable') {
+    console.error('[API /api/qz/sign] Falha ao consultar limite por usuário no Upstash Redis.');
+    return res.status(503).json({
+      success: false,
+      error: 'Serviço de controle de requisições temporariamente indisponível. Tente novamente em instantes.',
+    });
+  }
+  if (userLimit.status === 'limited') {
+    res.setHeader('Retry-After', String(userLimit.retryAfterSeconds));
+    return res.status(429).json({
+      success: false,
+      error: 'Limite de solicitações de assinatura excedido. Aguarde alguns instantes e tente novamente.',
+    });
+  }
+
+  // 4. Validação do payload e geração da assinatura RSA-SHA512
+  try {
+    let toSign: unknown;
+    if (typeof req.body === 'string') {
+      toSign = req.body;
+    } else if (req.body && typeof req.body === 'object') {
+      const bodyObj = req.body as Record<string, unknown>;
+      toSign = bodyObj.toSign ?? bodyObj.data ?? bodyObj.request ?? bodyObj.message;
+    }
+
+    if (typeof toSign !== 'string' || toSign.trim().length === 0) {
+      return res.status(400).json({
+        success: false,
+        error: 'Conteúdo para assinatura inválido ou ausente.',
+      });
+    }
+
+    if (toSign.length > 16384) {
+      return res.status(400).json({
+        success: false,
+        error: 'Conteúdo para assinatura excede o tamanho máximo permitido.',
+      });
+    }
+
+    const privateKey = normalizePemEnv(process.env.QZ_PRIVATE_KEY);
+    if (
+      !privateKey ||
+      !/-----BEGIN [A-Z ]*PRIVATE KEY-----/.test(privateKey) ||
+      !/-----END [A-Z ]*PRIVATE KEY-----/.test(privateKey)
+    ) {
+      console.error('[API /api/qz/sign] Chave de assinatura ausente ou em formato inválido.');
+      return res.status(500).json({
+        success: false,
+        error: 'Assinatura digital não disponível no servidor.',
+      });
+    }
+
+    const signer = crypto.createSign('RSA-SHA512');
+    signer.update(toSign, 'utf8');
+    signer.end();
+    const signature = signer.sign(privateKey, 'base64');
+
+    return res.status(200).json({ signature });
+  } catch {
+    console.error('[API /api/qz/sign] Falha ao gerar assinatura digital RSA-SHA512.');
+    return res.status(500).json({
+      success: false,
+      error: 'Não foi possível gerar a assinatura digital no servidor.',
+    });
+  }
 });
 
 // Endpoint unificado de importação do cardápio do iFood (URL, UUID ou JSON direto)
