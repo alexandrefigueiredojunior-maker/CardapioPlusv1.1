@@ -1,4 +1,5 @@
 import { Order, Restaurante, PrinterConfig, PaperWidthType, FontSizeOption, MarginOption, FontFamilyOption } from '../types';
+import { isQzConnected, ensureQzConnection, printHtmlWithQz } from './qzPrinter';
 
 export const DEFAULT_PRINTER_CONFIG: PrinterConfig = {
   autoPrintNewOrders: false,
@@ -17,6 +18,7 @@ export const DEFAULT_PRINTER_CONFIG: PrinterConfig = {
   customFooterText: 'Agradecemos a sua preferência! Volte sempre.',
   beepOnAutoPrint: true,
   cutPaperFeed: true,
+  printerName: '',
 };
 
 const STORAGE_KEY_PREFIX = 'cardapio_printer_config_';
@@ -803,18 +805,11 @@ export function generateFullTicketHtml(
 }
 
 /**
- * Executa a impressão física da comanda usando um iframe oculto
+ * Executa a impressão física da comanda pelo navegador usando um iframe oculto (alternativa/fallback)
  */
-export function printOrder(
-  order: Order,
-  config?: PrinterConfig,
-  restaurant?: Restaurante | null
-): Promise<boolean> {
+function printOrderViaBrowser(fullHtml: string): Promise<boolean> {
   return new Promise((resolve) => {
     try {
-      const activeConfig = config || getSavedPrinterConfig(restaurant?.id);
-      const fullHtml = generateFullTicketHtml(order, activeConfig, restaurant);
-
       let iframe = document.getElementById('__order_printer_iframe__') as HTMLIFrameElement;
       if (!iframe) {
         iframe = document.createElement('iframe');
@@ -852,8 +847,60 @@ export function printOrder(
         }
       }, 250);
     } catch (err) {
-      console.error('Erro ao preparar impressão do pedido:', err);
+      console.error('Erro ao preparar impressão pelo navegador:', err);
       resolve(false);
     }
   });
+}
+
+/**
+ * Executa a impressão física da comanda.
+ * Quando houver uma impressora configurada e o agente MenuJunior Print estiver conectado
+ * (ou disponível para conexão), imprime diretamente via WebSocket preservando o HTML atual.
+ * Caso contrário, utiliza a impressão padrão do navegador como alternativa.
+ */
+export async function printOrder(
+  order: Order,
+  config?: PrinterConfig,
+  restaurant?: Restaurante | null
+): Promise<boolean> {
+  try {
+    const activeConfig = config || getSavedPrinterConfig(restaurant?.id);
+    const fullHtml = generateFullTicketHtml(order, activeConfig, restaurant);
+    const selectedPrinter = activeConfig.printerName?.trim();
+
+    if (selectedPrinter) {
+      try {
+        if (!isQzConnected()) {
+          await ensureQzConnection();
+        }
+
+        await printHtmlWithQz({
+          printerName: selectedPrinter,
+          html: fullHtml,
+          config: activeConfig,
+          jobName: `Pedido ${order.orderNumber || order.id}`,
+        });
+
+        return true;
+      } catch (qzErr) {
+        console.warn('Falha ao imprimir pelo MenuJunior Print; alternando para impressão do navegador:', qzErr);
+        window.dispatchEvent(
+          new CustomEvent('menujunior-print-error', {
+            detail: {
+              message:
+                qzErr instanceof Error
+                  ? qzErr.message
+                  : 'Não foi possível imprimir pelo MenuJunior Print. Usando impressão pelo navegador.',
+            },
+          })
+        );
+      }
+    }
+
+    return await printOrderViaBrowser(fullHtml);
+  } catch (err) {
+    console.error('Erro ao preparar impressão do pedido:', err);
+    return false;
+  }
 }

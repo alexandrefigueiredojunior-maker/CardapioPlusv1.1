@@ -320,6 +320,7 @@ export interface PrinterConfig {
   customFooterText: string;
   beepOnAutoPrint: boolean;
   cutPaperFeed: boolean;
+  printerName?: string;
 }
 
 export type ClienteStatusCRM = 'novo' | 'frequente' | 'vip' | 'em_risco' | 'inativo';

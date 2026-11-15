@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import {
   Printer,
   Check,
@@ -10,13 +10,17 @@ import {
   Layers,
   Monitor,
   Copy,
-  ExternalLink,
   ShieldCheck,
   Sparkles,
   Terminal,
   Download,
   Info,
   AlertTriangle,
+  RefreshCw,
+  Wifi,
+  WifiOff,
+  Loader2,
+  Plug,
 } from 'lucide-react';
 import { usePrinter } from '../../context/PrinterContext';
 import { useRestaurant } from '../../context/RestaurantContext';
@@ -33,6 +37,14 @@ import {
   generateFullTicketHtml,
   getPrinterCssStyles,
 } from '../../utils/printer';
+import {
+  subscribeQzState,
+  getQzState,
+  connectQzPrinter,
+  disconnectQzPrinter,
+  findWindowsPrinters,
+  QzStateSnapshot,
+} from '../../utils/qzPrinter';
 
 export const ImpressoraTab: React.FC = () => {
   const { restaurante } = useRestaurant();
@@ -130,6 +142,48 @@ exit
   const [formData, setFormData] = useState<PrinterConfig>({ ...config });
   const [savedSuccess, setSavedSuccess] = useState(false);
 
+  // MenuJunior Print (QZ Tray) State
+  const [qzState, setQzState] = useState<QzStateSnapshot>(() => getQzState());
+  const [isLoadingPrinters, setIsLoadingPrinters] = useState(false);
+  const [qzActionError, setQzActionError] = useState<string | null>(null);
+  const [selectedPrinterDraft, setSelectedPrinterDraft] = useState<string>(config.printerName || '');
+  const [printerSavedFeedback, setPrinterSavedFeedback] = useState(false);
+
+  useEffect(() => {
+    setFormData({ ...config });
+    setSelectedPrinterDraft(config.printerName || '');
+  }, [config]);
+
+  useEffect(() => {
+    const unsubscribe = subscribeQzState((snapshot) => {
+      setQzState(snapshot);
+      if (snapshot.error) {
+        setQzActionError(snapshot.error);
+      } else if (snapshot.status === 'connected') {
+        setQzActionError(null);
+      }
+    });
+
+    const handlePrintErrorEvent = (evt: Event) => {
+      const detail = (evt as CustomEvent<{ message?: string }>).detail;
+      if (detail?.message) {
+        setQzActionError(detail.message);
+      }
+    };
+    window.addEventListener('menujunior-print-error', handlePrintErrorEvent);
+
+    // Se já estiver conectado ao abrir a aba, carrega a lista sem reconectar
+    const initial = getQzState();
+    if (initial.status === 'connected' && initial.printers.length === 0) {
+      findWindowsPrinters().catch(() => {});
+    }
+
+    return () => {
+      unsubscribe();
+      window.removeEventListener('menujunior-print-error', handlePrintErrorEvent);
+    };
+  }, []);
+
   // Computed styles based on current form selections (width, font size, margins)
   const currentStyles = useMemo(() => {
     return getPrinterCssStyles(formData);
@@ -151,9 +205,65 @@ exit
   };
 
   const handleManualSave = () => {
-    saveConfig(formData);
+    const updated = { ...formData, printerName: selectedPrinterDraft };
+    setFormData(updated);
+    saveConfig(updated);
     setSavedSuccess(true);
     setTimeout(() => setSavedSuccess(false), 3000);
+  };
+
+  const handleConnectMenuJuniorPrint = async () => {
+    setQzActionError(null);
+    setIsLoadingPrinters(true);
+    try {
+      await connectQzPrinter();
+      const printers = await findWindowsPrinters();
+      if (printers.length === 0) {
+        setQzActionError('Nenhuma impressora foi encontrada no Windows pelo MenuJunior Print.');
+      }
+    } catch (err) {
+      setQzActionError(
+        err instanceof Error
+          ? err.message
+          : 'Não foi possível conectar ao agente MenuJunior Print.'
+      );
+    } finally {
+      setIsLoadingPrinters(false);
+    }
+  };
+
+  const handleRefreshPrinters = async () => {
+    setQzActionError(null);
+    setIsLoadingPrinters(true);
+    try {
+      const printers = await findWindowsPrinters();
+      if (printers.length === 0) {
+        setQzActionError('Nenhuma impressora foi encontrada no Windows.');
+      }
+    } catch (err) {
+      setQzActionError(
+        err instanceof Error ? err.message : 'Erro ao buscar impressoras instaladas.'
+      );
+    } finally {
+      setIsLoadingPrinters(false);
+    }
+  };
+
+  const handleDisconnectMenuJuniorPrint = async () => {
+    setQzActionError(null);
+    try {
+      await disconnectQzPrinter();
+    } catch (err) {
+      setQzActionError(
+        err instanceof Error ? err.message : 'Erro ao desconectar do MenuJunior Print.'
+      );
+    }
+  };
+
+  const handleSaveSelectedPrinter = () => {
+    updateSetting('printerName', selectedPrinterDraft);
+    setPrinterSavedFeedback(true);
+    setTimeout(() => setPrinterSavedFeedback(false), 2500);
   };
 
   return (
@@ -206,6 +316,185 @@ exit
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         {/* Left: Configuration Form (7 cols) */}
         <div className="lg:col-span-7 space-y-5">
+          {/* Card 0: Conexão com MenuJunior Print (Agente Local QZ Tray) */}
+          <div className="bg-white rounded-2xl border border-stone-200 p-5 sm:p-6 shadow-xs space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-stone-100">
+              <div className="flex items-center gap-2.5">
+                <div className="w-8 h-8 rounded-xl bg-orange-50 text-orange-600 flex items-center justify-center">
+                  <Plug className="w-4 h-4" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-bold text-stone-900">
+                    MenuJunior Print (Agente Local)
+                  </h3>
+                  <p className="text-[11px] text-stone-500">
+                    Conecte ao agente local no Windows para listar e escolher a impressora dos pedidos
+                  </p>
+                </div>
+              </div>
+
+              {/* Indicador de conexão com o MenuJunior Print */}
+              <div className="flex items-center gap-2 self-start sm:self-auto">
+                {qzState.status === 'connected' ? (
+                  <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                    <Wifi className="w-3.5 h-3.5 text-emerald-600" />
+                    Conectado ao MenuJunior Print
+                  </span>
+                ) : qzState.status === 'connecting' ? (
+                  <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-bold bg-amber-50 text-amber-700 border border-amber-200">
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-600" />
+                    Conectando...
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-bold bg-stone-100 text-stone-600 border border-stone-200">
+                    <WifiOff className="w-3.5 h-3.5 text-stone-500" />
+                    Desconectado
+                  </span>
+                )}
+              </div>
+            </div>
+
+            {/* Botões de conexão e busca de impressoras */}
+            <div className="flex flex-wrap items-center gap-2.5">
+              {qzState.status !== 'connected' ? (
+                <button
+                  type="button"
+                  onClick={handleConnectMenuJuniorPrint}
+                  disabled={qzState.status === 'connecting' || isLoadingPrinters}
+                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold text-white bg-orange-600 hover:bg-orange-700 disabled:opacity-60 shadow-xs transition-all cursor-pointer"
+                >
+                  {qzState.status === 'connecting' || isLoadingPrinters ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Plug className="w-4 h-4" />
+                  )}
+                  <span>
+                    {qzState.status === 'connecting' || isLoadingPrinters
+                      ? 'Conectando...'
+                      : 'Conectar impressora'}
+                  </span>
+                </button>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    onClick={handleRefreshPrinters}
+                    disabled={isLoadingPrinters}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold text-stone-800 bg-stone-100 hover:bg-stone-200 border border-stone-200 transition-colors cursor-pointer disabled:opacity-60"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 text-orange-600 ${isLoadingPrinters ? 'animate-spin' : ''}`} />
+                    <span>{isLoadingPrinters ? 'Buscando impressoras...' : 'Atualizar impressoras'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleDisconnectMenuJuniorPrint}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold text-stone-600 hover:text-rose-700 hover:bg-rose-50 border border-stone-200 transition-colors cursor-pointer"
+                  >
+                    <WifiOff className="w-3.5 h-3.5" />
+                    <span>Desconectar</span>
+                  </button>
+                </>
+              )}
+
+              {formData.printerName && (
+                <span className="text-[11px] text-stone-600 bg-stone-50 px-2.5 py-1.5 rounded-lg border border-stone-200">
+                  Impressora salva: <strong className="text-stone-900">{formData.printerName}</strong>
+                </span>
+              )}
+            </div>
+
+            {/* Erro claro de conexão ou impressão */}
+            {qzActionError && (
+              <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-start gap-2">
+                <AlertTriangle className="w-4 h-4 text-rose-600 flex-shrink-0 mt-0.5" />
+                <div>
+                  <p className="font-bold">Aviso do MenuJunior Print</p>
+                  <p className="text-[11px] mt-0.5 text-rose-700">{qzActionError}</p>
+                </div>
+              </div>
+            )}
+
+            {/* Lista e seleção da impressora encontrada no Windows */}
+            <div className="space-y-2.5 pt-1">
+              <label className="block text-xs font-bold text-stone-800">
+                Impressora selecionada para pedidos:
+              </label>
+
+              <div className="flex flex-col sm:flex-row gap-2">
+                <select
+                  value={selectedPrinterDraft}
+                  onChange={(e) => setSelectedPrinterDraft(e.target.value)}
+                  className="flex-1 px-3 py-2.5 text-xs rounded-xl border border-stone-200 bg-stone-50 text-stone-900 font-medium focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500"
+                >
+                  <option value="">Usar impressão padrão do navegador (sem agente)</option>
+                  {selectedPrinterDraft && !qzState.printers.includes(selectedPrinterDraft) && (
+                    <option value={selectedPrinterDraft}>
+                      {selectedPrinterDraft} (salva)
+                    </option>
+                  )}
+                  {qzState.printers.map((printer) => (
+                    <option key={printer} value={printer}>
+                      {printer}
+                    </option>
+                  ))}
+                </select>
+
+                <button
+                  type="button"
+                  onClick={handleSaveSelectedPrinter}
+                  className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl text-xs font-bold text-white bg-stone-900 hover:bg-stone-800 transition-colors cursor-pointer"
+                >
+                  {printerSavedFeedback ? (
+                    <>
+                      <Check className="w-3.5 h-3.5 text-emerald-400" />
+                      <span>Impressora salva!</span>
+                    </>
+                  ) : (
+                    <>
+                      <SaveIcon />
+                      <span>Salvar impressora</span>
+                    </>
+                  )}
+                </button>
+              </div>
+
+              {qzState.printers.length > 0 && (
+                <div className="bg-stone-50 rounded-xl p-3 border border-stone-200/80 space-y-1.5">
+                  <p className="text-[11px] font-bold text-stone-700">
+                    Impressoras encontradas no Windows ({qzState.printers.length}):
+                  </p>
+                  <div className="flex flex-wrap gap-1.5">
+                    {qzState.printers.map((printer) => {
+                      const isSelected = selectedPrinterDraft === printer;
+                      return (
+                        <button
+                          key={printer}
+                          type="button"
+                          onClick={() => setSelectedPrinterDraft(printer)}
+                          className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer flex items-center gap-1.5 ${
+                            isSelected
+                              ? 'bg-orange-600 text-white border-orange-600'
+                              : 'bg-white text-stone-700 border-stone-200 hover:border-orange-300'
+                          }`}
+                        >
+                          <Printer className="w-3 h-3" />
+                          <span>{printer}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              <p className="text-[11px] text-stone-500 flex items-start gap-1.5 pt-0.5">
+                <Info className="w-3.5 h-3.5 text-stone-400 flex-shrink-0 mt-0.5" />
+                <span>
+                  Quando o MenuJunior Print não estiver conectado, o sistema utiliza automaticamente a impressão pelo navegador. A assinatura digital para autorização automática será configurada na próxima etapa.
+                </span>
+              </p>
+            </div>
+          </div>
+
           {/* Card 1: Impressão Automática (High Priority) */}
           <div className="bg-white rounded-2xl border border-stone-200 p-5 sm:p-6 shadow-xs space-y-4">
             <div className="flex items-center justify-between pb-3 border-b border-stone-100">
