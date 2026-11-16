@@ -15,6 +15,7 @@ import {
   WifiOff,
   Loader2,
   Plug,
+  Download,
 } from 'lucide-react';
 import { usePrinter } from '../../context/PrinterContext';
 import { useRestaurant } from '../../context/RestaurantContext';
@@ -263,6 +264,30 @@ export const ImpressoraTab: React.FC = () => {
                   </span>
                 )}
               </div>
+            </div>
+
+            {/* Download do agente e instruções rápidas */}
+            <div className="p-3.5 rounded-xl bg-stone-50 border border-stone-200/80 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="space-y-1 text-xs text-stone-700">
+                <p className="font-bold text-stone-900">
+                  Como configurar em 3 passos:
+                </p>
+                <p className="text-[11px] text-stone-600 leading-relaxed">
+                  1. Baixe e instale o aplicativo <strong>MenuJunior Print</strong> no seu computador.<br />
+                  2. Com o aplicativo aberto, clique em <strong>Conectar impressora</strong> abaixo.<br />
+                  3. Selecione sua impressora na lista e clique em <strong>Salvar impressora</strong>.
+                </p>
+              </div>
+
+              <a
+                href="https://github.com/alexandrefigueiredojunior-maker/CardapioPlusv1.1/releases/download/V2.3.1/Menu-Junior-print-2.3.1-SNAPSHOT-x86_64.exe"
+                download="Menu-Junior-print-2.3.1-SNAPSHOT-x86_64.exe"
+                rel="noopener noreferrer"
+                className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold text-white bg-stone-900 hover:bg-stone-800 shadow-xs transition-colors flex-shrink-0 cursor-pointer"
+              >
+                <Download className="w-4 h-4 text-orange-400" />
+                <span>Baixar MenuJunior Print</span>
+              </a>
             </div>
 
             {/* Botões de conexão e busca de impressoras */}
