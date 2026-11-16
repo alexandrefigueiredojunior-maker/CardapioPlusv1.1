@@ -348,23 +348,13 @@ function extractRightmostValidIp(headerValue: unknown): string | null {
 }
 
 function getQzClientIp(req: express.Request): string {
-  // Em produção/preview na Vercel, prioriza x-vercel-forwarded-for e usa req.ip (trust proxy = 1) como fallback
+  // Em produção/preview na Vercel, utiliza normalizeValidIp(req.ip) com trust proxy = 1
   if (isVercelRuntime) {
-    const vercelForwardedIp = extractRightmostValidIp(req.headers['x-vercel-forwarded-for']);
-    if (vercelForwardedIp) {
-      return vercelForwardedIp;
-    }
-
-    // Com trust proxy = 1, req.ip resolve o último salto confiável de x-forwarded-for (ignorando prefixos forjados à esquerda)
-    const trustedExpressIp = normalizeValidIp(req.ip);
-    if (trustedExpressIp) {
-      return trustedExpressIp;
-    }
+    return normalizeValidIp(req.ip) || normalizeValidIp(req.socket?.remoteAddress) || 'unknown';
   }
 
-  // Em ambiente local/direto (fora do proxy da Vercel), ignora cabeçalhos encaminhados pelo cliente
-  const socketIp = normalizeValidIp(req.socket?.remoteAddress) || normalizeValidIp(req.ip);
-  return socketIp || 'unknown';
+  // Em ambiente local/direto (fora do proxy da Vercel), ignora cabeçalhos enviados pelo cliente
+  return normalizeValidIp(req.socket?.remoteAddress) || normalizeValidIp(req.ip) || 'unknown';
 }
 
 function extractBearerToken(authHeader: unknown): string | null {
