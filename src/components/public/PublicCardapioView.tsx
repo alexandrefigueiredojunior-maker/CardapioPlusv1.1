@@ -61,8 +61,19 @@ import {
   RecompensaFidelidade,
   PontosHistorico,
   Avaliacao,
+  PixelPublicConfig,
   normalizePlano,
 } from '../../types';
+import {
+  PixelConsentStatus,
+  getPixelConsentStatus,
+  savePixelConsentStatus,
+  initRestaurantMetaPixel,
+  generateMetaEventId,
+  dispatchMetaPixelAndCapiEvent,
+  hasPurchaseBeenTracked,
+  markPurchaseAsTracked,
+} from '../../utils/metaPixel';
 import {
   calcularStatusLoja,
   agruparHorariosPorDia,
@@ -283,6 +294,13 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
   const [restauranteNotaMedia, setRestauranteNotaMedia] = useState<number | null>(null);
   const [restauranteTotalAvaliacoes, setRestauranteTotalAvaliacoes] = useState<number | null>(null);
 
+  // Meta Pixel & Conversions API (Configuração pública por restaurante + consentimento LGPD)
+  const [pixelConfig, setPixelConfig] = useState<PixelPublicConfig | null>(null);
+  const [pixelConsent, setPixelConsent] = useState<PixelConsentStatus>('pending');
+  const pageViewTrackedForRestRef = useRef<string | null>(null);
+  const checkoutSessionEventIdRef = useRef<string | null>(null);
+  const trackedPurchaseOrderIdsRef = useRef<Set<string>>(new Set());
+
   // Etapas do Carrinho de Compras em Múltiplos Passos
   // 1: 'items' (Itens) -> 2: 'delivery' (Modalidade & Endereço) -> 3: 'coupons' (Cupons & Recompensas) -> 4: 'payment' (Revisão & Pagamento)
   type CartStep = 'items' | 'delivery' | 'coupons' | 'payment';
@@ -470,6 +488,85 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
   const horarios = menuData?.horarios || [];
   const faixasEntrega = menuData?.faixasEntrega || [];
 
+  const buildPixelUserData = useCallback(() => {
+    return {
+      name: customerName?.trim() || customerProfile?.nome || undefined,
+      phone: customerPhone?.trim() || customerProfile?.telefone || undefined,
+      email: customerProfile?.email || undefined,
+      city: customerAddress?.cidade || undefined,
+      state: customerAddress?.estado || undefined,
+      zip: customerAddress?.cep || undefined,
+    };
+  }, [customerName, customerPhone, customerProfile, customerAddress]);
+
+  // Carregar configuração pública do Meta Pixel exclusiva deste restaurante
+  useEffect(() => {
+    if (!restaurante?.id || restaurante.status !== 'ativo') {
+      setPixelConfig(null);
+      return;
+    }
+
+    setPixelConsent(getPixelConsentStatus(restaurante.id));
+    let cancelled = false;
+
+    fetch(`/api/public/pixel-config?restauranteId=${encodeURIComponent(restaurante.id)}`)
+      .then((res) => res.json())
+      .then((json) => {
+        if (cancelled) return;
+        if (json?.success && json.config?.ativo && json.config?.pixel_id) {
+          setPixelConfig({
+            ativo: true,
+            pixel_id: String(json.config.pixel_id),
+            plataforma: 'meta',
+          });
+        } else {
+          setPixelConfig(null);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setPixelConfig(null);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [restaurante?.id, restaurante?.status]);
+
+  // Disparar PageView uma única vez por acesso ao cardápio quando consentido
+  useEffect(() => {
+    if (
+      !restaurante?.id ||
+      restaurante.status !== 'ativo' ||
+      !pixelConfig?.ativo ||
+      !pixelConfig.pixel_id ||
+      pixelConsent !== 'accepted'
+    ) {
+      return;
+    }
+
+    initRestaurantMetaPixel(pixelConfig.pixel_id);
+
+    if (pageViewTrackedForRestRef.current === restaurante.id) {
+      return;
+    }
+    pageViewTrackedForRestRef.current = restaurante.id;
+
+    void dispatchMetaPixelAndCapiEvent({
+      restauranteId: restaurante.id,
+      pixelId: pixelConfig.pixel_id,
+      eventName: 'PageView',
+      eventId: generateMetaEventId('pageview'),
+      userData: buildPixelUserData(),
+    });
+  }, [restaurante?.id, restaurante?.status, pixelConfig, pixelConsent, buildPixelUserData]);
+
+  // Reinicia identificador da sessão de checkout quando o carrinho esvaziar
+  useEffect(() => {
+    if (cart.length === 0) {
+      checkoutSessionEventIdRef.current = null;
+    }
+  }, [cart.length]);
+
   // Modalidades de atendimento ativas e disponíveis configuradas pelo restaurante
   const availableDeliveryTypes = useMemo<DeliveryType[]>(() => {
     if (!restaurante) return ['delivery', 'retirada'];
@@ -558,6 +655,50 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
     setProductObservacao('');
     setSelectedAdicionais([]);
     setProductModalError(null);
+
+    if (
+      restaurante?.id &&
+      restaurante.status === 'ativo' &&
+      pixelConfig?.ativo &&
+      pixelConfig.pixel_id &&
+      pixelConsent === 'accepted'
+    ) {
+      const effectivePrice =
+        prod.preco_promocional && prod.preco_promocional > 0
+          ? Number(prod.preco_promocional)
+          : Number(prod.preco || 0);
+      const eventId = generateMetaEventId('view');
+
+      void dispatchMetaPixelAndCapiEvent({
+        restauranteId: restaurante.id,
+        pixelId: pixelConfig.pixel_id,
+        eventName: 'ViewContent',
+        eventId,
+        pixelParams: {
+          content_ids: [prod.id],
+          content_name: prod.nome,
+          content_type: 'product',
+          value: effectivePrice,
+          currency: 'BRL',
+        },
+        customData: {
+          currency: 'BRL',
+          value: effectivePrice,
+          content_ids: [prod.id],
+          content_name: prod.nome,
+          content_type: 'product',
+          contents: [
+            {
+              id: prod.id,
+              quantity: 1,
+              item_price: effectivePrice,
+              title: prod.nome,
+            },
+          ],
+        },
+        userData: buildPixelUserData(),
+      });
+    }
   };
 
   // Toggle ou seleção de adicional
@@ -661,6 +802,7 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
     const unitPrice = modalProductBasePrice + modalAdicionaisTotal;
     const cartItemId = `${selectedProduct.id}-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
 
+    const totalPrice = unitPrice * productQuantity;
     const newItem: CartItem = {
       cartItemId,
       produto: selectedProduct,
@@ -668,8 +810,56 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
       selectedAdicionais: [...selectedAdicionais],
       observacao: productObservacao.trim(),
       unitPrice,
-      totalPrice: unitPrice * productQuantity,
+      totalPrice,
     };
+
+    if (
+      restaurante?.id &&
+      restaurante.status === 'ativo' &&
+      pixelConfig?.ativo &&
+      pixelConfig.pixel_id &&
+      pixelConsent === 'accepted'
+    ) {
+      const eventId = generateMetaEventId('addtocart');
+      void dispatchMetaPixelAndCapiEvent({
+        restauranteId: restaurante.id,
+        pixelId: pixelConfig.pixel_id,
+        eventName: 'AddToCart',
+        eventId,
+        pixelParams: {
+          content_ids: [selectedProduct.id],
+          content_name: selectedProduct.nome,
+          content_type: 'product',
+          value: totalPrice,
+          currency: 'BRL',
+          num_items: productQuantity,
+          contents: [
+            {
+              id: selectedProduct.id,
+              quantity: productQuantity,
+              item_price: unitPrice,
+            },
+          ],
+        },
+        customData: {
+          currency: 'BRL',
+          value: totalPrice,
+          content_ids: [selectedProduct.id],
+          content_name: selectedProduct.nome,
+          content_type: 'product',
+          num_items: productQuantity,
+          contents: [
+            {
+              id: selectedProduct.id,
+              quantity: productQuantity,
+              item_price: unitPrice,
+              title: selectedProduct.nome,
+            },
+          ],
+        },
+        userData: buildPixelUserData(),
+      });
+    }
 
     setCart((prev) => [...prev, newItem]);
     setSelectedProduct(null);
@@ -1209,6 +1399,75 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
 
   const pedidoMinimo = restaurante?.pedido_minimo ? Number(restaurante.pedido_minimo) : 0;
   const isMinOrderSatisfied = cartSubtotal >= pedidoMinimo;
+
+  // Disparar InitiateCheckout apenas uma vez por sessão de checkout quando o cliente avança para entrega/pagamento
+  useEffect(() => {
+    const isEnteringCheckout =
+      (isCartOpen && (cartStep === 'delivery' || cartStep === 'coupons' || cartStep === 'payment')) ||
+      isCheckoutModalOpen;
+
+    if (!isEnteringCheckout || cart.length === 0) return;
+    if (
+      !restaurante?.id ||
+      restaurante.status !== 'ativo' ||
+      !pixelConfig?.ativo ||
+      !pixelConfig.pixel_id ||
+      pixelConsent !== 'accepted'
+    ) {
+      return;
+    }
+
+    if (checkoutSessionEventIdRef.current) {
+      return;
+    }
+
+    const eventId = generateMetaEventId('checkout');
+    checkoutSessionEventIdRef.current = eventId;
+
+    const contentIds = cart.map((item) => item.produto.id);
+    const numItems = cart.reduce((acc, item) => acc + item.quantity, 0);
+    const contents = cart.map((item) => ({
+      id: item.produto.id,
+      quantity: item.quantity,
+      item_price: item.unitPrice,
+      title: item.produto.nome,
+    }));
+
+    void dispatchMetaPixelAndCapiEvent({
+      restauranteId: restaurante.id,
+      pixelId: pixelConfig.pixel_id,
+      eventName: 'InitiateCheckout',
+      eventId,
+      pixelParams: {
+        currency: 'BRL',
+        value: cartTotal,
+        content_ids: contentIds,
+        content_type: 'product',
+        num_items: numItems,
+        contents: contents.map(({ id, quantity, item_price }) => ({ id, quantity, item_price })),
+      },
+      customData: {
+        currency: 'BRL',
+        value: cartTotal,
+        content_ids: contentIds,
+        content_type: 'product',
+        num_items: numItems,
+        contents,
+      },
+      userData: buildPixelUserData(),
+    });
+  }, [
+    isCartOpen,
+    cartStep,
+    isCheckoutModalOpen,
+    cart,
+    cartTotal,
+    restaurante?.id,
+    restaurante?.status,
+    pixelConfig,
+    pixelConsent,
+    buildPixelUserData,
+  ]);
 
   // Ações de Cupom de Desconto
   const handleApplyCoupon = async (codeToApply?: string) => {
@@ -1980,6 +2239,73 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
           ),
         })),
       });
+
+      // Disparar evento Purchase APENAS após criação confirmada do pedido no banco, com deduplicação estrita
+      if (
+        created?.id &&
+        !trackedPurchaseOrderIdsRef.current.has(created.id) &&
+        !hasPurchaseBeenTracked(created.id)
+      ) {
+        trackedPurchaseOrderIdsRef.current.add(created.id);
+        markPurchaseAsTracked(created.id);
+
+        if (
+          restaurante.status === 'ativo' &&
+          pixelConfig?.ativo &&
+          pixelConfig.pixel_id &&
+          pixelConsent === 'accepted'
+        ) {
+          const purchaseEventId = generateMetaEventId('purchase', created.id);
+          const purchaseTotal = Number(created.totalValue || 0);
+          const purchaseContents = cart.map((i) => ({
+            id: i.produto.id,
+            quantity: i.quantity,
+            item_price: i.unitPrice,
+            title: i.produto.nome,
+          }));
+          const purchaseContentIds = purchaseContents.map((c) => c.id);
+          const purchaseNumItems = cart.reduce((acc, i) => acc + i.quantity, 0);
+
+          void dispatchMetaPixelAndCapiEvent({
+            restauranteId: restaurante.id,
+            pixelId: pixelConfig.pixel_id,
+            eventName: 'Purchase',
+            eventId: purchaseEventId,
+            pedidoId: created.id,
+            pixelParams: {
+              currency: 'BRL',
+              value: purchaseTotal,
+              content_ids: purchaseContentIds,
+              content_type: 'product',
+              num_items: purchaseNumItems,
+              contents: purchaseContents.map(({ id, quantity, item_price }) => ({
+                id,
+                quantity,
+                item_price,
+              })),
+              order_id: created.orderNumber,
+            },
+            customData: {
+              currency: 'BRL',
+              value: purchaseTotal,
+              order_id: created.orderNumber,
+              content_ids: purchaseContentIds,
+              content_type: 'product',
+              num_items: purchaseNumItems,
+              contents: purchaseContents,
+            },
+            userData: {
+              name: nameVal.cleanName,
+              phone: phoneVal.cleanPhone,
+              email: customerProfile?.email || undefined,
+              city: deliveryType === 'delivery' ? customerAddress?.cidade : undefined,
+              state: deliveryType === 'delivery' ? customerAddress?.estado : undefined,
+              zip: deliveryType === 'delivery' ? customerAddress?.cep : undefined,
+            },
+          });
+        }
+      }
+      checkoutSessionEventIdRef.current = null;
 
       // Limpar recompensa usada da carteira de recompensas resgatadas
       if (appliedReward?.recompensa?.id && restaurante?.id) {
@@ -7234,6 +7560,44 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
           </div>
         </div>
       )}
+
+      {/* Aviso de Consentimento LGPD para Pixels de Mensuração */}
+      {restaurante?.id &&
+        restaurante.status === 'ativo' &&
+        pixelConfig?.ativo &&
+        pixelConfig.pixel_id &&
+        pixelConsent === 'pending' && (
+          <div className="fixed bottom-20 md:bottom-4 left-3 right-3 md:left-auto md:right-4 md:max-w-sm z-40 bg-white border border-stone-200 rounded-2xl shadow-lg p-3.5 space-y-2.5">
+            <div className="flex items-start gap-2.5">
+              <ShieldCheck className="w-4 h-4 text-orange-600 flex-shrink-0 mt-0.5" />
+              <div className="text-[11px] text-stone-600 leading-relaxed">
+                <span className="font-semibold text-stone-900">Privacidade e cookies:</span> este cardápio utiliza cookies de mensuração de anúncios (Meta) apenas com sua autorização para melhorar recomendações.
+              </div>
+            </div>
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  savePixelConsentStatus(restaurante.id, 'rejected');
+                  setPixelConsent('rejected');
+                }}
+                className="px-3 py-1.5 rounded-lg border border-stone-200 bg-white hover:bg-stone-50 text-stone-600 text-[11px] font-semibold transition cursor-pointer"
+              >
+                Recusar
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  savePixelConsentStatus(restaurante.id, 'accepted');
+                  setPixelConsent('accepted');
+                }}
+                className="px-3 py-1.5 rounded-lg bg-stone-900 hover:bg-stone-800 text-white text-[11px] font-semibold transition cursor-pointer"
+              >
+                Aceitar
+              </button>
+            </div>
+          </div>
+        )}
     </div>
   );
 };

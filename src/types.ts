@@ -256,7 +256,58 @@ export function normalizePlano(raw?: string | null): PlanoAssinatura {
   return 'plus';
 }
 
-export type ActiveTab = 'pedidos' | 'cardapio' | 'clientes' | 'promocoes' | 'configuracoes' | 'whatsapp' | 'juninho' | 'planos' | 'impressora' | 'avaliacoes';
+export type ActiveTab = 'pedidos' | 'cardapio' | 'clientes' | 'promocoes' | 'configuracoes' | 'whatsapp' | 'juninho' | 'planos' | 'impressora' | 'avaliacoes' | 'pixels';
+
+export type PixelPlataforma = 'meta';
+
+export type MetaTrackedEventName =
+  | 'PageView'
+  | 'ViewContent'
+  | 'AddToCart'
+  | 'InitiateCheckout'
+  | 'Purchase';
+
+export interface PixelPublicConfig {
+  ativo: boolean;
+  pixel_id: string | null;
+  plataforma: PixelPlataforma;
+}
+
+export interface RestaurantePixelConfig {
+  id?: string;
+  restaurante_id: string;
+  empresa_id?: string;
+  plataforma: PixelPlataforma;
+  pixel_id: string;
+  has_capi_token: boolean;
+  capi_token_masked: string | null;
+  ativo: boolean;
+  test_event_code?: string | null;
+  connected_at?: string | null;
+  updated_at?: string | null;
+  encryption_configured?: boolean;
+  capi_ready?: boolean;
+}
+
+export interface PixelEventoLog {
+  id: string;
+  restaurante_id: string;
+  plataforma: PixelPlataforma;
+  event_name: MetaTrackedEventName;
+  event_id: string;
+  pedido_id?: string | null;
+  origem: 'capi' | 'teste';
+  status: 'enviado' | 'erro' | 'ignorado';
+  http_status?: number | null;
+  error_message?: string | null;
+  events_received?: number | null;
+  fbtrace_id?: string | null;
+  test_event_code?: string | null;
+  event_source_url?: string | null;
+  valor?: number | null;
+  moeda?: string | null;
+  created_at: string;
+}
 
 export type CategoriaIntencao = 'conversa' | 'informacoes' | 'pedidos' | 'notificacoes';
 

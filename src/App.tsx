@@ -21,6 +21,7 @@ import { CancelOrderModal } from './components/pedidos/CancelOrderModal';
 import { AvaliacoesView } from './components/avaliacoes/AvaliacoesView';
 import { PublicCardapioView } from './components/public/PublicCardapioView';
 import { JuninhoView } from './components/juninho/JuninhoView';
+import { PixelsConversoesView } from './components/pixels/PixelsConversoesView';
 import { RestaurantProvider, useRestaurant } from './context/RestaurantContext';
 import {
   Bike,
@@ -928,6 +929,8 @@ function AppContent() {
               ? 'Juninho'
               : activeTab === 'avaliacoes'
               ? 'Avaliações'
+              : activeTab === 'pixels'
+              ? 'Pixels e Conversões'
               : activeTab === 'planos'
               ? 'Planos de Assinatura'
               : 'Painel'
@@ -1208,6 +1211,11 @@ function AppContent() {
               user={currentUser}
             />
           )
+        ) : activeTab === 'pixels' && currentUser ? (
+          <PixelsConversoesView
+            restaurante={restaurante}
+            user={currentUser}
+          />
         ) : activeTab === 'planos' ? (
           <PlanosView
             currentPlan={currentPlan}

@@ -18,6 +18,7 @@ import {
   Printer,
   Star,
   Bot,
+  Activity,
 } from 'lucide-react';
 import { ActiveTab, RestaurantUser, PlanoAssinatura } from '../types';
 
@@ -346,6 +347,25 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <div className={`flex items-center ${isCollapsed ? 'justify-center' : 'gap-3'}`}>
             <Printer className={`w-5 h-5 flex-shrink-0 ${activeTab === 'impressora' ? 'text-white' : 'text-stone-400'}`} />
             {!isCollapsed && <span>Impressora</span>}
+          </div>
+        </button>
+
+        {/* 7. Pixels e Conversões */}
+        <button
+          type="button"
+          onClick={() => onTabChange('pixels')}
+          title={isCollapsed ? 'Pixels e Conversões' : undefined}
+          className={`w-full flex items-center ${
+            isCollapsed ? 'justify-center p-2.5' : 'justify-between px-3.5 py-2.5'
+          } rounded-xl text-sm font-medium transition-colors cursor-pointer ${
+            activeTab === 'pixels'
+              ? 'bg-orange-600 text-white font-semibold shadow-sm shadow-orange-950/40'
+              : 'text-stone-300 hover:bg-stone-800/70 hover:text-white'
+          }`}
+        >
+          <div className={`flex items-center ${isCollapsed ? 'justify-center' : 'gap-3'}`}>
+            <Activity className={`w-5 h-5 flex-shrink-0 ${activeTab === 'pixels' ? 'text-white' : 'text-stone-400'}`} />
+            {!isCollapsed && <span>Pixels e Conversões</span>}
           </div>
         </button>
 

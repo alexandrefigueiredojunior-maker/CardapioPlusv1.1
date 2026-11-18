@@ -2012,6 +2012,1235 @@ app.put('/api/admin/avaliacoes-config', async (req, res) => {
   }
 });
 
+// ==============================================================================
+// MÓDULO PIXELS E CONVERSÕES (META PIXEL + CONVERSIONS API / CAPI)
+// ==============================================================================
+
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const PIXEL_ID_REGEX = /^\d{8,24}$/;
+const ALLOWED_META_EVENTS = new Set([
+  'PageView',
+  'ViewContent',
+  'AddToCart',
+  'InitiateCheckout',
+  'Purchase',
+]);
+
+function getMetaGraphApiVersion(): string {
+  const configured = (process.env.META_GRAPH_API_VERSION || 'v27.0').trim();
+  return /^v\d+\.\d+$/.test(configured) ? configured : 'v27.0';
+}
+
+function getServiceRoleSupabase() {
+  const serviceKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+  if (!supabaseUrl || !serviceKey) {
+    return null;
+  }
+  return createClient(supabaseUrl, serviceKey, {
+    auth: {
+      persistSession: false,
+      autoRefreshToken: false,
+    },
+  });
+}
+
+function getPixelsEncryptionKeyBuffer(): Buffer | null {
+  const rawSecret = (process.env.PIXELS_ENCRYPTION_KEY || '').trim();
+  if (!rawSecret) return null;
+  return crypto.createHash('sha256').update(rawSecret, 'utf8').digest();
+}
+
+function encryptPixelSecret(plainText: string): string {
+  const key = getPixelsEncryptionKeyBuffer();
+  if (!key) {
+    throw new Error('PIXELS_ENCRYPTION_KEY_MISSING');
+  }
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const encrypted = Buffer.concat([cipher.update(plainText, 'utf8'), cipher.final()]);
+  const authTag = cipher.getAuthTag();
+  return `enc:v1:${iv.toString('base64')}:${authTag.toString('base64')}:${encrypted.toString('base64')}`;
+}
+
+function decryptPixelSecret(cipherPayload: string): string {
+  if (!cipherPayload) return '';
+  if (!cipherPayload.startsWith('enc:v1:')) {
+    return cipherPayload;
+  }
+  const key = getPixelsEncryptionKeyBuffer();
+  if (!key) {
+    throw new Error('PIXELS_ENCRYPTION_KEY_MISSING');
+  }
+  const parts = cipherPayload.split(':');
+  if (parts.length !== 5) {
+    throw new Error('INVALID_ENCRYPTED_PIXEL_TOKEN');
+  }
+  const iv = Buffer.from(parts[2], 'base64');
+  const authTag = Buffer.from(parts[3], 'base64');
+  const ciphertext = Buffer.from(parts[4], 'base64');
+  const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+  decipher.setAuthTag(authTag);
+  const decrypted = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+  return decrypted.toString('utf8');
+}
+
+function maskTokenLast4(last4?: string | null): string | null {
+  if (!last4) return null;
+  return `••••••••••••${last4}`;
+}
+
+function hashMetaSha256(normalizedValue: string): string {
+  return crypto.createHash('sha256').update(normalizedValue, 'utf8').digest('hex');
+}
+
+function normalizeTextForMetaHash(value: unknown): string {
+  if (typeof value !== 'string') return '';
+  return value
+    .trim()
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+}
+
+function normalizePhoneForMetaHash(rawPhone: unknown): string | null {
+  if (typeof rawPhone !== 'string') return null;
+  let digits = rawPhone.replace(/\D/g, '');
+  if (!digits) return null;
+  if (digits.length === 10 || digits.length === 11) {
+    digits = `55${digits}`;
+  }
+  if (digits.length < 10 || digits.length > 15) return null;
+  return hashMetaSha256(digits);
+}
+
+function normalizeCityForMetaHash(rawCity: unknown): string | null {
+  const norm = normalizeTextForMetaHash(rawCity).replace(/[^a-z0-9]/g, '');
+  return norm ? hashMetaSha256(norm) : null;
+}
+
+function normalizeStateForMetaHash(rawState: unknown): string | null {
+  const norm = normalizeTextForMetaHash(rawState).replace(/[^a-z]/g, '').slice(0, 2);
+  return norm.length === 2 ? hashMetaSha256(norm) : null;
+}
+
+function normalizeZipForMetaHash(rawZip: unknown): string | null {
+  if (typeof rawZip !== 'string') return null;
+  const digits = rawZip.replace(/[^a-zA-Z0-9]/g, '').toLowerCase();
+  return digits ? hashMetaSha256(digits) : null;
+}
+
+function splitAndHashNameForMeta(rawName: unknown): { fn?: string; ln?: string } {
+  const norm = normalizeTextForMetaHash(rawName)
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!norm) return {};
+  const parts = norm.split(' ').filter(Boolean);
+  if (parts.length === 0) return {};
+  const fn = hashMetaSha256(parts[0]);
+  const ln = parts.length > 1 ? hashMetaSha256(parts.slice(1).join('')) : undefined;
+  return { fn, ln };
+}
+
+function extractCookieFromRequest(cookieHeader: unknown, name: string): string | undefined {
+  if (typeof cookieHeader !== 'string' || !cookieHeader) return undefined;
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const match = cookieHeader.match(new RegExp(`(?:^|;\\s*)${escaped}=([^;]*)`));
+  return match && match[1] ? decodeURIComponent(match[1]) : undefined;
+}
+
+let cachedPixelsIpLimiter: Ratelimit | null = null;
+let cachedPixelsLimiterSignature = '';
+const localPixelsRateStore = new Map<string, { count: number; resetAt: number }>();
+const PIXELS_EVENTS_IP_MAX_PER_MIN = 90;
+
+async function checkPixelsEventRateLimit(
+  ip: string
+): Promise<{ allowed: boolean; retryAfterSeconds?: number }> {
+  const url = (process.env.UPSTASH_REDIS_REST_URL || process.env.KV_REST_API_URL || '').trim();
+  const token = (process.env.UPSTASH_REDIS_REST_TOKEN || process.env.KV_REST_API_TOKEN || '').trim();
+
+  if (url && token) {
+    const signature = `${url}:${token}`;
+    if (!cachedPixelsIpLimiter || cachedPixelsLimiterSignature !== signature) {
+      try {
+        const redis = new Redis({ url, token });
+        cachedPixelsIpLimiter = new Ratelimit({
+          redis,
+          limiter: Ratelimit.slidingWindow(PIXELS_EVENTS_IP_MAX_PER_MIN, '1 m'),
+          prefix: 'menujunior:pixels:meta:ip',
+          ephemeralCache: false,
+          timeout: 3000,
+        });
+        cachedPixelsLimiterSignature = signature;
+      } catch {
+        cachedPixelsIpLimiter = null;
+      }
+    }
+
+    if (cachedPixelsIpLimiter) {
+      try {
+        const result = await cachedPixelsIpLimiter.limit(ip);
+        if (!result.success) {
+          const retryAfterSeconds = Math.max(1, Math.ceil((result.reset - Date.now()) / 1000));
+          return { allowed: false, retryAfterSeconds };
+        }
+        return { allowed: true };
+      } catch {
+        // Fallback para rate limiter local em memória se o Redis falhar em evento público
+      }
+    }
+  }
+
+  const now = Date.now();
+  const windowMs = 60_000;
+  if (localPixelsRateStore.size > 5000) {
+    for (const [k, v] of localPixelsRateStore.entries()) {
+      if (v.resetAt <= now) localPixelsRateStore.delete(k);
+    }
+  }
+
+  const entry = localPixelsRateStore.get(ip);
+  if (!entry || entry.resetAt <= now) {
+    localPixelsRateStore.set(ip, { count: 1, resetAt: now + windowMs });
+    return { allowed: true };
+  }
+
+  if (entry.count >= PIXELS_EVENTS_IP_MAX_PER_MIN) {
+    const retryAfterSeconds = Math.max(1, Math.ceil((entry.resetAt - now) / 1000));
+    return { allowed: false, retryAfterSeconds };
+  }
+
+  entry.count += 1;
+  return { allowed: true };
+}
+
+async function authorizeRestaurantAdmin(
+  req: express.Request,
+  restauranteId: string
+): Promise<{
+  ok: boolean;
+  userId?: string;
+  empresaId?: string;
+  dbClient?: any;
+  status?: number;
+  error?: string;
+}> {
+  const token = extractBearerToken(req.headers.authorization);
+  if (!token) {
+    return { ok: false, status: 401, error: 'Autenticação necessária.' };
+  }
+
+  if (!restauranteId || !UUID_REGEX.test(restauranteId)) {
+    return { ok: false, status: 400, error: 'Identificador de restaurante inválido.' };
+  }
+
+  let userId: string;
+  try {
+    const authClient = getBackendSupabase();
+    const { data: authData, error: authError } = await authClient.auth.getUser(token);
+    if (authError || !authData?.user?.id) {
+      return { ok: false, status: 401, error: 'Sessão inválida ou expirada.' };
+    }
+    userId = authData.user.id;
+  } catch {
+    return { ok: false, status: 500, error: 'Falha ao validar sessão do usuário.' };
+  }
+
+  const privilegedClient = getServiceRoleSupabase();
+  const userRlsClient = getBackendSupabase(`Bearer ${token}`);
+  const dbClient = privilegedClient || userRlsClient;
+
+  const [{ data: vinculos, error: vinculoErr }, { data: restRow, error: restErr }] = await Promise.all([
+    dbClient
+      .from('usuarios_empresas')
+      .select('id, perfil, empresa_id, restaurante_id, status')
+      .eq('user_id', userId)
+      .eq('status', 'ativo'),
+    dbClient
+      .from('restaurantes')
+      .select('id, empresa_id, status')
+      .eq('id', restauranteId)
+      .maybeSingle(),
+  ]);
+
+  if (restErr || !restRow) {
+    return { ok: false, status: 404, error: 'Restaurante não encontrado.' };
+  }
+
+  if (vinculoErr || !vinculos || vinculos.length === 0) {
+    return { ok: false, status: 403, error: 'Usuário sem permissão para este restaurante.' };
+  }
+
+  const hasAccess = vinculos.some((ue: any) => {
+    if (ue.perfil === 'super_admin') return true;
+    if (ue.perfil === 'empresa_admin' && ue.empresa_id === restRow.empresa_id) return true;
+    return ue.restaurante_id === restRow.id;
+  });
+
+  if (!hasAccess) {
+    return { ok: false, status: 403, error: 'Acesso negado às configurações deste restaurante.' };
+  }
+
+  return {
+    ok: true,
+    userId,
+    empresaId: restRow.empresa_id,
+    dbClient: privilegedClient || userRlsClient,
+  };
+}
+
+async function sendEventToMetaCapi(params: {
+  pixelId: string;
+  accessToken: string;
+  testEventCode?: string | null;
+  eventPayload: Record<string, any>;
+}): Promise<{
+  ok: boolean;
+  httpStatus: number;
+  eventsReceived: number | null;
+  fbtraceId: string | null;
+  errorMessage: string | null;
+}> {
+  const graphVersion = getMetaGraphApiVersion();
+  const endpoint = `https://graph.facebook.com/${graphVersion}/${encodeURIComponent(params.pixelId)}/events`;
+
+  const body: Record<string, any> = {
+    data: [params.eventPayload],
+  };
+
+  if (params.testEventCode && params.testEventCode.trim()) {
+    body.test_event_code = params.testEventCode.trim();
+  }
+
+  try {
+    const response = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${params.accessToken}`,
+      },
+      body: JSON.stringify(body),
+    });
+
+    const data: any = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      const metaErr =
+        data?.error?.error_user_msg ||
+        data?.error?.message ||
+        `Erro HTTP ${response.status} ao comunicar com a Meta.`;
+      return {
+        ok: false,
+        httpStatus: response.status,
+        eventsReceived: null,
+        fbtraceId: data?.error?.fbtrace_id || null,
+        errorMessage: String(metaErr).slice(0, 500),
+      };
+    }
+
+    return {
+      ok: true,
+      httpStatus: response.status,
+      eventsReceived: typeof data?.events_received === 'number' ? data.events_received : 1,
+      fbtraceId: data?.fbtrace_id || null,
+      errorMessage: null,
+    };
+  } catch (err: any) {
+    return {
+      ok: false,
+      httpStatus: 502,
+      eventsReceived: null,
+      fbtraceId: null,
+      errorMessage: err?.message ? String(err.message).slice(0, 500) : 'Falha de conexão com a Graph API da Meta.',
+    };
+  }
+}
+
+// 1. GET /api/admin/pixels/config: Consulta a configuração de Pixel/CAPI do restaurante autenticado (token mascarado)
+app.get('/api/admin/pixels/config', async (req, res) => {
+  res.setHeader('Content-Type', 'application/json');
+  res.setHeader('Cache-Control', 'no-store');
+
+  try {
+    const restauranteId = String(req.query.restauranteId || '').trim();
+    const auth = await authorizeRestaurantAdmin(req, restauranteId);
+    if (!auth.ok) {
+      return res.status(auth.status || 403).json({ success: false, error: auth.error || 'Acesso negado.' });
+    }
+
+    const { data: row, error } = await auth.dbClient
+      .from('restaurantes_pixels')
+      .select(
+        'id, restaurante_id, empresa_id, plataforma, pixel_id, capi_token_last4, has_capi_token, ativo, test_event_code, connected_at, updated_at'
+      )
+      .eq('restaurante_id', restauranteId)
+      .eq('plataforma', 'meta')
+      .maybeSingle();
+
+    if (error) {
+      return res.status(500).json({ success: false, error: error.message });
+    }
+
+    const encryptionConfigured = Boolean(getPixelsEncryptionKeyBuffer());
+    const serviceRoleConfigured = Boolean(getServiceRoleSupabase());
+
+    return res.status(200).json({
+      success: true,
+      config: row
+        ? {
+            id: row.id,
+            restaurante_id: row.restaurante_id,
+            empresa_id: row.empresa_id,
+            plataforma: row.plataforma,
+            pixel_id: row.pixel_id,
+            has_capi_token: Boolean(row.has_capi_token),
+            capi_token_masked: row.has_capi_token ? maskTokenLast4(row.capi_token_last4 || '****') : null,
+            ativo: Boolean(row.ativo),
+            test_event_code: row.test_event_code || null,
+            connected_at: row.connected_at || null,
+            updated_at: row.updated_at || null,
+            encryption_configured: encryptionConfigured,
+            capi_ready: encryptionConfigured && serviceRoleConfigured,
+          }
+        : {
+            restaurante_id: restauranteId,
+            empresa_id: auth.empresaId,
+            plataforma: 'meta',
+            pixel_id: '',
+            has_capi_token: false,
+            capi_token_masked: null,
+            ativo: false,
+            test_event_code: null,
+            connected_at: null,
+            updated_at: null,
+            encryption_configured: encryptionConfigured,
+            capi_ready: encryptionConfigured && serviceRoleConfigured,
+          },
+    });
+  } catch (err: any) {
+    console.error('[API /api/admin/pixels/config GET Error]:', err);
+    return res.status(500).json({ success: false, error: 'Erro ao consultar configurações de Pixel.' });
+  }
+});
+
+// 2. PUT /api/admin/pixels/config: Salva/conecta Pixel ID e Token CAPI criptografado em repouso
+app.put('/api/admin/pixels/config', async (req, res) => {
+  res.setHeader('Content-Type', 'application/json');
+  res.setHeader('Cache-Control', 'no-store');
+
+  try {
+    const {
+      restauranteId,
+      pixelId,
+      capiAccessToken,
+      ativo,
+      testEventCode,
+      clearCapiToken,
+    } = req.body || {};
+
+    const cleanRestauranteId = String(restauranteId || '').trim();
+    const auth = await authorizeRestaurantAdmin(req, cleanRestauranteId);
+    if (!auth.ok) {
+      return res.status(auth.status || 403).json({ success: false, error: auth.error || 'Acesso negado.' });
+    }
+
+    const cleanPixelId = String(pixelId || '').trim();
+    if (!PIXEL_ID_REGEX.test(cleanPixelId)) {
+      return res.status(400).json({
+        success: false,
+        error: 'ID do Meta Pixel inválido. Informe apenas os dígitos numéricos do Pixel (8 a 24 dígitos).',
+      });
+    }
+
+    const { data: existingRow } = await auth.dbClient
+      .from('restaurantes_pixels')
+      .select('id, capi_access_token_encrypted, capi_token_last4, has_capi_token, connected_at')
+      .eq('restaurante_id', cleanRestauranteId)
+      .eq('plataforma', 'meta')
+      .maybeSingle();
+
+    const rawNewToken = typeof capiAccessToken === 'string' ? capiAccessToken.trim() : '';
+    let encryptedTokenToSave = existingRow?.capi_access_token_encrypted || null;
+    let last4ToSave = existingRow?.capi_token_last4 || null;
+    let hasTokenToSave = Boolean(existingRow?.has_capi_token);
+
+    if (clearCapiToken === true) {
+      encryptedTokenToSave = null;
+      last4ToSave = null;
+      hasTokenToSave = false;
+    } else if (rawNewToken) {
+      if (rawNewToken.length < 20) {
+        return res.status(400).json({
+          success: false,
+          error: 'Token de acesso da API de Conversões parece inválido ou muito curto.',
+        });
+      }
+      try {
+        encryptedTokenToSave = encryptPixelSecret(rawNewToken);
+      } catch (encErr: any) {
+        if (encErr?.message === 'PIXELS_ENCRYPTION_KEY_MISSING') {
+          return res.status(500).json({
+            success: false,
+            error: 'Chave de criptografia do servidor (PIXELS_ENCRYPTION_KEY) não configurada.',
+          });
+        }
+        throw encErr;
+      }
+      last4ToSave = rawNewToken.slice(-4);
+      hasTokenToSave = true;
+    }
+
+    const cleanTestCode =
+      typeof testEventCode === 'string' && testEventCode.trim()
+        ? testEventCode.trim().slice(0, 64)
+        : null;
+
+    const nowIso = new Date().toISOString();
+    const upsertPayload = {
+      empresa_id: auth.empresaId,
+      restaurante_id: cleanRestauranteId,
+      plataforma: 'meta',
+      pixel_id: cleanPixelId,
+      capi_access_token_encrypted: encryptedTokenToSave,
+      capi_token_last4: last4ToSave,
+      has_capi_token: hasTokenToSave,
+      ativo: typeof ativo === 'boolean' ? ativo : true,
+      test_event_code: cleanTestCode,
+      connected_at: existingRow?.connected_at || nowIso,
+      updated_at: nowIso,
+    };
+
+    const { data: savedRow, error: saveErr } = await auth.dbClient
+      .from('restaurantes_pixels')
+      .upsert(upsertPayload, { onConflict: 'restaurante_id,plataforma' })
+      .select(
+        'id, restaurante_id, empresa_id, plataforma, pixel_id, capi_token_last4, has_capi_token, ativo, test_event_code, connected_at, updated_at'
+      )
+      .single();
+
+    if (saveErr || !savedRow) {
+      console.error('[API /api/admin/pixels/config PUT Error]:', saveErr);
+      return res.status(500).json({
+        success: false,
+        error: saveErr?.message || 'Erro ao salvar configurações de Pixel.',
+      });
+    }
+
+    const encryptionConfigured = Boolean(getPixelsEncryptionKeyBuffer());
+    const serviceRoleConfigured = Boolean(getServiceRoleSupabase());
+
+    return res.status(200).json({
+      success: true,
+      config: {
+        id: savedRow.id,
+        restaurante_id: savedRow.restaurante_id,
+        empresa_id: savedRow.empresa_id,
+        plataforma: savedRow.plataforma,
+        pixel_id: savedRow.pixel_id,
+        has_capi_token: Boolean(savedRow.has_capi_token),
+        capi_token_masked: savedRow.has_capi_token
+          ? maskTokenLast4(savedRow.capi_token_last4 || '****')
+          : null,
+        ativo: Boolean(savedRow.ativo),
+        test_event_code: savedRow.test_event_code || null,
+        connected_at: savedRow.connected_at || null,
+        updated_at: savedRow.updated_at || null,
+        encryption_configured: encryptionConfigured,
+        capi_ready: encryptionConfigured && serviceRoleConfigured,
+      },
+    });
+  } catch (err: any) {
+    console.error('[API /api/admin/pixels/config PUT Error]:', err);
+    return res.status(500).json({ success: false, error: 'Erro ao salvar configurações de Pixel.' });
+  }
+});
+
+// 3. PATCH /api/admin/pixels/toggle: Ativa ou desativa o rastreamento do restaurante
+app.patch('/api/admin/pixels/toggle', async (req, res) => {
+  res.setHeader('Content-Type', 'application/json');
+  res.setHeader('Cache-Control', 'no-store');
+
+  try {
+    const { restauranteId, ativo } = req.body || {};
+    const cleanRestauranteId = String(restauranteId || '').trim();
+    const auth = await authorizeRestaurantAdmin(req, cleanRestauranteId);
+    if (!auth.ok) {
+      return res.status(auth.status || 403).json({ success: false, error: auth.error || 'Acesso negado.' });
+    }
+
+    const { data: updated, error } = await auth.dbClient
+      .from('restaurantes_pixels')
+      .update({
+        ativo: Boolean(ativo),
+        updated_at: new Date().toISOString(),
+      })
+      .eq('restaurante_id', cleanRestauranteId)
+      .eq('plataforma', 'meta')
+      .select(
+        'id, restaurante_id, empresa_id, plataforma, pixel_id, capi_token_last4, has_capi_token, ativo, test_event_code, connected_at, updated_at'
+      )
+      .maybeSingle();
+
+    if (error) {
+      return res.status(500).json({ success: false, error: error.message });
+    }
+
+    if (!updated) {
+      return res.status(404).json({
+        success: false,
+        error: 'Configure e conecte seu Pixel ID antes de alterar o status.',
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      config: {
+        id: updated.id,
+        restaurante_id: updated.restaurante_id,
+        empresa_id: updated.empresa_id,
+        plataforma: updated.plataforma,
+        pixel_id: updated.pixel_id,
+        has_capi_token: Boolean(updated.has_capi_token),
+        capi_token_masked: updated.has_capi_token
+          ? maskTokenLast4(updated.capi_token_last4 || '****')
+          : null,
+        ativo: Boolean(updated.ativo),
+        test_event_code: updated.test_event_code || null,
+        connected_at: updated.connected_at || null,
+        updated_at: updated.updated_at || null,
+        encryption_configured: Boolean(getPixelsEncryptionKeyBuffer()),
+        capi_ready: Boolean(getPixelsEncryptionKeyBuffer()) && Boolean(getServiceRoleSupabase()),
+      },
+    });
+  } catch (err: any) {
+    console.error('[API /api/admin/pixels/toggle Error]:', err);
+    return res.status(500).json({ success: false, error: 'Erro ao atualizar status do rastreamento.' });
+  }
+});
+
+// 4. GET /api/admin/pixels/logs: Histórico de diagnóstico de eventos do restaurante
+app.get('/api/admin/pixels/logs', async (req, res) => {
+  res.setHeader('Content-Type', 'application/json');
+  res.setHeader('Cache-Control', 'no-store');
+
+  try {
+    const restauranteId = String(req.query.restauranteId || '').trim();
+    const auth = await authorizeRestaurantAdmin(req, restauranteId);
+    if (!auth.ok) {
+      return res.status(auth.status || 403).json({ success: false, error: auth.error || 'Acesso negado.' });
+    }
+
+    const rawLimit = parseInt(String(req.query.limit || '50'), 10);
+    const limit = Number.isFinite(rawLimit) ? Math.min(100, Math.max(1, rawLimit)) : 50;
+
+    const { data: logs, error } = await auth.dbClient
+      .from('pixels_eventos_logs')
+      .select(
+        'id, restaurante_id, plataforma, event_name, event_id, pedido_id, origem, status, http_status, error_message, events_received, fbtrace_id, test_event_code, event_source_url, valor, moeda, created_at'
+      )
+      .eq('restaurante_id', restauranteId)
+      .order('created_at', { ascending: false })
+      .limit(limit);
+
+    if (error) {
+      return res.status(500).json({ success: false, error: error.message });
+    }
+
+    return res.status(200).json({
+      success: true,
+      logs: logs || [],
+    });
+  } catch (err: any) {
+    console.error('[API /api/admin/pixels/logs GET Error]:', err);
+    return res.status(500).json({ success: false, error: 'Erro ao buscar logs de diagnóstico.' });
+  }
+});
+
+// 5. POST /api/admin/pixels/test: Dispara evento de teste na Meta Conversions API e grava log
+app.post('/api/admin/pixels/test', async (req, res) => {
+  res.setHeader('Content-Type', 'application/json');
+  res.setHeader('Cache-Control', 'no-store');
+
+  try {
+    const { restauranteId, testEventCode } = req.body || {};
+    const cleanRestauranteId = String(restauranteId || '').trim();
+    const auth = await authorizeRestaurantAdmin(req, cleanRestauranteId);
+    if (!auth.ok) {
+      return res.status(auth.status || 403).json({ success: false, error: auth.error || 'Acesso negado.' });
+    }
+
+    const { data: pixelRow, error: pixelErr } = await auth.dbClient
+      .from('restaurantes_pixels')
+      .select('*')
+      .eq('restaurante_id', cleanRestauranteId)
+      .eq('plataforma', 'meta')
+      .maybeSingle();
+
+    if (pixelErr || !pixelRow) {
+      return res.status(404).json({
+        success: false,
+        error: 'Nenhuma configuração do Meta Pixel encontrada para este restaurante.',
+      });
+    }
+
+    if (!pixelRow.capi_access_token_encrypted) {
+      return res.status(400).json({
+        success: false,
+        error: 'Informe e salve o Token de acesso da API de Conversões antes de testar.',
+      });
+    }
+
+    let decryptedToken = '';
+    try {
+      decryptedToken = decryptPixelSecret(pixelRow.capi_access_token_encrypted);
+    } catch {
+      return res.status(500).json({
+        success: false,
+        error: 'Não foi possível descriptografar o token armazenado. Verifique PIXELS_ENCRYPTION_KEY e salve o token novamente.',
+      });
+    }
+
+    const effectiveTestCode =
+      typeof testEventCode === 'string' && testEventCode.trim()
+        ? testEventCode.trim().slice(0, 64)
+        : pixelRow.test_event_code || null;
+
+    const eventId = `test-pageview-${crypto.randomUUID()}`;
+    const eventTime = Math.floor(Date.now() / 1000);
+    const clientIp = getQzClientIp(req);
+    const userAgent = typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'] : undefined;
+    const sourceUrl =
+      typeof req.headers.origin === 'string'
+        ? req.headers.origin
+        : typeof req.headers.referer === 'string'
+        ? req.headers.referer
+        : 'https://menujunior.app';
+
+    const userData: Record<string, any> = {
+      country: [hashMetaSha256('br')],
+    };
+    if (clientIp && clientIp !== 'unknown') {
+      userData.client_ip_address = clientIp;
+    }
+    if (userAgent) {
+      userData.client_user_agent = userAgent;
+    }
+
+    const metaResponse = await sendEventToMetaCapi({
+      pixelId: pixelRow.pixel_id,
+      accessToken: decryptedToken,
+      testEventCode: effectiveTestCode,
+      eventPayload: {
+        event_name: 'PageView',
+        event_time: eventTime,
+        event_id: eventId,
+        action_source: 'website',
+        event_source_url: sourceUrl,
+        user_data: userData,
+      },
+    });
+
+    const { data: insertedLog } = await auth.dbClient
+      .from('pixels_eventos_logs')
+      .insert({
+        empresa_id: auth.empresaId,
+        restaurante_id: cleanRestauranteId,
+        plataforma: 'meta',
+        event_name: 'PageView',
+        event_id: eventId,
+        origem: 'teste',
+        status: metaResponse.ok ? 'enviado' : 'erro',
+        http_status: metaResponse.httpStatus,
+        error_message: metaResponse.errorMessage,
+        events_received: metaResponse.eventsReceived,
+        fbtrace_id: metaResponse.fbtraceId,
+        test_event_code: effectiveTestCode,
+        event_source_url: sourceUrl,
+        moeda: 'BRL',
+      })
+      .select()
+      .maybeSingle();
+
+    if (!metaResponse.ok) {
+      return res.status(400).json({
+        success: false,
+        error: metaResponse.errorMessage || 'A Meta recusou o evento de teste.',
+        log: insertedLog || null,
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      message: effectiveTestCode
+        ? `Evento de teste aceito pela Meta (${metaResponse.eventsReceived || 1} recebido) com código ${effectiveTestCode}.`
+        : `Evento de teste aceito pela Meta (${metaResponse.eventsReceived || 1} recebido).`,
+      log: insertedLog || null,
+    });
+  } catch (err: any) {
+    console.error('[API /api/admin/pixels/test Error]:', err);
+    return res.status(500).json({ success: false, error: 'Erro ao executar teste da integração.' });
+  }
+});
+
+// 6. GET /api/public/pixel-config: Retorna APENAS pixel_id público e status ativo (nunca tokens ou segredos)
+app.get('/api/public/pixel-config', async (req, res) => {
+  res.setHeader('Content-Type', 'application/json');
+  res.setHeader('Cache-Control', 'no-store');
+
+  try {
+    const restauranteId = String(req.query.restauranteId || '').trim();
+    if (!restauranteId || !UUID_REGEX.test(restauranteId)) {
+      return res.status(400).json({ success: false, error: 'restauranteId inválido.' });
+    }
+
+    const serviceClient = getServiceRoleSupabase();
+    if (serviceClient) {
+      const { data: rest } = await serviceClient
+        .from('restaurantes')
+        .select('id, status')
+        .eq('id', restauranteId)
+        .maybeSingle();
+
+      if (!rest || rest.status !== 'ativo') {
+        return res.status(200).json({
+          success: true,
+          config: { ativo: false, pixel_id: null, plataforma: 'meta' },
+        });
+      }
+
+      const { data: pixelRow } = await serviceClient
+        .from('restaurantes_pixels')
+        .select('pixel_id, ativo, plataforma')
+        .eq('restaurante_id', restauranteId)
+        .eq('plataforma', 'meta')
+        .eq('ativo', true)
+        .maybeSingle();
+
+      return res.status(200).json({
+        success: true,
+        config: {
+          ativo: Boolean(pixelRow?.ativo && pixelRow?.pixel_id),
+          pixel_id: pixelRow?.ativo ? pixelRow.pixel_id : null,
+          plataforma: 'meta',
+        },
+      });
+    }
+
+    // Fallback seguro utilizando RPC SECURITY DEFINER que expõe exclusivamente pixel_id e ativo
+    const anonClient = getBackendSupabase();
+    const { data: rpcData, error: rpcErr } = await anonClient.rpc(
+      'obter_pixel_publico_restaurante',
+      { p_restaurante_id: restauranteId }
+    );
+
+    if (rpcErr || !rpcData) {
+      return res.status(200).json({
+        success: true,
+        config: { ativo: false, pixel_id: null, plataforma: 'meta' },
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      config: {
+        ativo: Boolean(rpcData.ativo && rpcData.pixel_id),
+        pixel_id: rpcData.ativo ? rpcData.pixel_id : null,
+        plataforma: 'meta',
+      },
+    });
+  } catch (err: any) {
+    console.error('[API /api/public/pixel-config Error]:', err);
+    return res.status(200).json({
+      success: true,
+      config: { ativo: false, pixel_id: null, plataforma: 'meta' },
+    });
+  }
+});
+
+// 7. POST /api/pixels/meta/event: Recebe evento do cardápio e dispara server-side para a Meta CAPI
+app.post('/api/pixels/meta/event', async (req, res) => {
+  res.setHeader('Content-Type', 'application/json');
+  res.setHeader('Cache-Control', 'no-store');
+
+  try {
+    const clientIp = getQzClientIp(req);
+    const rateCheck = await checkPixelsEventRateLimit(clientIp);
+    if (!rateCheck.allowed) {
+      if (rateCheck.retryAfterSeconds) {
+        res.setHeader('Retry-After', String(rateCheck.retryAfterSeconds));
+      }
+      return res.status(429).json({
+        success: false,
+        error: 'Muitas requisições de rastreamento. Aguarde instantes.',
+      });
+    }
+
+    const {
+      restauranteId,
+      eventName,
+      eventId,
+      pedidoId,
+      eventSourceUrl,
+      fbp,
+      fbc,
+      fbclid,
+      customData,
+      userData: rawUserData,
+    } = req.body || {};
+
+    const cleanRestauranteId = String(restauranteId || '').trim();
+    const cleanEventName = String(eventName || '').trim();
+    const cleanEventId = String(eventId || '').trim().slice(0, 140);
+
+    if (!cleanRestauranteId || !UUID_REGEX.test(cleanRestauranteId)) {
+      return res.status(400).json({ success: false, error: 'restauranteId inválido.' });
+    }
+    if (!ALLOWED_META_EVENTS.has(cleanEventName)) {
+      return res.status(400).json({ success: false, error: 'Evento não permitido.' });
+    }
+    if (!cleanEventId) {
+      return res.status(400).json({ success: false, error: 'eventId é obrigatório para deduplicação.' });
+    }
+
+    const serviceClient = getServiceRoleSupabase();
+    if (!serviceClient) {
+      console.error('[API /api/pixels/meta/event] SUPABASE_SERVICE_ROLE_KEY não configurada no servidor.');
+      return res.status(503).json({
+        success: false,
+        error: 'Serviço server-side de conversões não configurado (SUPABASE_SERVICE_ROLE_KEY).',
+      });
+    }
+
+    // Validar restaurante ativo e configuração do pixel
+    const [{ data: restRow }, { data: pixelRow }] = await Promise.all([
+      serviceClient
+        .from('restaurantes')
+        .select('id, empresa_id, status')
+        .eq('id', cleanRestauranteId)
+        .maybeSingle(),
+      serviceClient
+        .from('restaurantes_pixels')
+        .select('*')
+        .eq('restaurante_id', cleanRestauranteId)
+        .eq('plataforma', 'meta')
+        .maybeSingle(),
+    ]);
+
+    if (!restRow || restRow.status !== 'ativo') {
+      return res.status(404).json({ success: false, error: 'Restaurante inativo ou não encontrado.' });
+    }
+
+    if (!pixelRow || !pixelRow.ativo || !pixelRow.pixel_id || !pixelRow.capi_access_token_encrypted) {
+      return res.status(200).json({
+        success: true,
+        skipped: true,
+        reason: 'Rastreamento CAPI inativo ou sem token configurado.',
+      });
+    }
+
+    // Deduplicação por event_id
+    const { data: existingEventLog } = await serviceClient
+      .from('pixels_eventos_logs')
+      .select('id')
+      .eq('restaurante_id', cleanRestauranteId)
+      .eq('event_name', cleanEventName)
+      .eq('event_id', cleanEventId)
+      .eq('status', 'enviado')
+      .maybeSingle();
+
+    if (existingEventLog) {
+      return res.status(200).json({ success: true, deduplicated: true });
+    }
+
+    let decryptedToken = '';
+    try {
+      decryptedToken = decryptPixelSecret(pixelRow.capi_access_token_encrypted);
+    } catch {
+      await serviceClient.from('pixels_eventos_logs').insert({
+        empresa_id: restRow.empresa_id,
+        restaurante_id: cleanRestauranteId,
+        plataforma: 'meta',
+        event_name: cleanEventName,
+        event_id: cleanEventId,
+        origem: 'capi',
+        status: 'erro',
+        http_status: 500,
+        error_message: 'Falha ao descriptografar token CAPI no servidor (verifique PIXELS_ENCRYPTION_KEY).',
+        moeda: 'BRL',
+      });
+      return res.status(500).json({ success: false, error: 'Configuração de criptografia da CAPI inválida.' });
+    }
+
+    let verifiedPedidoId: string | null = null;
+    let finalCustomData: Record<string, any> | undefined;
+    let dbCustomerData: {
+      name?: string;
+      phone?: string;
+      email?: string;
+      city?: string;
+      state?: string;
+      zip?: string;
+    } = {};
+
+    // Para Purchase, NUNCA confiar em valores enviados pelo navegador: consultar o pedido real no banco
+    if (cleanEventName === 'Purchase') {
+      const cleanPedidoId = String(pedidoId || '').trim();
+      if (!cleanPedidoId || !UUID_REGEX.test(cleanPedidoId)) {
+        return res.status(400).json({
+          success: false,
+          error: 'pedidoId válido é obrigatório para registrar Purchase.',
+        });
+      }
+
+      const { data: pedidoRow, error: pedidoErr } = await serviceClient
+        .from('pedidos')
+        .select('id, restaurante_id, empresa_id, cliente_id, codigo_pedido, valor_subtotal, valor_desconto, taxa_entrega, valor_total, created_at')
+        .eq('id', cleanPedidoId)
+        .eq('restaurante_id', cleanRestauranteId)
+        .maybeSingle();
+
+      if (pedidoErr || !pedidoRow) {
+        return res.status(404).json({
+          success: false,
+          error: 'Pedido não encontrado para este restaurante.',
+        });
+      }
+
+      // Garantia extra de deduplicação por pedido_id
+      const { data: existingPurchaseLog } = await serviceClient
+        .from('pixels_eventos_logs')
+        .select('id')
+        .eq('restaurante_id', cleanRestauranteId)
+        .eq('pedido_id', cleanPedidoId)
+        .eq('event_name', 'Purchase')
+        .eq('origem', 'capi')
+        .eq('status', 'enviado')
+        .maybeSingle();
+
+      if (existingPurchaseLog) {
+        return res.status(200).json({ success: true, deduplicated: true });
+      }
+
+      verifiedPedidoId = pedidoRow.id;
+
+      const { data: itensRows } = await serviceClient
+        .from('pedido_itens')
+        .select('produto_id, nome_produto, quantidade, preco_unitario')
+        .eq('pedido_id', pedidoRow.id);
+
+      const safeItems = Array.isArray(itensRows) ? itensRows : [];
+      const contentIds = safeItems
+        .map((item: any) => String(item.produto_id || item.nome_produto || '').trim())
+        .filter(Boolean);
+      const contents = safeItems.map((item: any) => ({
+        id: String(item.produto_id || item.nome_produto || 'item'),
+        quantity: Math.max(1, Number(item.quantidade || 1)),
+        item_price: Number(item.preco_unitario || 0),
+        ...(item.nome_produto ? { title: String(item.nome_produto) } : {}),
+      }));
+      const numItems = safeItems.reduce(
+        (acc: number, item: any) => acc + Math.max(1, Number(item.quantidade || 1)),
+        0
+      );
+
+      finalCustomData = {
+        currency: 'BRL',
+        value: Number(pedidoRow.valor_total || 0),
+        order_id: String(pedidoRow.codigo_pedido || pedidoRow.id),
+        content_type: 'product',
+        ...(contentIds.length > 0 ? { content_ids: contentIds } : {}),
+        ...(contents.length > 0 ? { contents } : {}),
+        ...(numItems > 0 ? { num_items: numItems } : {}),
+      };
+
+      if (pedidoRow.cliente_id) {
+        const [{ data: cliRow }, { data: addrRow }] = await Promise.all([
+          serviceClient
+            .from('clientes')
+            .select('nome, telefone, email')
+            .eq('id', pedidoRow.cliente_id)
+            .eq('restaurante_id', cleanRestauranteId)
+            .maybeSingle(),
+          serviceClient
+            .from('enderecos_clientes')
+            .select('cidade, estado, cep')
+            .eq('cliente_id', pedidoRow.cliente_id)
+            .order('created_at', { ascending: false })
+            .limit(1)
+            .maybeSingle(),
+        ]);
+
+        if (cliRow) {
+          dbCustomerData = {
+            name: cliRow.nome || undefined,
+            phone: cliRow.telefone || undefined,
+            email: cliRow.email || undefined,
+            city: addrRow?.cidade || undefined,
+            state: addrRow?.estado || undefined,
+            zip: addrRow?.cep || undefined,
+          };
+        }
+      }
+    } else if (customData && typeof customData === 'object') {
+      const sanitizedContents = Array.isArray(customData.contents)
+        ? customData.contents
+            .slice(0, 50)
+            .map((c: any) => ({
+              id: String(c?.id || '').slice(0, 100),
+              quantity: Math.max(1, Math.min(999, Number(c?.quantity || 1))),
+              ...(Number.isFinite(Number(c?.item_price)) && Number(c?.item_price) >= 0
+                ? { item_price: Number(c.item_price) }
+                : {}),
+              ...(typeof c?.title === 'string' && c.title.trim()
+                ? { title: c.title.trim().slice(0, 150) }
+                : {}),
+            }))
+            .filter((c: any) => Boolean(c.id))
+        : undefined;
+
+      const sanitizedIds = Array.isArray(customData.content_ids)
+        ? customData.content_ids
+            .slice(0, 50)
+            .map((id: any) => String(id || '').trim().slice(0, 100))
+            .filter(Boolean)
+        : undefined;
+
+      finalCustomData = {
+        currency: 'BRL',
+        ...(Number.isFinite(Number(customData.value)) && Number(customData.value) >= 0
+          ? { value: Number(customData.value) }
+          : {}),
+        ...(typeof customData.content_name === 'string' && customData.content_name.trim()
+          ? { content_name: customData.content_name.trim().slice(0, 150) }
+          : {}),
+        ...(customData.content_type === 'product' || customData.content_type === 'product_group'
+          ? { content_type: customData.content_type }
+          : { content_type: 'product' }),
+        ...(sanitizedIds && sanitizedIds.length > 0 ? { content_ids: sanitizedIds } : {}),
+        ...(sanitizedContents && sanitizedContents.length > 0 ? { contents: sanitizedContents } : {}),
+        ...(Number.isFinite(Number(customData.num_items)) && Number(customData.num_items) > 0
+          ? { num_items: Math.min(999, Math.round(Number(customData.num_items))) }
+          : {}),
+      };
+    }
+
+    // Construir user_data com atribuição real e SHA-256 nos dados pessoais disponíveis (sem inventar dados)
+    const userData: Record<string, any> = {};
+    if (clientIp && clientIp !== 'unknown') {
+      userData.client_ip_address = clientIp;
+    }
+    if (typeof req.headers['user-agent'] === 'string' && req.headers['user-agent']) {
+      userData.client_user_agent = req.headers['user-agent'];
+    }
+
+    const cookieFbp = extractCookieFromRequest(req.headers.cookie, '_fbp');
+    const cookieFbc = extractCookieFromRequest(req.headers.cookie, '_fbc');
+    const effectiveFbp = typeof fbp === 'string' && fbp.trim() ? fbp.trim().slice(0, 200) : cookieFbp;
+    let effectiveFbc = typeof fbc === 'string' && fbc.trim() ? fbc.trim().slice(0, 250) : cookieFbc;
+    if (!effectiveFbc && typeof fbclid === 'string' && fbclid.trim()) {
+      effectiveFbc = `fb.1.${Math.floor(Date.now() / 1000)}.${fbclid.trim().slice(0, 200)}`;
+    }
+    if (effectiveFbp) userData.fbp = effectiveFbp;
+    if (effectiveFbc) userData.fbc = effectiveFbc;
+
+    const mergedName = dbCustomerData.name || rawUserData?.name;
+    const mergedPhone = dbCustomerData.phone || rawUserData?.phone;
+    const mergedEmail = dbCustomerData.email || rawUserData?.email;
+    const mergedCity = dbCustomerData.city || rawUserData?.city;
+    const mergedState = dbCustomerData.state || rawUserData?.state;
+    const mergedZip = dbCustomerData.zip || rawUserData?.zip;
+
+    const hashedEmail =
+      typeof mergedEmail === 'string' && mergedEmail.trim().includes('@')
+        ? hashMetaSha256(mergedEmail.trim().toLowerCase())
+        : null;
+    if (hashedEmail) userData.em = [hashedEmail];
+
+    const hashedPhone = normalizePhoneForMetaHash(mergedPhone);
+    if (hashedPhone) userData.ph = [hashedPhone];
+
+    const { fn, ln } = splitAndHashNameForMeta(mergedName);
+    if (fn) userData.fn = [fn];
+    if (ln) userData.ln = [ln];
+
+    const hashedCity = normalizeCityForMetaHash(mergedCity);
+    if (hashedCity) userData.ct = [hashedCity];
+
+    const hashedState = normalizeStateForMetaHash(mergedState);
+    if (hashedState) userData.st = [hashedState];
+
+    const hashedZip = normalizeZipForMetaHash(mergedZip);
+    if (hashedZip) userData.zp = [hashedZip];
+
+    if (hashedPhone || hashedEmail || hashedCity || hashedState || hashedZip) {
+      userData.country = [hashMetaSha256('br')];
+    }
+
+    let safeSourceUrl: string | undefined;
+    const candidateUrl =
+      typeof eventSourceUrl === 'string' && eventSourceUrl.trim()
+        ? eventSourceUrl.trim()
+        : typeof req.headers.referer === 'string'
+        ? req.headers.referer
+        : '';
+    if (candidateUrl && /^https?:\/\//i.test(candidateUrl)) {
+      safeSourceUrl = candidateUrl.slice(0, 1000);
+    }
+
+    const eventPayload: Record<string, any> = {
+      event_name: cleanEventName,
+      event_time: Math.floor(Date.now() / 1000),
+      event_id: cleanEventId,
+      action_source: 'website',
+      ...(safeSourceUrl ? { event_source_url: safeSourceUrl } : {}),
+      user_data: userData,
+      ...(finalCustomData ? { custom_data: finalCustomData } : {}),
+    };
+
+    const metaResponse = await sendEventToMetaCapi({
+      pixelId: pixelRow.pixel_id,
+      accessToken: decryptedToken,
+      testEventCode: pixelRow.test_event_code || null,
+      eventPayload,
+    });
+
+    await serviceClient.from('pixels_eventos_logs').insert({
+      empresa_id: restRow.empresa_id,
+      restaurante_id: cleanRestauranteId,
+      plataforma: 'meta',
+      event_name: cleanEventName,
+      event_id: cleanEventId,
+      pedido_id: verifiedPedidoId,
+      origem: 'capi',
+      status: metaResponse.ok ? 'enviado' : 'erro',
+      http_status: metaResponse.httpStatus,
+      error_message: metaResponse.errorMessage,
+      events_received: metaResponse.eventsReceived,
+      fbtrace_id: metaResponse.fbtraceId,
+      test_event_code: pixelRow.test_event_code || null,
+      event_source_url: safeSourceUrl || null,
+      valor: typeof finalCustomData?.value === 'number' ? finalCustomData.value : null,
+      moeda: 'BRL',
+    });
+
+    if (!metaResponse.ok) {
+      return res.status(502).json({
+        success: false,
+        error: 'Falha ao enviar evento à Meta Conversions API.',
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      eventId: cleanEventId,
+      eventsReceived: metaResponse.eventsReceived,
+    });
+  } catch (err: any) {
+    console.error('[API /api/pixels/meta/event Error]:', err);
+    return res.status(500).json({ success: false, error: 'Erro ao processar evento de conversão.' });
+  }
+});
+
 // Middleware global de tratamento de erros para rotas da API
 app.use('/api', (err: any, req: express.Request, res: express.Response, next: express.NextFunction) => {
   console.error('[API Global Error Handler]:', err);
