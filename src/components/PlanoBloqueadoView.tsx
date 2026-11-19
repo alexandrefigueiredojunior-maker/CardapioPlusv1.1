@@ -3,7 +3,7 @@ import { Lock, ArrowRight, MessageCircle, Sparkles } from 'lucide-react';
 import { ActiveTab } from '../types';
 
 interface PlanoBloqueadoViewProps {
-  tabName: 'clientes' | 'promocoes' | 'whatsapp' | 'avaliacoes' | 'juninho';
+  tabName: 'clientes' | 'promocoes' | 'whatsapp' | 'avaliacoes' | 'juninho' | 'pixels';
   onNavigateToPlanos: () => void;
   onGoToWhatsAppChangeRequest?: () => void;
 }
@@ -28,6 +28,10 @@ const TAB_TITLES: Record<string, { title: string; desc: string }> = {
   juninho: {
     title: 'Assistente Virtual Juninho',
     desc: 'O assistente inteligente Juninho, respostas automáticas com IA e notificações de pedidos estão disponíveis exclusivamente no Plano Plus.',
+  },
+  pixels: {
+    title: 'Pixels e Conversões',
+    desc: 'A integração com Meta Pixel e API de Conversões (CAPI) para rastreamento de eventos e anúncios está disponível exclusivamente no Plano Plus.',
   },
 };
 

@@ -354,10 +354,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
         <button
           type="button"
           onClick={() => onTabChange('pixels')}
-          title={isCollapsed ? 'Pixels e Conversões' : undefined}
+          title={isCollapsed ? (currentPlan === 'basico' ? 'Pixels e Conversões (Bloqueado no Plano Básico)' : 'Pixels e Conversões') : undefined}
           className={`w-full flex items-center ${
             isCollapsed ? 'justify-center p-2.5' : 'justify-between px-3.5 py-2.5'
-          } rounded-xl text-sm font-medium transition-colors cursor-pointer ${
+          } rounded-xl text-sm font-medium transition-colors cursor-pointer relative ${
             activeTab === 'pixels'
               ? 'bg-orange-600 text-white font-semibold shadow-sm shadow-orange-950/40'
               : 'text-stone-300 hover:bg-stone-800/70 hover:text-white'
@@ -367,6 +367,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <Activity className={`w-5 h-5 flex-shrink-0 ${activeTab === 'pixels' ? 'text-white' : 'text-stone-400'}`} />
             {!isCollapsed && <span>Pixels e Conversões</span>}
           </div>
+          {currentPlan === 'basico' && (
+            <span
+              title="Bloqueado no Plano Básico"
+              className={isCollapsed ? 'absolute -top-1 -right-1 p-0.5 rounded-full bg-stone-800 text-amber-400 border border-stone-700' : 'p-1 rounded bg-stone-800 text-stone-400'}
+            >
+              <Lock className="w-3 h-3 text-amber-500/80" />
+            </span>
+          )}
         </button>
 
         {/* 7. Planos */}

@@ -37,6 +37,7 @@ import {
   Users,
   Menu,
   ClipboardList,
+  Zap,
 } from 'lucide-react';
 import {
   supabase,
@@ -242,6 +243,38 @@ function AppContent() {
       }
     });
   }, [orders, printerConfig, printOrderFromContext]);
+
+  // Aceite automático de novos pedidos (persistido por restaurante)
+  const [autoAcceptOrders, setAutoAcceptOrders] = useState<boolean>(false);
+  const autoAcceptedOrderIdsRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    const restId = currentUser?.restauranteId || restaurante?.id;
+    if (!restId) {
+      setAutoAcceptOrders(false);
+      return;
+    }
+    try {
+      setAutoAcceptOrders(localStorage.getItem(`menujunior_auto_accept_orders_${restId}`) === 'true');
+    } catch {
+      setAutoAcceptOrders(false);
+    }
+  }, [currentUser?.restauranteId, restaurante?.id]);
+
+  const handleToggleAutoAcceptOrders = useCallback(() => {
+    const restId = currentUser?.restauranteId || restaurante?.id;
+    setAutoAcceptOrders((prev) => {
+      const next = !prev;
+      if (restId) {
+        try {
+          localStorage.setItem(`menujunior_auto_accept_orders_${restId}`, String(next));
+        } catch {
+          // Ignora erro no localStorage
+        }
+      }
+      return next;
+    });
+  }, [currentUser?.restauranteId, restaurante?.id]);
 
   // Modals State
   const [selectedOrder, setSelectedOrder] = useState<Order | null>(null);
@@ -698,6 +731,29 @@ function AppContent() {
     }
   };
 
+  // Quando "Aceite automático" estiver ativo, aceita automaticamente todos os pedidos pendentes -> em_preparo
+  const handleAdvanceStatusRef = useRef(handleAdvanceStatus);
+  handleAdvanceStatusRef.current = handleAdvanceStatus;
+
+  useEffect(() => {
+    if (!autoAcceptOrders) {
+      autoAcceptedOrderIdsRef.current.clear();
+      return;
+    }
+    if (!orders || orders.length === 0) return;
+
+    const pendingToAccept = orders.filter(
+      (order) => isPendingAcceptance(order.status) && !autoAcceptedOrderIdsRef.current.has(order.id)
+    );
+
+    if (pendingToAccept.length === 0) return;
+
+    pendingToAccept.forEach((order) => {
+      autoAcceptedOrderIdsRef.current.add(order.id);
+      void handleAdvanceStatusRef.current(order.id, 'em_preparo');
+    });
+  }, [orders, autoAcceptOrders]);
+
   // Cancel order handler with custom reason
   const handleConfirmCancelOrder = async (orderId: string, reason: string) => {
     const nowTimeStr = new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
@@ -1021,10 +1077,35 @@ function AppContent() {
                 </button>
               </div>
 
-              {/* Subtab 'andamento' Quick Filter and Refresh */}
-              {orderSubTab === 'andamento' && (
-                <div className="flex items-center justify-between sm:justify-end gap-2 overflow-x-auto text-xs">
-                  <div className="flex items-center gap-1 bg-stone-100 p-1 rounded-xl">
+              {/* Controles à direita: Aceite Automático + Filtros de Modalidade */}
+              <div className="flex items-center justify-between sm:justify-end gap-2 overflow-x-auto text-xs">
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={autoAcceptOrders}
+                  onClick={handleToggleAutoAcceptOrders}
+                  title="Quando ativo, novos pedidos são aceitos automaticamente e enviados para Em preparo"
+                  className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-xl border text-xs font-bold transition-all cursor-pointer flex-shrink-0 ${
+                    autoAcceptOrders
+                      ? 'bg-emerald-600 border-emerald-600 text-white shadow-xs'
+                      : 'bg-white border-stone-200 text-stone-700 hover:bg-stone-100'
+                  }`}
+                >
+                  <Zap className={`w-3.5 h-3.5 ${autoAcceptOrders ? 'text-white fill-white' : 'text-stone-400'}`} />
+                  <span>Aceite automático</span>
+                  <span
+                    className={`inline-flex items-center w-7 h-4 rounded-full p-0.5 transition-colors ${
+                      autoAcceptOrders ? 'bg-emerald-800/60 justify-end' : 'bg-stone-200 justify-start'
+                    }`}
+                  >
+                    <span className="w-3 h-3 rounded-full bg-white shadow-2xs" />
+                  </span>
+                </button>
+
+                {/* Subtab 'andamento' Quick Filter and Refresh */}
+                {orderSubTab === 'andamento' && (
+                  <>
+                    <div className="flex items-center gap-1 bg-stone-100 p-1 rounded-xl">
                     <button
                       type="button"
                       onClick={() => setDeliveryFilter('all')}
@@ -1095,8 +1176,9 @@ function AppContent() {
                       </button>
                     )}
                   </div>
-                </div>
-              )}
+                  </>
+                )}
+              </div>
             </div>
 
             {/* Error Message with Retry */}
@@ -1212,10 +1294,17 @@ function AppContent() {
             />
           )
         ) : activeTab === 'pixels' && currentUser ? (
-          <PixelsConversoesView
-            restaurante={restaurante}
-            user={currentUser}
-          />
+          currentPlan === 'basico' ? (
+            <PlanoBloqueadoView
+              tabName="pixels"
+              onNavigateToPlanos={() => setActiveTab('planos')}
+            />
+          ) : (
+            <PixelsConversoesView
+              restaurante={restaurante}
+              user={currentUser}
+            />
+          )
         ) : activeTab === 'planos' ? (
           <PlanosView
             currentPlan={currentPlan}

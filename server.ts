@@ -2215,6 +2215,18 @@ async function checkPixelsEventRateLimit(
   return { allowed: true };
 }
 
+function isRestaurantBasicoPlan(restRow: any): boolean {
+  const rawPlan = restRow?.Planos ?? restRow?.planos;
+  if (!rawPlan) return false;
+  return (
+    String(rawPlan)
+      .trim()
+      .toUpperCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '') === 'BASICO'
+  );
+}
+
 async function authorizeRestaurantAdmin(
   req: express.Request,
   restauranteId: string
@@ -2259,7 +2271,7 @@ async function authorizeRestaurantAdmin(
       .eq('status', 'ativo'),
     dbClient
       .from('restaurantes')
-      .select('id, empresa_id, status')
+      .select('*')
       .eq('id', restauranteId)
       .maybeSingle(),
   ]);
@@ -2280,6 +2292,14 @@ async function authorizeRestaurantAdmin(
 
   if (!hasAccess) {
     return { ok: false, status: 403, error: 'Acesso negado às configurações deste restaurante.' };
+  }
+
+  if (isRestaurantBasicoPlan(restRow)) {
+    return {
+      ok: false,
+      status: 403,
+      error: 'O módulo Pixels e Conversões está disponível exclusivamente no Plano Plus.',
+    };
   }
 
   return {
@@ -2797,11 +2817,11 @@ app.get('/api/public/pixel-config', async (req, res) => {
     if (serviceClient) {
       const { data: rest } = await serviceClient
         .from('restaurantes')
-        .select('id, status')
+        .select('*')
         .eq('id', restauranteId)
         .maybeSingle();
 
-      if (!rest || rest.status !== 'ativo') {
+      if (!rest || rest.status !== 'ativo' || isRestaurantBasicoPlan(rest)) {
         return res.status(200).json({
           success: true,
           config: { ativo: false, pixel_id: null, plataforma: 'meta' },
@@ -2915,7 +2935,7 @@ app.post('/api/pixels/meta/event', async (req, res) => {
     const [{ data: restRow }, { data: pixelRow }] = await Promise.all([
       serviceClient
         .from('restaurantes')
-        .select('id, empresa_id, status')
+        .select('*')
         .eq('id', cleanRestauranteId)
         .maybeSingle(),
       serviceClient
@@ -2928,6 +2948,14 @@ app.post('/api/pixels/meta/event', async (req, res) => {
 
     if (!restRow || restRow.status !== 'ativo') {
       return res.status(404).json({ success: false, error: 'Restaurante inativo ou não encontrado.' });
+    }
+
+    if (isRestaurantBasicoPlan(restRow)) {
+      return res.status(200).json({
+        success: true,
+        skipped: true,
+        reason: 'Recurso exclusivo do Plano Plus.',
+      });
     }
 
     if (!pixelRow || !pixelRow.ativo || !pixelRow.pixel_id || !pixelRow.capi_access_token_encrypted) {
