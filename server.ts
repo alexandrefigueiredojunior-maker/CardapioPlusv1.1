@@ -3269,6 +3269,127 @@ app.post('/api/pixels/meta/event', async (req, res) => {
   }
 });
 
+// 8. POST /api/public/customer-order-numbers: Retorna o número oficial (codigo_pedido / numero_pedido) dos pedidos do cliente autenticado
+app.post('/api/public/customer-order-numbers', async (req, res) => {
+  res.setHeader('Content-Type', 'application/json');
+  res.setHeader('Cache-Control', 'no-store');
+
+  try {
+    const token = extractBearerToken(req.headers.authorization);
+    if (!token) {
+      return res.status(401).json({ success: false, error: 'Autenticação necessária.' });
+    }
+
+    const { restauranteId, orderIds } = req.body || {};
+    const cleanRestauranteId = String(restauranteId || '').trim();
+    if (!cleanRestauranteId || !UUID_REGEX.test(cleanRestauranteId)) {
+      return res.status(400).json({ success: false, error: 'restauranteId inválido.' });
+    }
+
+    const cleanOrderIds = Array.isArray(orderIds)
+      ? Array.from(
+          new Set(
+            orderIds
+              .map((id: any) => String(id || '').trim())
+              .filter((id: string) => UUID_REGEX.test(id))
+          )
+        ).slice(0, 100)
+      : [];
+
+    if (cleanOrderIds.length === 0) {
+      return res.status(200).json({ success: true, codes: {} });
+    }
+
+    const authClient = getBackendSupabase();
+    const { data: authData, error: authErr } = await authClient.auth.getUser(token);
+    if (authErr || !authData?.user?.id) {
+      return res.status(401).json({ success: false, error: 'Sessão inválida ou expirada.' });
+    }
+
+    const serviceClient = getServiceRoleSupabase();
+    if (!serviceClient) {
+      return res.status(200).json({ success: true, codes: {} });
+    }
+
+    const authUser = authData.user;
+    const authEmail = String(authUser.email || '').trim().toLowerCase();
+    let emailPhone = '';
+    const emailMatch = authEmail.match(/^cliente_([0-9a-f]{32})_(\d{10,15})@delivery\.app$/i);
+    if (emailMatch && emailMatch[1].toLowerCase() === cleanRestauranteId.replace(/-/g, '').toLowerCase()) {
+      emailPhone = emailMatch[2];
+    }
+
+    // Buscar clientes vinculados a este usuário autenticado neste restaurante
+    const { data: clienteRows } = await serviceClient
+      .from('clientes')
+      .select('id, telefone')
+      .eq('restaurante_id', cleanRestauranteId)
+      .eq('auth_user_id', authUser.id);
+
+    const allowedClienteIds = new Set<string>();
+    const allowedPhones = new Set<string>();
+    if (emailPhone) allowedPhones.add(emailPhone);
+
+    if (Array.isArray(clienteRows)) {
+      for (const c of clienteRows) {
+        if (c?.id) allowedClienteIds.add(String(c.id));
+        const digits = String(c?.telefone || '').replace(/\D/g, '');
+        if (digits.length >= 10) allowedPhones.add(digits);
+      }
+    }
+
+    if (allowedClienteIds.size === 0 && allowedPhones.size === 0) {
+      return res.status(200).json({ success: true, codes: {} });
+    }
+
+    const { data: pedidoRows, error: pedidosErr } = await serviceClient
+      .from('pedidos')
+      .select('*, clientes ( telefone )')
+      .eq('restaurante_id', cleanRestauranteId)
+      .in('id', cleanOrderIds);
+
+    if (pedidosErr || !Array.isArray(pedidoRows)) {
+      return res.status(200).json({ success: true, codes: {} });
+    }
+
+    const codes: Record<string, string> = {};
+    for (const p of pedidoRows) {
+      const pClienteId = p?.cliente_id ? String(p.cliente_id) : '';
+      const pPhone = String(p?.clientes?.telefone || p?.cliente_telefone || '').replace(/\D/g, '');
+
+      const isOwner =
+        (pClienteId && allowedClienteIds.has(pClienteId)) ||
+        (pPhone && allowedPhones.has(pPhone));
+
+      if (!isOwner) continue;
+
+      const candidates = [
+        p.codigo_pedido,
+        p.numero_pedido,
+        p.numero_sequencial,
+        p.numero,
+        p.codigo,
+      ];
+
+      for (const candidate of candidates) {
+        if (candidate === null || candidate === undefined) continue;
+        const cleaned = String(candidate).replace(/^#+/, '').trim();
+        if (!cleaned || /^-+$/.test(cleaned)) continue;
+        codes[p.id] =
+          /^\d+$/.test(cleaned) && cleaned.length < 4
+            ? `#${cleaned.padStart(4, '0')}`
+            : `#${cleaned}`;
+        break;
+      }
+    }
+
+    return res.status(200).json({ success: true, codes });
+  } catch (err: any) {
+    console.error('[API /api/public/customer-order-numbers Error]:', err);
+    return res.status(200).json({ success: true, codes: {} });
+  }
+});
+
 // Middleware global de tratamento de erros para rotas da API
 app.use('/api', (err: any, req: express.Request, res: express.Response, next: express.NextFunction) => {
   console.error('[API Global Error Handler]:', err);

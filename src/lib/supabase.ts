@@ -1282,6 +1282,11 @@ function formatOrderNumberFromRaw(raw: any): string {
     raw?.numero_pedido,
     raw?.numero_sequencial,
     raw?.orderNumber,
+    raw?.order_number,
+    raw?.order_code,
+    raw?.pedido_numero,
+    raw?.codigo,
+    raw?.numero,
   ];
 
   for (const candidate of candidates) {
@@ -4152,48 +4157,75 @@ export async function fetchCustomerOrders(params: {
     });
 
     if (!rpcErr && Array.isArray(rpcOrders)) {
-      const mapped = rpcOrders.map((p: any) => mapDbOrderToAppOrder(p));
+      let mapped = rpcOrders.map((p: any) => mapDbOrderToAppOrder(p));
 
       // Se algum pedido retornou sem numeração válida (ex: RPC desatualizada ou codigo_pedido nulo),
-      // tenta enriquecer consultando diretamente na tabela pedidos para o cliente autenticado
-      const missingCodeIds = mapped
+      // tenta enriquecer consultando diretamente na tabela pedidos e, se necessário, via API autenticada do backend
+      let missingCodeIds = mapped
         .filter((o) => !o.orderNumber || o.orderNumber === '#----')
         .map((o) => o.id)
         .filter(Boolean);
 
       if (missingCodeIds.length > 0) {
+        const codeById = new Map<string, string>();
+
         try {
-          let { data: codeRows, error: codeErr } = await client
+          const { data: codeRows } = await client
             .from('pedidos')
-            .select('id, codigo_pedido, numero_pedido, numero_sequencial')
+            .select('*')
             .eq('restaurante_id', params.restauranteId)
             .in('id', missingCodeIds);
 
-          if (codeErr) {
-            const retry = await client
-              .from('pedidos')
-              .select('id, codigo_pedido, numero_sequencial')
-              .eq('restaurante_id', params.restauranteId)
-              .in('id', missingCodeIds);
-            codeRows = retry.data;
-          }
-
           if (Array.isArray(codeRows) && codeRows.length > 0) {
-            const codeById = new Map<string, string>();
             for (const row of codeRows) {
               const resolved = formatOrderNumberFromRaw(row);
               if (resolved !== '#----') {
                 codeById.set(row.id, resolved);
               }
             }
-            if (codeById.size > 0) {
-              return mapped.map((o) =>
-                codeById.has(o.id) ? { ...o, orderNumber: codeById.get(o.id)! } : o
-              );
-            }
           }
         } catch {
-          // Ignora caso RLS não permita leitura direta
+          // Ignora caso RLS bloqueie leitura direta
+        }
+
+        // Se ainda restaram pedidos sem numeração oficial, consulta o backend com o JWT do cliente autenticado
+        const stillMissingIds = missingCodeIds.filter((id) => !codeById.has(id));
+        if (stillMissingIds.length > 0) {
+          try {
+            const { data: sessionData } = await client.auth.getSession();
+            const accessToken = sessionData?.session?.access_token;
+            if (accessToken) {
+              const resp = await fetch('/api/public/customer-order-numbers', {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/json',
+                  Authorization: `Bearer ${accessToken}`,
+                },
+                body: JSON.stringify({
+                  restauranteId: params.restauranteId,
+                  orderIds: stillMissingIds,
+                }),
+              });
+              if (resp.ok) {
+                const json = await resp.json().catch(() => ({}));
+                if (json?.success && json.codes && typeof json.codes === 'object') {
+                  for (const [id, code] of Object.entries(json.codes)) {
+                    if (typeof code === 'string' && code.trim() && code !== '#----') {
+                      codeById.set(id, code);
+                    }
+                  }
+                }
+              }
+            }
+          } catch {
+            // Falha silenciosa mantendo os pedidos carregados
+          }
+        }
+
+        if (codeById.size > 0) {
+          mapped = mapped.map((o) =>
+            codeById.has(o.id) ? { ...o, orderNumber: codeById.get(o.id)! } : o
+          );
         }
       }
 
