@@ -3817,11 +3817,21 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
                       label: String(rawStatus).replace(/_/g, ' ').toUpperCase(),
                     };
 
-                    const orderNumberDisplay =
-                      order.orderNumber ||
-                      (order as any).codigo_pedido ||
-                      (order as any).numero_pedido ||
-                      order.id.substring(0, 6);
+                    const rawOrderNumCandidates = [
+                      order.orderNumber,
+                      (order as any).codigo_pedido,
+                      (order as any).numero_pedido,
+                      (order as any).numero_sequencial,
+                    ];
+                    const resolvedOrderCode = rawOrderNumCandidates
+                      .map((v) => (v !== null && v !== undefined ? String(v).replace(/^#+/, '').trim() : ''))
+                      .find((v) => v.length > 0 && !/^-+$/.test(v));
+
+                    const orderNumberDisplay = resolvedOrderCode
+                      ? /^\d+$/.test(resolvedOrderCode) && resolvedOrderCode.length < 4
+                        ? resolvedOrderCode.padStart(4, '0')
+                        : resolvedOrderCode
+                      : order.id.substring(0, 6).toUpperCase();
 
                     const paymentLabel =
                       order.paymentMethod === 'pix'
@@ -7326,7 +7336,11 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
                 {/* Header */}
                 <div className="text-center space-y-1">
                   <span className="text-[11px] font-bold text-orange-600 bg-orange-50 px-3 py-0.5 rounded-full border border-orange-200">
-                    Pedido #{reviewOrderModal.orderNumber.replace('#', '')}
+                    Pedido #{
+                      reviewOrderModal.orderNumber && !/^#*-+$/.test(reviewOrderModal.orderNumber.trim())
+                        ? reviewOrderModal.orderNumber.replace(/^#+/, '')
+                        : reviewOrderModal.id.substring(0, 6).toUpperCase()
+                    }
                   </span>
                   <h3 className="text-lg font-black text-stone-900 pt-1">
                     Como foi sua experiência?

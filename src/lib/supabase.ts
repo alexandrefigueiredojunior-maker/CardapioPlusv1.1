@@ -1235,9 +1235,7 @@ export function mapDbOrderToAppOrder(raw: any): Order {
     };
   });
 
-  const rawCode = raw.codigo_pedido || raw.numero_pedido;
-  const cleanCode = rawCode ? String(rawCode).replace(/^#+/, '').trim() : '';
-  const orderNum = cleanCode ? `#${cleanCode}` : '#----';
+  const orderNum = formatOrderNumberFromRaw(raw);
   const customerName = raw.cliente_nome || raw.clientes?.nome || 'Cliente';
   const customerPhone = raw.cliente_telefone || raw.clientes?.telefone;
   const addressFormatted = formatAddressObjectToString(raw.endereco_entrega || raw.deliveryAddress || raw.endereco_detalhes);
@@ -1276,6 +1274,27 @@ export function mapDbOrderToAppOrder(raw: any): Order {
     cancelledTime: cancelledDate ? cancelledDate.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }) : undefined,
     cancelledTimestamp: cancelledDate ? cancelledDate.getTime() : undefined,
   };
+}
+
+function formatOrderNumberFromRaw(raw: any): string {
+  const candidates = [
+    raw?.codigo_pedido,
+    raw?.numero_pedido,
+    raw?.numero_sequencial,
+    raw?.orderNumber,
+  ];
+
+  for (const candidate of candidates) {
+    if (candidate === null || candidate === undefined) continue;
+    const cleaned = String(candidate).replace(/^#+/, '').trim();
+    if (!cleaned || /^-+$/.test(cleaned)) continue;
+    if (/^\d+$/.test(cleaned) && cleaned.length < 4) {
+      return `#${cleaned.padStart(4, '0')}`;
+    }
+    return `#${cleaned}`;
+  }
+
+  return '#----';
 }
 
 // ============================================================================
@@ -4133,7 +4152,52 @@ export async function fetchCustomerOrders(params: {
     });
 
     if (!rpcErr && Array.isArray(rpcOrders)) {
-      return rpcOrders.map((p: any) => mapDbOrderToAppOrder(p));
+      const mapped = rpcOrders.map((p: any) => mapDbOrderToAppOrder(p));
+
+      // Se algum pedido retornou sem numeração válida (ex: RPC desatualizada ou codigo_pedido nulo),
+      // tenta enriquecer consultando diretamente na tabela pedidos para o cliente autenticado
+      const missingCodeIds = mapped
+        .filter((o) => !o.orderNumber || o.orderNumber === '#----')
+        .map((o) => o.id)
+        .filter(Boolean);
+
+      if (missingCodeIds.length > 0) {
+        try {
+          let { data: codeRows, error: codeErr } = await client
+            .from('pedidos')
+            .select('id, codigo_pedido, numero_pedido, numero_sequencial')
+            .eq('restaurante_id', params.restauranteId)
+            .in('id', missingCodeIds);
+
+          if (codeErr) {
+            const retry = await client
+              .from('pedidos')
+              .select('id, codigo_pedido, numero_sequencial')
+              .eq('restaurante_id', params.restauranteId)
+              .in('id', missingCodeIds);
+            codeRows = retry.data;
+          }
+
+          if (Array.isArray(codeRows) && codeRows.length > 0) {
+            const codeById = new Map<string, string>();
+            for (const row of codeRows) {
+              const resolved = formatOrderNumberFromRaw(row);
+              if (resolved !== '#----') {
+                codeById.set(row.id, resolved);
+              }
+            }
+            if (codeById.size > 0) {
+              return mapped.map((o) =>
+                codeById.has(o.id) ? { ...o, orderNumber: codeById.get(o.id)! } : o
+              );
+            }
+          }
+        } catch {
+          // Ignora caso RLS não permita leitura direta
+        }
+      }
+
+      return mapped;
     }
     if (rpcErr) {
       console.warn('Aviso ao consultar pedidos via RPC:', rpcErr);
