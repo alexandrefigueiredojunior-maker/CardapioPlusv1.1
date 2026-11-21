@@ -624,6 +624,7 @@ export interface MensagemWhatsApp {
   remetente: RemetenteMensagemWhatsApp;
   conteudo: string;
   tipo?: string;
+  midia_url?: string | null;
   created_at: string;
   dapi_message_id?: string | null;
 }
