@@ -815,6 +815,123 @@ app.get('/api/dapi/restaurante-status/:restauranteId', async (req, res) => {
   }
 });
 
+// Busca e armazena a foto de perfil de uma conversa sem alterar as rotas de conexão/status.
+app.post('/api/dapi/conversas/:conversaId/avatar', async (req, res) => {
+  res.setHeader('Content-Type', 'application/json');
+  res.setHeader('Cache-Control', 'no-store');
+
+  const conversaId = String(req.params.conversaId || '').trim();
+  const authHeader = req.headers.authorization;
+  const tokenMatch = typeof authHeader === 'string' ? /^Bearer\s+(.+)$/i.exec(authHeader.trim()) : null;
+  const accessToken = tokenMatch?.[1]?.trim();
+
+  if (!conversaId) {
+    return res.status(400).json({ success: false, error: 'ID da conversa é obrigatório.' });
+  }
+  if (!accessToken) {
+    return res.status(401).json({ success: false, error: 'Autenticação necessária.' });
+  }
+
+  try {
+    // Valida o usuário e consulta os dados respeitando as políticas RLS do Supabase.
+    const authClient = getBackendSupabase();
+    const { data: authData, error: authError } = await authClient.auth.getUser(accessToken);
+    if (authError || !authData?.user?.id) {
+      return res.status(401).json({ success: false, error: 'Sessão inválida ou expirada.' });
+    }
+
+    const supabaseClient = getBackendSupabase(authHeader);
+    const { data: conversa, error: conversaError } = await supabaseClient
+      .from('conversas_whatsapp')
+      .select('id, restaurante_id, telefone_cliente, foto_perfil')
+      .eq('id', conversaId)
+      .maybeSingle();
+
+    if (conversaError) {
+      console.error('[D-API avatar] Erro ao consultar conversa:', conversaError.message);
+      return res.status(500).json({ success: false, error: 'Não foi possível consultar a conversa.' });
+    }
+    if (!conversa) {
+      return res.status(404).json({ success: false, error: 'Conversa não encontrada ou sem permissão de acesso.' });
+    }
+
+    // Se a foto já foi salva, reutiliza o cache do banco e não consulta novamente a D-API.
+    if (conversa.foto_perfil) {
+      return res.status(200).json({ success: true, avatar: conversa.foto_perfil, cached: true });
+    }
+
+    const { data: restaurante, error: restauranteError } = await supabaseClient
+      .from('restaurantes')
+      .select('id, dapi_session_id')
+      .eq('id', conversa.restaurante_id)
+      .maybeSingle();
+
+    if (restauranteError || !restaurante) {
+      return res.status(404).json({ success: false, error: 'Restaurante da conversa não encontrado.' });
+    }
+
+    const sessionId = String(restaurante.dapi_session_id || restaurante.id || '').trim();
+    const dapiApiKey = (process.env.DAPI_API_KEY || '').trim();
+    if (!sessionId || !dapiApiKey) {
+      return res.status(500).json({
+        success: false,
+        error: !sessionId ? 'Sessão D-API não configurada para este restaurante.' : 'DAPI_API_KEY não configurada no servidor.',
+      });
+    }
+
+    const phone = String(conversa.telefone_cliente || '').replace(/\D/g, '');
+    if (!phone) {
+      return res.status(400).json({ success: false, error: 'Telefone do contato não encontrado.' });
+    }
+
+    const dapiUrl = new URL(`https://api.d-api.cloud/api/v1/contacts/${encodeURIComponent(phone)}/avatar`);
+    dapiUrl.searchParams.set('sessionId', sessionId);
+
+    const dapiResponse = await fetch(dapiUrl.toString(), {
+      method: 'GET',
+      headers: {
+        Accept: 'application/json',
+        Authorization: dapiApiKey.startsWith('Bearer ') ? dapiApiKey : `Bearer ${dapiApiKey}`,
+      },
+    });
+
+    const dapiData = await dapiResponse.json().catch(() => null);
+    if (!dapiResponse.ok || dapiData?.success !== true || typeof dapiData?.avatar !== 'string') {
+      console.warn('[D-API avatar] Resposta sem foto ou erro da D-API:', dapiResponse.status);
+      return res.status(dapiResponse.ok ? 404 : 502).json({
+        success: false,
+        error: dapiData?.message || dapiData?.error || 'A D-API não retornou uma foto para este contato.',
+        statusCode: dapiResponse.status,
+      });
+    }
+
+    let avatarUrl: URL;
+    try {
+      avatarUrl = new URL(dapiData.avatar);
+    } catch {
+      return res.status(502).json({ success: false, error: 'A D-API retornou uma URL de foto inválida.' });
+    }
+    if (avatarUrl.protocol !== 'https:' || avatarUrl.hostname !== 'media.d-api.cloud') {
+      return res.status(502).json({ success: false, error: 'A D-API retornou um endereço de foto não permitido.' });
+    }
+
+    const { error: updateError } = await supabaseClient
+      .from('conversas_whatsapp')
+      .update({ foto_perfil: avatarUrl.toString() })
+      .eq('id', conversaId);
+
+    if (updateError) {
+      console.error('[D-API avatar] Erro ao salvar foto no Supabase:', updateError.message);
+      return res.status(500).json({ success: false, error: 'Foto encontrada, mas não foi possível salvá-la no Supabase.' });
+    }
+
+    return res.status(200).json({ success: true, avatar: avatarUrl.toString(), cached: false });
+  } catch (err: any) {
+    console.error('[API /api/dapi/conversas/:conversaId/avatar Error]:', err);
+    return res.status(502).json({ success: false, error: err?.message || 'Falha ao buscar foto de perfil.' });
+  }
+});
+
 // Endpoint dedicado para consultar o Status da Sessão diretamente na D-API
 app.get(['/api/dapi/sessions/:sessionId/status', '/api/dapi/sessions/:sessionId'], async (req, res) => {
   res.setHeader('Content-Type', 'application/json');

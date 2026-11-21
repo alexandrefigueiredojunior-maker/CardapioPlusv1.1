@@ -272,6 +272,9 @@ export const WhatsAppChatView: React.FC<WhatsAppChatViewProps> = ({
   const conversasRef = useRef(conversas);
   conversasRef.current = conversas;
 
+  // Evita consultar repetidamente a foto de perfil da mesma conversa nesta sessão.
+  const avatarRequestsRef = useRef<Set<string>>(new Set());
+
   const scrollToBottom = (smooth = true) => {
     if (messagesEndRef.current) {
       messagesEndRef.current.scrollIntoView({ behavior: smooth ? 'smooth' : 'auto' });
@@ -335,6 +338,62 @@ export const WhatsAppChatView: React.FC<WhatsAppChatViewProps> = ({
   useEffect(() => {
     loadConversas();
   }, [loadConversas]);
+
+  useEffect(() => {
+    if (!restauranteId || conversas.length === 0) return;
+
+    let cancelled = false;
+
+    const carregarFotosPendentes = async () => {
+      const pendentes = conversas.filter((conversa) => {
+        const foto = conversa.foto_perfil || (conversa as any).foto_url || (conversa as any).avatar_url;
+        return !foto && !avatarRequestsRef.current.has(conversa.id);
+      });
+
+      if (pendentes.length === 0) return;
+
+      const { data: sessionData } = await supabase.auth.getSession();
+      const accessToken = sessionData.session?.access_token;
+      if (!accessToken || cancelled) return;
+
+      for (const conversa of pendentes) {
+        if (cancelled) break;
+        avatarRequestsRef.current.add(conversa.id);
+
+        try {
+          const response = await fetch(`/api/dapi/conversas/${encodeURIComponent(conversa.id)}/avatar`, {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${accessToken}`,
+              Accept: 'application/json',
+            },
+          });
+          const result = await response.json().catch(() => null);
+
+          if (response.ok && result?.success && typeof result.avatar === 'string') {
+            setConversas((prev) =>
+              prev.map((item) =>
+                item.id === conversa.id ? { ...item, foto_perfil: result.avatar } : item
+              )
+            );
+          } else if (response.status >= 500) {
+            // Permite nova tentativa em uma próxima atualização da lista se houver falha temporária.
+            avatarRequestsRef.current.delete(conversa.id);
+            console.warn('[WhatsAppChatView] Não foi possível carregar a foto:', result?.error);
+          }
+        } catch (error) {
+          avatarRequestsRef.current.delete(conversa.id);
+          console.warn('[WhatsAppChatView] Falha ao consultar foto do contato:', error);
+        }
+      }
+    };
+
+    carregarFotosPendentes();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [conversas, restauranteId]);
 
   /**
    * 2. Supabase Realtime para a tabela `conversas_whatsapp`
