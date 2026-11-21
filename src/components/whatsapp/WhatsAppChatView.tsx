@@ -1372,7 +1372,47 @@ export const WhatsAppChatView: React.FC<WhatsAppChatViewProps> = ({
                             )}
 
                             {/* Conteúdo da Mensagem com suporte a quebras de linha */}
-                            <div className="whitespace-pre-wrap break-words">{msg.conteudo}</div>
+                            {(() => {
+  const tipo = (msg.tipo || '').toLowerCase();
+
+  if ((tipo === 'imagem' || tipo === 'image') && msg.midia_url) {
+    return (
+      <div>
+        <img
+          src={msg.midia_url}
+          alt="Imagem recebida"
+          className="max-w-full max-h-[320px] rounded-md object-contain cursor-pointer"
+          loading="lazy"
+          onClick={() =>
+            window.open(msg.midia_url!, '_blank', 'noopener,noreferrer')
+          }
+        />
+
+        {msg.conteudo &&
+          !/^(imagem|image)$/i.test(msg.conteudo.trim()) && (
+            <div className="mt-1 whitespace-pre-wrap break-words">
+              {msg.conteudo}
+            </div>
+          )}
+      </div>
+    );
+  }
+
+  if ((tipo === 'audio' || tipo === 'áudio') && msg.midia_url) {
+    return (
+      <audio controls preload="metadata" className="max-w-full">
+        <source src={msg.midia_url} type="audio/ogg" />
+        Seu navegador não suporta áudio.
+      </audio>
+    );
+  }
+
+  return (
+    <div className="whitespace-pre-wrap break-words">
+      {msg.conteudo}
+    </div>
+  );
+})()}
 
                             {/* Horário e Indicadores de Entrega no canto inferior direito */}
                             <div className="flex items-center justify-end gap-1 text-[11px] text-[#667781] mt-0.5 select-none float-right ml-3">
