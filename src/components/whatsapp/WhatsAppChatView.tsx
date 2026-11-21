@@ -45,9 +45,15 @@ const WHATSAPP_WALLPAPER_SVG = `url("data:image/svg+xml;utf8,<svg xmlns='http://
 
 interface WhatsAppChatViewProps {
   user: RestaurantUser;
+  requestedConversaId?: string | null;
+  onRequestedConversaHandled?: () => void;
 }
 
-export const WhatsAppChatView: React.FC<WhatsAppChatViewProps> = ({ user }) => {
+export const WhatsAppChatView: React.FC<WhatsAppChatViewProps> = ({
+  user,
+  requestedConversaId,
+  onRequestedConversaHandled,
+}) => {
   const { restaurante, updateRestaurante } = useRestaurant();
   const restauranteId = restaurante?.id || user.restauranteId;
   const restauranteRef = useRef(restaurante);
@@ -291,6 +297,12 @@ export const WhatsAppChatView: React.FC<WhatsAppChatViewProps> = ({ user }) => {
     // Persiste no banco Supabase exclusivamente para o ID desta conversa
     marcarConversaComoLida(conversaId);
   }, []);
+
+  useEffect(() => {
+    if (!requestedConversaId) return;
+    handleSelectConversa(requestedConversaId);
+    onRequestedConversaHandled?.();
+  }, [requestedConversaId, handleSelectConversa, onRequestedConversaHandled]);
 
   /**
    * 1. Carga inicial das conversas do restaurante autenticado

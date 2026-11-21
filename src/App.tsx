@@ -1,5 +1,5 @@
 import React, { useState, useMemo, useEffect, useCallback, useRef } from 'react';
-import { ActiveTab, Order, OrderStatus, OrderSubTab, RestaurantUser, HorarioFuncionamento, PlanoAssinatura, normalizePlano } from './types';
+import { ActiveTab, Order, OrderStatus, OrderSubTab, RestaurantUser, HorarioFuncionamento, PlanoAssinatura, ConversaWhatsApp, MensagemWhatsApp, normalizePlano } from './types';
 import { LoginScreen } from './components/LoginScreen';
 import { LandingPageView } from './components/landing/LandingPageView';
 import { Sidebar } from './components/Sidebar';
@@ -22,6 +22,12 @@ import { AvaliacoesView } from './components/avaliacoes/AvaliacoesView';
 import { PublicCardapioView } from './components/public/PublicCardapioView';
 import { JuninhoView } from './components/juninho/JuninhoView';
 import { PixelsConversoesView } from './components/pixels/PixelsConversoesView';
+import {
+  RealtimeOverlayNotifications,
+  OverlayNotificationItem,
+  OrderOverlayNotification,
+  WhatsAppOverlayNotification,
+} from './components/common/RealtimeOverlayNotifications';
 import { RestaurantProvider, useRestaurant } from './context/RestaurantContext';
 import {
   Bike,
@@ -54,6 +60,7 @@ import { calcularStatusLoja } from './utils/horariosUtils';
 import { orderSoundManager, isPendingAcceptance } from './utils/sound';
 import { PrinterProvider, usePrinter } from './context/PrinterContext';
 import { playPrinterBeep } from './utils/printer';
+import { fetchConversasWhatsApp, whatsAppSoundManager } from './services/whatsappChat';
 
 declare global {
   interface Window {
@@ -275,6 +282,62 @@ function AppContent() {
       return next;
     });
   }, [currentUser?.restauranteId, restaurante?.id]);
+
+  // Notificações flutuantes que sobrepõem a tela (Novos Pedidos + Novas Mensagens WhatsApp)
+  const [overlayNotifications, setOverlayNotifications] = useState<OverlayNotificationItem[]>([]);
+  const [requestedWhatsappConversaId, setRequestedWhatsappConversaId] = useState<string | null>(null);
+  const overlayTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
+  const seenOverlayOrderIdsRef = useRef<Set<string>>(new Set());
+  const seenOverlayWhatsappMsgIdsRef = useRef<Set<string>>(new Set());
+  const whatsappConversasCacheRef = useRef<Map<string, ConversaWhatsApp>>(new Map());
+  const autoAcceptOrdersRef = useRef(autoAcceptOrders);
+  autoAcceptOrdersRef.current = autoAcceptOrders;
+
+  const dismissOverlayNotification = useCallback((id: string) => {
+    const existingTimer = overlayTimersRef.current.get(id);
+    if (existingTimer) {
+      clearTimeout(existingTimer);
+      overlayTimersRef.current.delete(id);
+    }
+    setOverlayNotifications((prev) => prev.filter((item) => item.id !== id));
+  }, []);
+
+  const pushOverlayNotification = useCallback(
+    (item: OverlayNotificationItem, durationMs = 20000) => {
+      setOverlayNotifications((prev) => {
+        const filtered = prev.filter((existing) => existing.id !== item.id);
+        const next = [item, ...filtered];
+        if (next.length > 4) {
+          const removed = next.slice(4);
+          removed.forEach((r) => {
+            const t = overlayTimersRef.current.get(r.id);
+            if (t) {
+              clearTimeout(t);
+              overlayTimersRef.current.delete(r.id);
+            }
+          });
+          return next.slice(0, 4);
+        }
+        return next;
+      });
+
+      const oldTimer = overlayTimersRef.current.get(item.id);
+      if (oldTimer) clearTimeout(oldTimer);
+      const timer = setTimeout(() => {
+        overlayTimersRef.current.delete(item.id);
+        setOverlayNotifications((prev) => prev.filter((n) => n.id !== item.id));
+      }, durationMs);
+      overlayTimersRef.current.set(item.id, timer);
+    },
+    []
+  );
+
+  useEffect(() => {
+    return () => {
+      overlayTimersRef.current.forEach((t) => clearTimeout(t));
+      overlayTimersRef.current.clear();
+    };
+  }, []);
 
   // Modals State
   const [selectedOrder, setSelectedOrder] = useState<Order | null>(null);
@@ -500,6 +563,64 @@ function AppContent() {
               if (isPendingAcceptance(rawStatus)) {
                 orderSoundManager.addPendingOrder(orderId);
               }
+
+              if (!seenOverlayOrderIdsRef.current.has(orderId)) {
+                seenOverlayOrderIdsRef.current.add(orderId);
+
+                const rawCode = newRow?.codigo_pedido || newRow?.numero_pedido || newRow?.numero_sequencial;
+                const cleanedCode = rawCode ? String(rawCode).replace(/^#+/, '').trim() : '';
+                const formattedNumber = cleanedCode
+                  ? /^\d+$/.test(cleanedCode) && cleanedCode.length < 4
+                    ? `#${cleanedCode.padStart(4, '0')}`
+                    : `#${cleanedCode}`
+                  : `#${String(orderId).substring(0, 6).toUpperCase()}`;
+
+                const notifId = `order-${orderId}`;
+                const deliveryType = (newRow?.tipo_entrega || 'delivery') as 'delivery' | 'retirada' | 'mesa';
+                const createdLabel = new Date(newRow?.created_at || Date.now()).toLocaleTimeString('pt-BR', {
+                  hour: '2-digit',
+                  minute: '2-digit',
+                });
+
+                pushOverlayNotification(
+                  {
+                    id: notifId,
+                    kind: 'order',
+                    orderId,
+                    orderNumber: formattedNumber,
+                    customerName: newRow?.cliente_nome || 'Novo pedido recebido',
+                    deliveryType,
+                    tableNumber: newRow?.mesa_numero || undefined,
+                    totalValue: Number(newRow?.valor_total || 0),
+                    createdAtLabel: createdLabel,
+                    canAccept: isPendingAcceptance(rawStatus) && !autoAcceptOrdersRef.current,
+                  },
+                  25000
+                );
+
+                // Se cliente_nome não veio direto na linha de pedidos, busca na tabela clientes para enriquecer o alerta
+                if (!newRow?.cliente_nome && newRow?.cliente_id && supabase) {
+                  Promise.resolve(
+                    supabase
+                      .from('clientes')
+                      .select('nome')
+                      .eq('id', newRow.cliente_id)
+                      .maybeSingle()
+                  )
+                    .then(({ data: cli }) => {
+                      if (cli?.nome) {
+                        setOverlayNotifications((prev) =>
+                          prev.map((item) =>
+                            item.id === notifId && item.kind === 'order'
+                              ? { ...item, customerName: cli.nome }
+                              : item
+                          )
+                        );
+                      }
+                    })
+                    .catch(() => {});
+                }
+              }
             }
           } else if (eventType === 'UPDATE') {
             const orderId = newRow?.id;
@@ -526,7 +647,127 @@ function AppContent() {
       orderSoundManager.clear();
       supabase.removeChannel(channel);
     };
-  }, [currentUser?.restauranteId, loadRestaurantOrders]);
+  }, [currentUser?.restauranteId, loadRestaurantOrders, pushOverlayNotification]);
+
+  // 2B. Inscrição Realtime global para novas mensagens no WhatsApp (independentemente da aba aberta)
+  useEffect(() => {
+    if (!isSupabaseConfigured || !currentUser?.restauranteId || currentPlan === 'basico' || !supabase) {
+      whatsappConversasCacheRef.current.clear();
+      return;
+    }
+
+    const restId = currentUser.restauranteId;
+    let isCancelled = false;
+
+    // Pré-carrega mapa de conversas do restaurante para identificar o remetente instantaneamente
+    fetchConversasWhatsApp(restId)
+      .then((list) => {
+        if (isCancelled) return;
+        const map = new Map<string, ConversaWhatsApp>();
+        list.forEach((c) => map.set(c.id, c));
+        whatsappConversasCacheRef.current = map;
+      })
+      .catch(() => {});
+
+    const convChannel = supabase
+      .channel(`global-conversas-wa-${restId}`)
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'conversas_whatsapp',
+          filter: `restaurante_id=eq.${restId}`,
+        },
+        (payload: any) => {
+          if (payload.eventType === 'INSERT' || payload.eventType === 'UPDATE') {
+            const conv = payload.new as ConversaWhatsApp;
+            if (conv?.id) {
+              whatsappConversasCacheRef.current.set(conv.id, conv);
+            }
+          } else if (payload.eventType === 'DELETE') {
+            const oldConv = payload.old as { id?: string };
+            if (oldConv?.id) {
+              whatsappConversasCacheRef.current.delete(oldConv.id);
+            }
+          }
+        }
+      )
+      .subscribe();
+
+    const msgChannel = supabase
+      .channel(`global-mensagens-wa-${restId}`)
+      .on(
+        'postgres_changes',
+        {
+          event: 'INSERT',
+          schema: 'public',
+          table: 'mensagens_whatsapp',
+        },
+        async (payload: any) => {
+          const novaMsg = payload.new as MensagemWhatsApp;
+          if (!novaMsg || !novaMsg.id || !novaMsg.conversa_id) return;
+          if (novaMsg.remetente !== 'cliente') return;
+          if (seenOverlayWhatsappMsgIdsRef.current.has(novaMsg.id)) return;
+
+          // Verifica se a conversa pertence a este restaurante
+          let conv = whatsappConversasCacheRef.current.get(novaMsg.conversa_id);
+          if (!conv && supabase) {
+            try {
+              const { data: fetchedConv } = await supabase
+                .from('conversas_whatsapp')
+                .select('*')
+                .eq('id', novaMsg.conversa_id)
+                .eq('restaurante_id', restId)
+                .maybeSingle();
+              if (fetchedConv) {
+                conv = fetchedConv as ConversaWhatsApp;
+                whatsappConversasCacheRef.current.set(conv.id, conv);
+              }
+            } catch {
+              // Ignora erro
+            }
+          }
+
+          if (!conv || conv.restaurante_id !== restId) return;
+
+          seenOverlayWhatsappMsgIdsRef.current.add(novaMsg.id);
+          if (seenOverlayWhatsappMsgIdsRef.current.size > 300) {
+            const oldest = seenOverlayWhatsappMsgIdsRef.current.values().next().value;
+            if (oldest) seenOverlayWhatsappMsgIdsRef.current.delete(oldest);
+          }
+
+          // Reproduz som (deduplicado por ID internamente pelo whatsAppSoundManager)
+          whatsAppSoundManager.playIncomingMessageSound(novaMsg.id);
+
+          const createdLabel = new Date(novaMsg.created_at || Date.now()).toLocaleTimeString('pt-BR', {
+            hour: '2-digit',
+            minute: '2-digit',
+          });
+
+          pushOverlayNotification(
+            {
+              id: `wa-${novaMsg.id}`,
+              kind: 'whatsapp',
+              conversaId: conv.id,
+              messageId: novaMsg.id,
+              senderName: conv.nome_cliente || conv.telefone_cliente || 'Cliente WhatsApp',
+              senderPhone: conv.telefone_cliente || '',
+              messagePreview: novaMsg.conteudo || 'Nova mensagem recebida',
+              createdAtLabel: createdLabel,
+            },
+            14000
+          );
+        }
+      )
+      .subscribe();
+
+    return () => {
+      isCancelled = true;
+      supabase.removeChannel(convChannel);
+      supabase.removeChannel(msgChannel);
+    };
+  }, [currentUser?.restauranteId, currentPlan, pushOverlayNotification]);
 
   // Recarrega pedidos automaticamente ao voltar para a aba ou alternar de aplicativo,
   // mas SOMENTE quando o usuário estiver na aba "Pedidos" (activeTab === 'pedidos').
@@ -1279,7 +1520,11 @@ function AppContent() {
               onNavigateToPlanos={() => setActiveTab('planos')}
             />
           ) : (
-            <WhatsAppChatView user={currentUser} />
+            <WhatsAppChatView
+              user={currentUser}
+              requestedConversaId={requestedWhatsappConversaId}
+              onRequestedConversaHandled={() => setRequestedWhatsappConversaId(null)}
+            />
           )
         ) : activeTab === 'juninho' && currentUser ? (
           currentPlan === 'basico' ? (
@@ -1405,6 +1650,32 @@ function AppContent() {
         nextOrderNumber={nextOrderNumber}
         restauranteId={currentUser?.restauranteId || restaurante?.id}
         empresaId={currentUser?.empresaId || restaurante?.empresa_id}
+      />
+
+      {/* Notificações que sobrepõem a tela (Novos Pedidos e WhatsApp) */}
+      <RealtimeOverlayNotifications
+        notifications={overlayNotifications}
+        onDismiss={dismissOverlayNotification}
+        onViewOrder={(notif: OrderOverlayNotification) => {
+          dismissOverlayNotification(notif.id);
+          setActiveTab('pedidos');
+          setOrderSubTab('andamento');
+          const found = orders.find((o) => o.id === notif.orderId);
+          if (found) {
+            setSelectedOrder(found);
+          }
+        }}
+        onAcceptOrder={(notif: OrderOverlayNotification) => {
+          dismissOverlayNotification(notif.id);
+          setActiveTab('pedidos');
+          setOrderSubTab('andamento');
+          void handleAdvanceStatus(notif.orderId, 'em_preparo');
+        }}
+        onOpenWhatsAppConversa={(notif: WhatsAppOverlayNotification) => {
+          dismissOverlayNotification(notif.id);
+          setRequestedWhatsappConversaId(notif.conversaId);
+          setActiveTab('whatsapp');
+        }}
       />
     </div>
   );
