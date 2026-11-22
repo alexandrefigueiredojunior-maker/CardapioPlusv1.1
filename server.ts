@@ -2130,6 +2130,69 @@ app.put('/api/admin/avaliacoes-config', async (req, res) => {
 });
 
 // ==============================================================================
+// INTEGRAÇÃO DELIVERYPLUS: troca do código de autorização por credencial por restaurante.
+app.post('/api/integracoes/deliveryplus/exchange', async (req, res) => {
+  res.setHeader('Content-Type', 'application/json');
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    const restauranteId = String(req.body?.restaurante_id || '').trim();
+    const code = String(req.body?.code || '').trim();
+    if (!code || code.length < 20) {
+      return res.status(400).json({ success: false, error: 'Código de autorização inválido.' });
+    }
+
+    const auth = await authorizeRestaurantAdmin(req, restauranteId, false);
+    if (!auth.ok) {
+      return res.status(auth.status || 403).json({ success: false, error: auth.error || 'Acesso negado.' });
+    }
+
+    const clientSecret = (process.env.DELIVERYPLUS_CLIENT_SECRET || '').trim();
+    if (!clientSecret) {
+      return res.status(503).json({ success: false, error: 'Integração ainda não configurada no servidor.' });
+    }
+
+    const response = await fetch('https://delivery-plus.iota.vercel.app/functions/v1/menujunior-connect', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-integration-secret': clientSecret,
+      },
+      body: JSON.stringify({ action: 'exchange', code }),
+    });
+    const payload: any = await response.json().catch(() => ({}));
+    if (!response.ok || payload?.success !== true || !payload?.access_token || !payload?.webhook_url) {
+      console.error('[DeliveryPlus OAuth] Falha na troca do código:', response.status, payload?.error);
+      return res.status(502).json({ success: false, error: payload?.error || 'Não foi possível concluir a conexão.' });
+    }
+
+    const serviceDb = getServiceRoleSupabase();
+    if (!serviceDb) {
+      return res.status(503).json({ success: false, error: 'Banco de dados indisponível para concluir a conexão.' });
+    }
+
+    const encryptedToken = encryptPixelSecret(String(payload.access_token));
+    const { error: saveError } = await serviceDb.from('integracoes_deliveryplus').upsert({
+      restaurante_id: restauranteId,
+      webhook_url: String(payload.webhook_url),
+      access_token_encrypted: encryptedToken,
+      access_token_last4: String(payload.access_token).slice(-4),
+      ativo: true,
+      conectado_em: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    }, { onConflict: 'restaurante_id' });
+
+    if (saveError) {
+      console.error('[DeliveryPlus OAuth] Falha ao salvar credencial:', saveError.message);
+      return res.status(500).json({ success: false, error: 'Autorizado, mas não foi possível salvar a conexão.' });
+    }
+
+    return res.status(200).json({ success: true, message: 'DeliveryPlus conectado com sucesso.' });
+  } catch (error: any) {
+    console.error('[DeliveryPlus OAuth] Erro:', error);
+    return res.status(500).json({ success: false, error: 'Falha ao conectar ao DeliveryPlus.' });
+  }
+});
+
 // INTEGRAÇÃO DELIVERYPLUS: eventos autenticados por restaurante
 // ==============================================================================
 app.post('/api/integracoes/deliveryplus/event', async (req, res) => {
