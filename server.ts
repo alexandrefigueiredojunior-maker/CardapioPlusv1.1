@@ -2130,6 +2130,136 @@ app.put('/api/admin/avaliacoes-config', async (req, res) => {
 });
 
 // ==============================================================================
+// INTEGRAÇÃO DELIVERYPLUS: eventos autenticados por restaurante
+// ==============================================================================
+app.post('/api/integracoes/deliveryplus/event', async (req, res) => {
+  res.setHeader('Content-Type', 'application/json');
+  res.setHeader('Cache-Control', 'no-store');
+
+  try {
+    const restauranteId = String(req.body?.restaurante_id || '').trim();
+    const orderId = String(req.body?.order_id || '').trim();
+    const eventType = String(req.body?.event || '').trim();
+    const eventToStatus: Record<string, string> = {
+      'order.preparing': 'em_preparo',
+      'order.ready': 'pronto',
+      'order.cancelled': 'cancelado',
+    };
+
+    if (!orderId || !eventToStatus[eventType]) {
+      return res.status(400).json({ success: false, error: 'Pedido ou evento inválido.' });
+    }
+
+    const auth = await authorizeRestaurantAdmin(req, restauranteId);
+    if (!auth.ok) {
+      return res.status(auth.status || 403).json({ success: false, error: auth.error || 'Acesso negado.' });
+    }
+
+    const serviceDb = getServiceRoleSupabase();
+    if (!serviceDb) {
+      return res.status(503).json({ success: false, error: 'Integração temporariamente indisponível.' });
+    }
+
+    const { data: order, error: orderError } = await serviceDb
+      .from('pedidos')
+      .select('id, empresa_id, restaurante_id, codigo_pedido, tipo_entrega, status, cliente_id, cliente_nome, cliente_telefone, endereco_entrega, forma_pagamento, observacao, valor_total')
+      .eq('id', orderId)
+      .eq('restaurante_id', restauranteId)
+      .maybeSingle();
+
+    if (orderError || !order) {
+      return res.status(404).json({ success: false, error: 'Pedido não encontrado neste restaurante.' });
+    }
+
+    if (order.status !== eventToStatus[eventType]) {
+      return res.status(409).json({
+        success: false,
+        ignored: true,
+        error: 'O status atual do pedido não corresponde ao evento solicitado.',
+      });
+    }
+
+    if (order.tipo_entrega !== 'delivery') {
+      return res.status(200).json({ success: true, ignored: true, reason: 'Pedido não é delivery.' });
+    }
+
+    const [{ data: integration, error: integrationError }, { data: customer }] = await Promise.all([
+      serviceDb.from('integracoes_deliveryplus')
+        .select('id, webhook_url, access_token_encrypted, ativo')
+        .eq('restaurante_id', restauranteId)
+        .eq('ativo', true)
+        .maybeSingle(),
+      order.cliente_id
+        ? serviceDb.from('clientes').select('nome, telefone').eq('id', order.cliente_id).maybeSingle()
+        : Promise.resolve({ data: null }),
+    ]);
+
+    if (integrationError) {
+      console.error('[DeliveryPlus] Falha ao consultar integração:', integrationError.message);
+      return res.status(500).json({ success: false, error: 'Não foi possível consultar a integração.' });
+    }
+    if (!integration) {
+      return res.status(200).json({ success: true, ignored: true, reason: 'DeliveryPlus não conectado.' });
+    }
+
+    let accessToken = '';
+    try {
+      accessToken = decryptPixelSecret(String(integration.access_token_encrypted || ''));
+    } catch (error: any) {
+      console.error('[DeliveryPlus] Falha ao descriptografar credencial:', error?.message);
+      return res.status(503).json({ success: false, error: 'Credencial da integração indisponível.' });
+    }
+    if (!accessToken || !String(integration.webhook_url || '').startsWith('https://')) {
+      return res.status(503).json({ success: false, error: 'Integração sem credenciais válidas.' });
+    }
+
+    const { data: items, error: itemsError } = await serviceDb
+      .from('pedido_itens')
+      .select('id, nome_produto, quantidade, preco_unitario, valor_total, observacao')
+      .eq('pedido_id', orderId);
+    if (itemsError) {
+      return res.status(500).json({ success: false, error: 'Não foi possível carregar os itens do pedido.' });
+    }
+
+    const eventOrder = {
+      tipo_entrega: order.tipo_entrega,
+      codigo_pedido: order.codigo_pedido || order.id,
+      cliente_nome: order.cliente_nome || customer?.nome || 'Cliente',
+      cliente_telefone: order.cliente_telefone || customer?.telefone || null,
+      endereco_entrega: order.endereco_entrega || '',
+      forma_pagamento: order.forma_pagamento || null,
+      observacao: order.observacao || null,
+      valor_total: Number(order.valor_total || 0),
+      itens: items || [],
+    };
+
+    const response = await fetch(String(integration.webhook_url), {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${accessToken}`,
+      },
+      body: JSON.stringify({ order_id: order.id, event: eventType, order: eventOrder }),
+    });
+    const responseBody: any = await response.json().catch(() => ({}));
+
+    if (!response.ok || responseBody?.success !== true) {
+      console.error('[DeliveryPlus] Webhook rejeitou evento:', response.status, responseBody);
+      return res.status(502).json({ success: false, error: 'DeliveryPlus não confirmou o recebimento do evento.' });
+    }
+
+    await serviceDb.from('integracoes_deliveryplus')
+      .update({ ultimo_envio_em: new Date().toISOString(), updated_at: new Date().toISOString() })
+      .eq('id', integration.id);
+
+    return res.status(200).json({ success: true, deliveryplus: responseBody });
+  } catch (error: any) {
+    console.error('[API DeliveryPlus event] Erro:', error);
+    return res.status(500).json({ success: false, error: 'Falha ao enviar evento ao DeliveryPlus.' });
+  }
+});
+
+// ==============================================================================
 // MÓDULO PIXELS E CONVERSÕES (META PIXEL + CONVERSIONS API / CAPI)
 // ==============================================================================
 
