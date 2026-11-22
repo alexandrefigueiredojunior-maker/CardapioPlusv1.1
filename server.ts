@@ -2151,7 +2151,11 @@ app.post('/api/integracoes/deliveryplus/exchange', async (req, res) => {
       return res.status(503).json({ success: false, error: 'Integração ainda não configurada no servidor.' });
     }
 
-    const response = await fetch('https://delivery-plus.iota.vercel.app/functions/v1/menujunior-connect', {
+    const connectUrl = (process.env.DELIVERYPLUS_CONNECT_URL || '').trim();
+    if (!connectUrl.startsWith('https://')) {
+      return res.status(503).json({ success: false, error: 'URL da autorização do DeliveryPlus não configurada.' });
+    }
+    const response = await fetch(connectUrl, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
