@@ -613,6 +613,39 @@ export async function updateDbOrderStatus(
     console.error('Erro ao atualizar status do pedido:', error);
     throw error;
   }
+
+  // A integração é assíncrona e nunca deve impedir a operação normal do MenuJunior.
+  const deliveryPlusEvents: Record<string, string> = {
+    em_preparo: 'order.preparing',
+    pronto: 'order.ready',
+    cancelado: 'order.cancelled',
+  };
+  const integrationEvent = deliveryPlusEvents[newStatus];
+  if (integrationEvent && typeof window !== 'undefined') {
+    try {
+      const { data: sessionData } = await supabase.auth.getSession();
+      const accessToken = sessionData?.session?.access_token;
+      if (accessToken) {
+        const eventResponse = await fetch('/api/integracoes/deliveryplus/event', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${accessToken}`,
+          },
+          body: JSON.stringify({
+            restaurante_id: (await supabase.from('pedidos').select('restaurante_id').eq('id', orderId).maybeSingle()).data?.restaurante_id,
+            order_id: orderId,
+            event: integrationEvent,
+          }),
+        });
+        if (!eventResponse.ok) {
+          console.warn('[DeliveryPlus] Não foi possível sincronizar o evento:', eventResponse.status);
+        }
+      }
+    } catch (integrationError) {
+      console.warn('[DeliveryPlus] Falha de sincronização; status local foi salvo:', integrationError);
+    }
+  }
 }
 
 export async function cancelDbOrder(
