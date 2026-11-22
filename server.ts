@@ -2150,7 +2150,7 @@ app.post('/api/integracoes/deliveryplus/event', async (req, res) => {
       return res.status(400).json({ success: false, error: 'Pedido ou evento inválido.' });
     }
 
-    const auth = await authorizeRestaurantAdmin(req, restauranteId);
+    const auth = await authorizeRestaurantAdmin(req, restauranteId, false);
     if (!auth.ok) {
       return res.status(auth.status || 403).json({ success: false, error: auth.error || 'Acesso negado.' });
     }
@@ -2476,7 +2476,8 @@ function isRestaurantBasicoPlan(restRow: any): boolean {
 
 async function authorizeRestaurantAdmin(
   req: express.Request,
-  restauranteId: string
+  restauranteId: string,
+  requirePlusPlan = true
 ): Promise<{
   ok: boolean;
   userId?: string;
@@ -2541,7 +2542,7 @@ async function authorizeRestaurantAdmin(
     return { ok: false, status: 403, error: 'Acesso negado às configurações deste restaurante.' };
   }
 
-  if (isRestaurantBasicoPlan(restRow)) {
+  if (requirePlusPlan && isRestaurantBasicoPlan(restRow)) {
     return {
       ok: false,
       status: 403,
