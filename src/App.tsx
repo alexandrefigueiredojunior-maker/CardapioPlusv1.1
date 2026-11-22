@@ -107,6 +107,8 @@ function AppContent() {
     updateRestaurante,
     refreshSession,
   } = useRestaurant();
+  const [deliveryPlusConnecting, setDeliveryPlusConnecting] = useState(false);
+  const [deliveryPlusResult, setDeliveryPlusResult] = useState<{ ok: boolean; message: string } | null>(null);
 
   // Detecção de Rota / Slug Público na URL
   const [publicSlug, setPublicSlug] = useState<string | null>(getPublicSlugFromUrl);
@@ -1157,8 +1159,6 @@ function AppContent() {
 
   const deliveryPlusCode = new URLSearchParams(window.location.search).get('code') || '';
   const isDeliveryPlusAuthorization = window.location.pathname === '/integracao-deliveryplus';
-  const [deliveryPlusConnecting, setDeliveryPlusConnecting] = useState(false);
-  const [deliveryPlusResult, setDeliveryPlusResult] = useState<{ ok: boolean; message: string } | null>(null);
 
   if (isDeliveryPlusAuthorization) {
     const authorizeDeliveryPlus = async () => {
