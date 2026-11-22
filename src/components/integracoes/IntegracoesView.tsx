@@ -5,6 +5,7 @@ import {
   Clock3,
   ExternalLink,
   PlugZap,
+  Power,
   RefreshCw,
   ShieldCheck,
 } from 'lucide-react';
@@ -41,6 +42,7 @@ export const IntegracoesView: React.FC<IntegracoesViewProps> = ({
   const [status, setStatus] = useState<DeliveryPlusStatus | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [disconnecting, setDisconnecting] = useState(false);
 
   const loadStatus = useCallback(async () => {
     if (!restauranteId) {
@@ -94,6 +96,48 @@ export const IntegracoesView: React.FC<IntegracoesViewProps> = ({
       setLoading(false);
     }
   }, [restauranteId]);
+
+  const disconnect = useCallback(async () => {
+    if (!restauranteId || !supabase) {
+      setError('Não foi possível identificar o restaurante desta sessão.');
+      return;
+    }
+
+    const confirmed = window.confirm(
+      'Desconectar o DeliveryPlus? Os novos pedidos deixarão de ser enviados para o painel de entregas.'
+    );
+    if (!confirmed) return;
+
+    setDisconnecting(true);
+    setError(null);
+    try {
+      const { data: sessionData, error: sessionError } = await supabase.auth.getSession();
+      if (sessionError) throw sessionError;
+      const accessToken = sessionData.session?.access_token;
+      if (!accessToken) throw new Error('Sua sessão expirou. Entre novamente no MenuJunior.');
+
+      const response = await fetch('/api/integracoes/deliveryplus/disconnect', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${accessToken}`,
+        },
+        body: JSON.stringify({ restauranteId }),
+        cache: 'no-store',
+      });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok || payload?.success !== true || payload?.disconnected !== true) {
+        throw new Error(payload?.error || 'Não foi possível desconectar a integração.');
+      }
+
+      await loadStatus();
+    } catch (err: any) {
+      console.error('[Integrações] Falha ao desconectar DeliveryPlus:', err);
+      setError(err?.message || 'Falha ao desconectar a integração.');
+    } finally {
+      setDisconnecting(false);
+    }
+  }, [restauranteId, loadStatus]);
 
   useEffect(() => {
     void loadStatus();
@@ -212,14 +256,27 @@ export const IntegracoesView: React.FC<IntegracoesViewProps> = ({
               <p className="text-xs leading-relaxed text-stone-400">
                 A autorização é feita pelo administrador do restaurante no DeliveryPlus. As credenciais permanecem protegidas no servidor.
               </p>
-              <a
+              <div className="flex flex-col gap-2 sm:flex-row">
+                {connected && (
+                  <button
+                    type="button"
+                    onClick={() => void disconnect()}
+                    disabled={disconnecting || loading}
+                    className="inline-flex h-11 items-center justify-center gap-2 rounded-xl border border-red-200 bg-white px-4 text-sm font-bold text-red-700 transition hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    <Power className={`h-4 w-4 ${disconnecting ? 'animate-pulse' : ''}`} />
+                    {disconnecting ? 'Desconectando...' : 'Desconectar'}
+                  </button>
+                )}
+                <a
                 href="https://delivery-plus-iota.vercel.app/app-restaurante"
                 target="_blank"
                 rel="noreferrer"
                 className="inline-flex h-11 shrink-0 items-center justify-center gap-2 rounded-xl bg-orange-600 px-5 text-sm font-bold text-white shadow-sm transition hover:bg-orange-700"
               >
                 Abrir DeliveryPlus <ExternalLink className="h-4 w-4" />
-              </a>
+                </a>
+              </div>
             </div>
           </div>
         </section>
