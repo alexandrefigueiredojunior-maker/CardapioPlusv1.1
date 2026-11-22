@@ -15,6 +15,7 @@ type DeliveryPlusStatus = {
   connected: boolean;
   connectedAt: string | null;
   lastEventAt: string | null;
+  requiresReauthorization?: boolean;
 };
 
 interface IntegracoesViewProps {
@@ -87,6 +88,7 @@ export const IntegracoesView: React.FC<IntegracoesViewProps> = ({
         connected: payload.connected === true,
         connectedAt: payload.connectedAt || null,
         lastEventAt: payload.lastEventAt || null,
+        requiresReauthorization: payload.requiresReauthorization === true,
       });
     } catch (err: any) {
       console.error('[Integrações] Falha ao consultar DeliveryPlus:', err);
@@ -245,9 +247,15 @@ export const IntegracoesView: React.FC<IntegracoesViewProps> = ({
               </>
             ) : (
               <div className="rounded-2xl border border-stone-200 bg-stone-50 p-5">
-                <p className="font-bold text-stone-800">Seu restaurante ainda não está conectado.</p>
+                <p className="font-bold text-stone-800">
+                  {status?.requiresReauthorization
+                    ? 'É necessário autorizar novamente.'
+                    : 'Seu restaurante ainda não está conectado.'}
+                </p>
                 <p className="mt-1 text-sm leading-relaxed text-stone-500">
-                  Para conectar, abra o painel do DeliveryPlus, entre em Integrações e autorize este restaurante na opção MenuJunior.
+                  {status?.requiresReauthorization
+                    ? 'A conexão antiga não possui o vínculo entre os IDs dos dois restaurantes. Abra o painel do DeliveryPlus, entre em Integrações e conecte novamente o MenuJunior para renovar esse vínculo.'
+                    : 'Para conectar, abra o painel do DeliveryPlus, entre em Integrações e autorize este restaurante na opção MenuJunior.'}
                 </p>
               </div>
             )}
