@@ -122,7 +122,8 @@ function AppContent() {
         params.get('login') === 'true' ||
         params.get('acesso') === 'true' ||
         window.location.hash === '#login' ||
-        window.location.pathname === '/login'
+        window.location.pathname === '/login' ||
+        window.location.pathname === '/integracao-deliveryplus'
       );
     } catch {
       return false;
@@ -138,7 +139,8 @@ function AppContent() {
           params.get('login') === 'true' ||
           params.get('acesso') === 'true' ||
           window.location.hash === '#login' ||
-          window.location.pathname === '/login';
+          window.location.pathname === '/login' ||
+          window.location.pathname === '/integracao-deliveryplus';
         setShowLoginScreen(shouldShowLogin);
       } catch {
         // no-op
