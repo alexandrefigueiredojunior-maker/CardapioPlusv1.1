@@ -6,6 +6,7 @@ create table if not exists public.integracoes_deliveryplus (
   webhook_url text not null,
   access_token_encrypted text not null,
   access_token_last4 text,
+  deliveryplus_restaurante_id uuid,
   ativo boolean not null default true,
   conectado_em timestamptz not null default now(),
   ultimo_envio_em timestamptz,
@@ -15,3 +16,7 @@ create table if not exists public.integracoes_deliveryplus (
 
 alter table public.integracoes_deliveryplus enable row level security;
 -- Sem políticas para clientes: leitura e escrita exclusivamente pelo backend com service role.
+
+
+create index if not exists integracoes_deliveryplus_deliveryplus_restaurante_idx
+  on public.integracoes_deliveryplus (deliveryplus_restaurante_id);
