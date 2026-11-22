@@ -22,6 +22,7 @@ import { AvaliacoesView } from './components/avaliacoes/AvaliacoesView';
 import { PublicCardapioView } from './components/public/PublicCardapioView';
 import { JuninhoView } from './components/juninho/JuninhoView';
 import { PixelsConversoesView } from './components/pixels/PixelsConversoesView';
+import { IntegracoesView } from './components/integracoes/IntegracoesView';
 import {
   RealtimeOverlayNotifications,
   OverlayNotificationItem,
@@ -1297,6 +1298,8 @@ function AppContent() {
               ? 'Avaliações'
               : activeTab === 'pixels'
               ? 'Pixels e Conversões'
+              : activeTab === 'integracoes'
+              ? 'Integrações'
               : activeTab === 'planos'
               ? 'Planos de Assinatura'
               : 'Painel'
@@ -1619,6 +1622,11 @@ function AppContent() {
               user={currentUser}
             />
           )
+        ) : activeTab === 'integracoes' && currentUser ? (
+          <IntegracoesView
+            restauranteId={currentUser.restauranteId || restaurante?.id}
+            restauranteNome={restaurante?.nome || currentUser.restaurantName}
+          />
         ) : activeTab === 'planos' ? (
           <PlanosView
             currentPlan={currentPlan}
