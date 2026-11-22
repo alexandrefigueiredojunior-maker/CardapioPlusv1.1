@@ -1214,20 +1214,9 @@ function AppContent() {
             <p className={`text-sm rounded-xl p-3 ${deliveryPlusResult.ok ? 'bg-emerald-50 text-emerald-800' : 'bg-red-50 text-red-700'}`}>{deliveryPlusResult.message}</p>
           )}
           <div className="flex gap-3">
-            <button type="button" onClick={() => { window.location.href = 'https://delivery-plus-iota.vercel.app/app-restaurante'; }} className="flex-1 rounded-xl border border-stone-300 px-4 py-3 text-sm font-bold">Voltar ao DeliveryPlus</button>
-            <button
-              type="button"
-              onClick={() => {
-                if (deliveryPlusResult?.ok) {
-                  window.location.href = 'https://delivery-plus-iota.vercel.app/app-restaurante';
-                } else {
-                  authorizeDeliveryPlus();
-                }
-              }}
-              disabled={!deliveryPlusResult?.ok && (!restaurante?.id || !deliveryPlusCode || deliveryPlusConnecting)}
-              className="flex-1 rounded-xl bg-orange-600 hover:bg-orange-700 disabled:opacity-50 text-white px-4 py-3 text-sm font-bold"
-            >
-              {deliveryPlusConnecting ? 'Conectando...' : deliveryPlusResult?.ok ? 'Voltar ao painel' : 'Autorizar conexão'}
+            <button type="button" onClick={() => { window.location.href = 'https://delivery-plus.iota.vercel.app/app-restaurante'; }} className="flex-1 rounded-xl border border-stone-300 px-4 py-3 text-sm font-bold">Cancelar</button>
+            <button type="button" onClick={authorizeDeliveryPlus} disabled={!restaurante?.id || !deliveryPlusCode || deliveryPlusConnecting || deliveryPlusResult?.ok} className="flex-1 rounded-xl bg-orange-600 hover:bg-orange-700 disabled:opacity-50 text-white px-4 py-3 text-sm font-bold">
+              {deliveryPlusConnecting ? 'Conectando...' : deliveryPlusResult?.ok ? 'Conectado' : 'Autorizar conexão'}
             </button>
           </div>
         </div>
