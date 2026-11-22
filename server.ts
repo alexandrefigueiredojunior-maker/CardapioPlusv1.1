@@ -2518,6 +2518,130 @@ app.post('/api/integracoes/deliveryplus/event', async (req, res) => {
   }
 });
 
+
+// DELIVERYPLUS -> MENUJUNIOR: sincronizar status da entrega do motoboy
+app.post('/api/integracoes/deliveryplus/order-status', async (req, res) => {
+  res.setHeader('Content-Type', 'application/json');
+  res.setHeader('Cache-Control', 'no-store');
+
+  try {
+    const providedHash = String(req.headers.authorization || '')
+      .replace(/^Bearer\\s+/i, '')
+      .trim()
+      .toLowerCase();
+    const deliveryplusRestaurantId = String(req.body?.deliveryplus_restaurante_id || '').trim();
+    const sourceOrderId = String(req.body?.origem_pedido_id || '').trim();
+    const incomingStatus = String(req.body?.status || '').trim();
+
+    const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    if (!/^[0-9a-f]{64}$/.test(providedHash) ||
+        !uuidPattern.test(deliveryplusRestaurantId) ||
+        !uuidPattern.test(sourceOrderId) ||
+        !['em_entrega', 'entregue'].includes(incomingStatus)) {
+      return res.status(400).json({ success: false, error: 'Dados de sincronização inválidos.' });
+    }
+
+    const serviceDb = getServiceRoleSupabase();
+    if (!serviceDb) {
+      return res.status(503).json({ success: false, error: 'Integração temporariamente indisponível.' });
+    }
+
+    const { data: integration, error: integrationError } = await serviceDb
+      .from('integracoes_deliveryplus')
+      .select('id, restaurante_id, access_token_encrypted, ativo')
+      .eq('deliveryplus_restaurante_id', deliveryplusRestaurantId)
+      .eq('ativo', true)
+      .maybeSingle();
+
+    if (integrationError || !integration) {
+      console.error('[DeliveryPlus status callback] Integração não encontrada:', integrationError?.message);
+      return res.status(404).json({ success: false, error: 'Integração ativa não encontrada.' });
+    }
+
+    let accessToken = '';
+    try {
+      accessToken = decryptPixelSecret(String(integration.access_token_encrypted || ''));
+    } catch (error: any) {
+      console.error('[DeliveryPlus status callback] Falha ao descriptografar credencial:', error?.message);
+      return res.status(503).json({ success: false, error: 'Credencial da integração indisponível.' });
+    }
+
+    if (!accessToken) {
+      return res.status(503).json({ success: false, error: 'Credencial da integração vazia.' });
+    }
+
+    const expectedHash = crypto.createHash('sha256').update(accessToken, 'utf8').digest();
+    const suppliedHash = Buffer.from(providedHash, 'hex');
+    if (suppliedHash.length !== expectedHash.length || !crypto.timingSafeEqual(expectedHash, suppliedHash)) {
+      return res.status(401).json({ success: false, error: 'Credencial inválida.' });
+    }
+
+    const { data: order, error: orderError } = await serviceDb
+      .from('pedidos')
+      .select('id, status, tipo_entrega')
+      .eq('id', sourceOrderId)
+      .eq('restaurante_id', integration.restaurante_id)
+      .maybeSingle();
+
+    if (orderError || !order) {
+      return res.status(404).json({ success: false, error: 'Pedido de origem não encontrado.' });
+    }
+
+    if (order.tipo_entrega !== 'delivery') {
+      return res.status(200).json({ success: true, ignored: true, reason: 'Pedido não é delivery.' });
+    }
+
+    const completedStatuses = ['entregue', 'finalizado'];
+    if (incomingStatus === 'em_entrega' && order.status === 'em_entrega') {
+      return res.status(200).json({ success: true, status: order.status, unchanged: true });
+    }
+    if (incomingStatus === 'entregue' && completedStatuses.includes(String(order.status))) {
+      return res.status(200).json({ success: true, status: order.status, unchanged: true });
+    }
+    if (['cancelado', 'cancelada'].includes(String(order.status))) {
+      return res.status(409).json({ success: false, error: 'O pedido foi cancelado no MenuJunior.' });
+    }
+
+    const allowedToStart = ['pronto', 'aguardando_motoboy', 'em_rota'];
+    const allowedToFinish = ['em_entrega', 'pronto', 'aguardando_motoboy', 'em_rota'];
+    const allowedCurrentStatuses = incomingStatus === 'em_entrega' ? allowedToStart : allowedToFinish;
+    if (!allowedCurrentStatuses.includes(String(order.status))) {
+      return res.status(409).json({
+        success: false,
+        error: `Não é possível alterar o pedido de "${order.status}" para "${incomingStatus}".`,
+      });
+    }
+
+    const { data: updatedOrder, error: updateError } = await serviceDb
+      .from('pedidos')
+      .update({ status: incomingStatus })
+      .eq('id', sourceOrderId)
+      .eq('restaurante_id', integration.restaurante_id)
+      .select('id, codigo_pedido, status')
+      .single();
+
+    if (updateError || !updatedOrder) {
+      console.error('[DeliveryPlus status callback] Falha ao atualizar pedido:', updateError?.message);
+      return res.status(500).json({ success: false, error: 'Não foi possível atualizar o status do pedido.' });
+    }
+
+    await serviceDb
+      .from('integracoes_deliveryplus')
+      .update({ ultimo_envio_em: new Date().toISOString(), updated_at: new Date().toISOString() })
+      .eq('id', integration.id);
+
+    return res.status(200).json({
+      success: true,
+      order_id: updatedOrder.id,
+      codigo_pedido: updatedOrder.codigo_pedido,
+      status: updatedOrder.status,
+    });
+  } catch (error: any) {
+    console.error('[DeliveryPlus status callback] Erro:', error);
+    return res.status(500).json({ success: false, error: 'Falha ao sincronizar status do pedido.' });
+  }
+});
+
 // ==============================================================================
 // MÓDULO PIXELS E CONVERSÕES (META PIXEL + CONVERSIONS API / CAPI)
 // ==============================================================================
