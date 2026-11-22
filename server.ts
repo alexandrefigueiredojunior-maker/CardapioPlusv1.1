@@ -2162,7 +2162,7 @@ app.post('/api/integracoes/deliveryplus/event', async (req, res) => {
 
     const { data: order, error: orderError } = await serviceDb
       .from('pedidos')
-      .select('id, empresa_id, restaurante_id, codigo_pedido, tipo_entrega, status, cliente_id, cliente_nome, cliente_telefone, endereco_entrega, forma_pagamento, observacao, valor_total')
+      .select('id, empresa_id, restaurante_id, codigo_pedido, tipo_entrega, status, cliente_id, endereco_entrega, forma_pagamento, observacao, valor_total')
       .eq('id', orderId)
       .eq('restaurante_id', restauranteId)
       .maybeSingle();
@@ -2224,8 +2224,8 @@ app.post('/api/integracoes/deliveryplus/event', async (req, res) => {
     const eventOrder = {
       tipo_entrega: order.tipo_entrega,
       codigo_pedido: order.codigo_pedido || order.id,
-      cliente_nome: order.cliente_nome || customer?.nome || 'Cliente',
-      cliente_telefone: order.cliente_telefone || customer?.telefone || null,
+      cliente_nome: customer?.nome || 'Cliente',
+      cliente_telefone: customer?.telefone || null,
       endereco_entrega: order.endereco_entrega || '',
       forma_pagamento: order.forma_pagamento || null,
       observacao: order.observacao || null,
