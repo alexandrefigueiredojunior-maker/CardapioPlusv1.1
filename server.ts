@@ -2165,15 +2165,128 @@ app.post('/api/integracoes/deliveryplus/status', async (req, res) => {
       return res.status(500).json({ success: false, error: 'Não foi possível consultar a conexão.' });
     }
 
+    let connected = integration?.ativo === true;
+    let connectedAt = integration?.conectado_em || null;
+    let lastEventAt = integration?.ultimo_envio_em || null;
+
+    // Sincroniza a situação local com o DeliveryPlus. Se a conexão tiver sido
+    // revogada por lá, remove também o token criptografado deste lado.
+    if (connected) {
+      const clientSecret = (process.env.DELIVERYPLUS_CLIENT_SECRET || '').trim();
+      const connectUrl = (process.env.DELIVERYPLUS_CONNECT_URL || '').trim();
+      if (!clientSecret || !connectUrl.startsWith('https://')) {
+        return res.status(503).json({ success: false, error: 'Não foi possível validar a conexão remota.' });
+      }
+
+      const remoteResponse = await fetch(connectUrl, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-integration-secret': clientSecret,
+        },
+        body: JSON.stringify({ action: 'remote_status', restaurante_id: restauranteId }),
+      });
+      const remotePayload: any = await remoteResponse.json().catch(() => ({}));
+
+      if (!remoteResponse.ok || remotePayload?.success !== true) {
+        console.error('[DeliveryPlus status] Falha na validação remota:', remoteResponse.status, remotePayload?.error);
+        return res.status(502).json({ success: false, error: 'Não foi possível confirmar o status no DeliveryPlus.' });
+      }
+
+      if (remotePayload.connected !== true) {
+        const { error: deleteError } = await serviceDb
+          .from('integracoes_deliveryplus')
+          .delete()
+          .eq('restaurante_id', restauranteId);
+        if (deleteError) {
+          console.error('[DeliveryPlus status] Falha ao limpar credencial revogada:', deleteError.message);
+          return res.status(500).json({ success: false, error: 'A conexão foi revogada, mas não foi possível limpar a credencial local.' });
+        }
+        connected = false;
+        connectedAt = null;
+        lastEventAt = null;
+      }
+    }
+
     return res.status(200).json({
       success: true,
-      connected: integration?.ativo === true,
-      connectedAt: integration?.conectado_em || null,
-      lastEventAt: integration?.ultimo_envio_em || null,
+      connected,
+      connectedAt,
+      lastEventAt,
     });
   } catch (error: any) {
     console.error('[DeliveryPlus status] Erro:', error);
     return res.status(500).json({ success: false, error: 'Falha ao consultar o status da integração.' });
+  }
+});
+
+app.post('/api/integracoes/deliveryplus/disconnect', async (req, res) => {
+  res.setHeader('Content-Type', 'application/json');
+  res.setHeader('Cache-Control', 'no-store');
+
+  try {
+    const restauranteId = String(req.body?.restauranteId || req.body?.restaurante_id || '').trim();
+    if (!restauranteId) {
+      return res.status(400).json({ success: false, error: 'Restaurante não informado.' });
+    }
+
+    const auth = await authorizeRestaurantAdmin(req, restauranteId, false);
+    if (!auth.ok) {
+      return res.status(auth.status || 403).json({
+        success: false,
+        error: auth.error || 'Acesso negado.',
+      });
+    }
+
+    const clientSecret = (process.env.DELIVERYPLUS_CLIENT_SECRET || '').trim();
+    const connectUrl = (process.env.DELIVERYPLUS_CONNECT_URL || '').trim();
+    if (!clientSecret || !connectUrl.startsWith('https://')) {
+      return res.status(503).json({ success: false, error: 'Integração ainda não configurada no servidor.' });
+    }
+
+    // Primeiro revoga no DeliveryPlus. Só apaga a credencial local depois
+    // de confirmar que o outro sistema bloqueou os próximos eventos.
+    const remoteResponse = await fetch(connectUrl, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-integration-secret': clientSecret,
+      },
+      body: JSON.stringify({ action: 'revoke', restaurante_id: restauranteId }),
+    });
+    const remotePayload: any = await remoteResponse.json().catch(() => ({}));
+
+    if (!remoteResponse.ok || remotePayload?.success !== true || remotePayload?.disconnected !== true) {
+      console.error('[DeliveryPlus disconnect] Falha na revogação remota:', remoteResponse.status, remotePayload?.error);
+      return res.status(502).json({
+        success: false,
+        error: remotePayload?.error || 'Não foi possível revogar a conexão no DeliveryPlus.',
+      });
+    }
+
+    const serviceDb = getServiceRoleSupabase();
+    if (!serviceDb) {
+      return res.status(503).json({ success: false, error: 'Conexão revogada no DeliveryPlus, mas banco local indisponível para limpar a credencial.' });
+    }
+
+    const { error: deleteError } = await serviceDb
+      .from('integracoes_deliveryplus')
+      .delete()
+      .eq('restaurante_id', restauranteId);
+
+    if (deleteError) {
+      console.error('[DeliveryPlus disconnect] Falha ao remover credencial local:', deleteError.message);
+      return res.status(500).json({ success: false, error: 'Conexão revogada, mas não foi possível remover a credencial local.' });
+    }
+
+    return res.status(200).json({
+      success: true,
+      disconnected: true,
+      message: 'Integração desconectada nos dois sistemas.',
+    });
+  } catch (error: any) {
+    console.error('[DeliveryPlus disconnect] Erro:', error);
+    return res.status(500).json({ success: false, error: 'Falha ao desconectar a integração.' });
   }
 });
 
