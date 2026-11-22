@@ -2130,6 +2130,54 @@ app.put('/api/admin/avaliacoes-config', async (req, res) => {
 });
 
 // ==============================================================================
+/* Consulta o status da conexão sem expor token, webhook ou dados sensíveis. */
+app.post('/api/integracoes/deliveryplus/status', async (req, res) => {
+  res.setHeader('Content-Type', 'application/json');
+  res.setHeader('Cache-Control', 'no-store');
+
+  try {
+    const restauranteId = String(req.body?.restauranteId || req.body?.restaurante_id || '').trim();
+    if (!restauranteId) {
+      return res.status(400).json({ success: false, error: 'Restaurante não informado.' });
+    }
+
+    const auth = await authorizeRestaurantAdmin(req, restauranteId, false);
+    if (!auth.ok) {
+      return res.status(auth.status || 403).json({
+        success: false,
+        error: auth.error || 'Acesso negado.',
+      });
+    }
+
+    const serviceDb = getServiceRoleSupabase();
+    if (!serviceDb) {
+      return res.status(503).json({ success: false, error: 'Banco de dados indisponível.' });
+    }
+
+    const { data: integration, error } = await serviceDb
+      .from('integracoes_deliveryplus')
+      .select('ativo, conectado_em, ultimo_envio_em')
+      .eq('restaurante_id', restauranteId)
+      .maybeSingle();
+
+    if (error) {
+      console.error('[DeliveryPlus status] Falha ao consultar conexão:', error.message);
+      return res.status(500).json({ success: false, error: 'Não foi possível consultar a conexão.' });
+    }
+
+    return res.status(200).json({
+      success: true,
+      connected: integration?.ativo === true,
+      connectedAt: integration?.conectado_em || null,
+      lastEventAt: integration?.ultimo_envio_em || null,
+    });
+  } catch (error: any) {
+    console.error('[DeliveryPlus status] Erro:', error);
+    return res.status(500).json({ success: false, error: 'Falha ao consultar o status da integração.' });
+  }
+});
+
+// ==============================================================================
 // INTEGRAÇÃO DELIVERYPLUS: troca do código de autorização por credencial por restaurante.
 app.post('/api/integracoes/deliveryplus/exchange', async (req, res) => {
   res.setHeader('Content-Type', 'application/json');
