@@ -580,6 +580,35 @@ export async function fetchOrdersFromDatabase(restauranteId: string): Promise<Or
   return data.map(mapDbOrderToAppOrder);
 }
 
+async function notifyDeliveryPlusOrderEvent(orderId: string, event: string): Promise<void> {
+  if (!supabase || typeof window === 'undefined') return;
+  try {
+    const [{ data: sessionData }, { data: order }] = await Promise.all([
+      supabase.auth.getSession(),
+      supabase.from('pedidos').select('restaurante_id').eq('id', orderId).maybeSingle(),
+    ]);
+    const accessToken = sessionData?.session?.access_token;
+    if (!accessToken || !order?.restaurante_id) return;
+    const response = await fetch('/api/integracoes/deliveryplus/event', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${accessToken}`,
+      },
+      body: JSON.stringify({
+        restaurante_id: order.restaurante_id,
+        order_id: orderId,
+        event,
+      }),
+    });
+    if (!response.ok) {
+      console.warn('[DeliveryPlus] Não foi possível sincronizar o evento:', response.status);
+    }
+  } catch (error) {
+    console.warn('[DeliveryPlus] Falha na sincronização; operação local foi salva:', error);
+  }
+}
+
 export async function updateDbOrderStatus(
   orderId: string,
   newStatus: OrderStatus,
@@ -614,38 +643,12 @@ export async function updateDbOrderStatus(
     throw error;
   }
 
-  // A integração é assíncrona e nunca deve impedir a operação normal do MenuJunior.
   const deliveryPlusEvents: Record<string, string> = {
     em_preparo: 'order.preparing',
     pronto: 'order.ready',
-    cancelado: 'order.cancelled',
   };
   const integrationEvent = deliveryPlusEvents[newStatus];
-  if (integrationEvent && typeof window !== 'undefined') {
-    try {
-      const { data: sessionData } = await supabase.auth.getSession();
-      const accessToken = sessionData?.session?.access_token;
-      if (accessToken) {
-        const eventResponse = await fetch('/api/integracoes/deliveryplus/event', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${accessToken}`,
-          },
-          body: JSON.stringify({
-            restaurante_id: (await supabase.from('pedidos').select('restaurante_id').eq('id', orderId).maybeSingle()).data?.restaurante_id,
-            order_id: orderId,
-            event: integrationEvent,
-          }),
-        });
-        if (!eventResponse.ok) {
-          console.warn('[DeliveryPlus] Não foi possível sincronizar o evento:', eventResponse.status);
-        }
-      }
-    } catch (integrationError) {
-      console.warn('[DeliveryPlus] Falha de sincronização; status local foi salvo:', integrationError);
-    }
-  }
+  if (integrationEvent) await notifyDeliveryPlusOrderEvent(orderId, integrationEvent);
 }
 
 export async function cancelDbOrder(
@@ -679,6 +682,7 @@ export async function cancelDbOrder(
     });
 
     if (!rpcErr && rpcRes && rpcRes.success) {
+      await notifyDeliveryPlusOrderEvent(orderId, 'order.cancelled');
       return {
         success: true,
         pontosEstornados: Number(rpcRes.pontos_estornados || 0),
@@ -724,6 +728,7 @@ export async function cancelDbOrder(
     throw updateErr;
   }
   result.success = true;
+  await notifyDeliveryPlusOrderEvent(orderId, 'order.cancelled');
 
   if (!pedido) {
     return result;
