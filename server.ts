@@ -2156,7 +2156,7 @@ app.post('/api/integracoes/deliveryplus/status', async (req, res) => {
 
     const { data: integration, error } = await serviceDb
       .from('integracoes_deliveryplus')
-      .select('ativo, conectado_em, ultimo_envio_em')
+      .select('ativo, conectado_em, ultimo_envio_em, deliveryplus_restaurante_id')
       .eq('restaurante_id', restauranteId)
       .maybeSingle();
 
@@ -2178,13 +2178,26 @@ app.post('/api/integracoes/deliveryplus/status', async (req, res) => {
         return res.status(503).json({ success: false, error: 'Não foi possível validar a conexão remota.' });
       }
 
+      const deliveryPlusRestaurantId = String(integration?.deliveryplus_restaurante_id || '').trim();
+      if (!deliveryPlusRestaurantId) {
+        // Registro antigo sem o vínculo entre os IDs dos dois projetos.
+        // Não apagar credenciais nem inferir desconexão: exigir nova autorização.
+        return res.status(200).json({
+          success: true,
+          connected: false,
+          requiresReauthorization: true,
+          connectedAt,
+          lastEventAt,
+        });
+      }
+
       const remoteResponse = await fetch(connectUrl, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           'x-integration-secret': clientSecret,
         },
-        body: JSON.stringify({ action: 'remote_status', restaurante_id: restauranteId }),
+        body: JSON.stringify({ action: 'remote_status', restaurante_id: deliveryPlusRestaurantId }),
       });
       const remotePayload: any = await remoteResponse.json().catch(() => ({}));
 
@@ -2194,17 +2207,15 @@ app.post('/api/integracoes/deliveryplus/status', async (req, res) => {
       }
 
       if (remotePayload.connected !== true) {
-        const { error: deleteError } = await serviceDb
+        const { error: deactivateError } = await serviceDb
           .from('integracoes_deliveryplus')
-          .delete()
+          .update({ ativo: false, updated_at: new Date().toISOString() })
           .eq('restaurante_id', restauranteId);
-        if (deleteError) {
-          console.error('[DeliveryPlus status] Falha ao limpar credencial revogada:', deleteError.message);
-          return res.status(500).json({ success: false, error: 'A conexão foi revogada, mas não foi possível limpar a credencial local.' });
+        if (deactivateError) {
+          console.error('[DeliveryPlus status] Falha ao marcar conexão revogada:', deactivateError.message);
+          return res.status(500).json({ success: false, error: 'A conexão foi revogada, mas não foi possível atualizar o status local.' });
         }
         connected = false;
-        connectedAt = null;
-        lastEventAt = null;
       }
     }
 
@@ -2238,6 +2249,30 @@ app.post('/api/integracoes/deliveryplus/disconnect', async (req, res) => {
       });
     }
 
+    const serviceDb = getServiceRoleSupabase();
+    if (!serviceDb) {
+      return res.status(503).json({ success: false, error: 'Banco de dados indisponível.' });
+    }
+
+    const { data: integration, error: integrationError } = await serviceDb
+      .from('integracoes_deliveryplus')
+      .select('deliveryplus_restaurante_id')
+      .eq('restaurante_id', restauranteId)
+      .maybeSingle();
+
+    if (integrationError) {
+      console.error('[DeliveryPlus disconnect] Falha ao consultar vínculo:', integrationError.message);
+      return res.status(500).json({ success: false, error: 'Não foi possível consultar a conexão local.' });
+    }
+
+    const deliveryPlusRestaurantId = String(integration?.deliveryplus_restaurante_id || '').trim();
+    if (!deliveryPlusRestaurantId) {
+      return res.status(409).json({
+        success: false,
+        error: 'Esta conexão precisa ser autorizada novamente antes de ser desconectada.',
+      });
+    }
+
     const clientSecret = (process.env.DELIVERYPLUS_CLIENT_SECRET || '').trim();
     const connectUrl = (process.env.DELIVERYPLUS_CONNECT_URL || '').trim();
     if (!clientSecret || !connectUrl.startsWith('https://')) {
@@ -2252,7 +2287,7 @@ app.post('/api/integracoes/deliveryplus/disconnect', async (req, res) => {
         'Content-Type': 'application/json',
         'x-integration-secret': clientSecret,
       },
-      body: JSON.stringify({ action: 'revoke', restaurante_id: restauranteId }),
+      body: JSON.stringify({ action: 'revoke', restaurante_id: deliveryPlusRestaurantId }),
     });
     const remotePayload: any = await remoteResponse.json().catch(() => ({}));
 
@@ -2262,11 +2297,6 @@ app.post('/api/integracoes/deliveryplus/disconnect', async (req, res) => {
         success: false,
         error: remotePayload?.error || 'Não foi possível revogar a conexão no DeliveryPlus.',
       });
-    }
-
-    const serviceDb = getServiceRoleSupabase();
-    if (!serviceDb) {
-      return res.status(503).json({ success: false, error: 'Conexão revogada no DeliveryPlus, mas banco local indisponível para limpar a credencial.' });
     }
 
     const { error: deleteError } = await serviceDb
@@ -2325,7 +2355,7 @@ app.post('/api/integracoes/deliveryplus/exchange', async (req, res) => {
       body: JSON.stringify({ action: 'exchange', code }),
     });
     const payload: any = await response.json().catch(() => ({}));
-    if (!response.ok || payload?.success !== true || !payload?.access_token || !payload?.webhook_url) {
+    if (!response.ok || payload?.success !== true || !payload?.access_token || !payload?.webhook_url || !payload?.deliveryplus_restaurant_id) {
       console.error('[DeliveryPlus OAuth] Falha na troca do código:', response.status, payload?.error);
       return res.status(502).json({ success: false, error: payload?.error || 'Não foi possível concluir a conexão.' });
     }
@@ -2338,6 +2368,7 @@ app.post('/api/integracoes/deliveryplus/exchange', async (req, res) => {
     const encryptedToken = encryptPixelSecret(String(payload.access_token));
     const { error: saveError } = await serviceDb.from('integracoes_deliveryplus').upsert({
       restaurante_id: restauranteId,
+      deliveryplus_restaurante_id: String(payload.deliveryplus_restaurant_id),
       webhook_url: String(payload.webhook_url),
       access_token_encrypted: encryptedToken,
       access_token_last4: String(payload.access_token).slice(-4),
