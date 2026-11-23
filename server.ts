@@ -2526,7 +2526,7 @@ app.post('/api/integracoes/deliveryplus/order-status', async (req, res) => {
 
   try {
     const providedHash = String(req.headers.authorization || '')
-      .replace(/^Bearer\\s+/i, '')
+      .replace(/^Bearer\s+/i, '')
       .trim()
       .toLowerCase();
     const deliveryplusRestaurantId = String(req.body?.deliveryplus_restaurante_id || '').trim();
