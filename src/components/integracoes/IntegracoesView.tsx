@@ -176,9 +176,11 @@ export const IntegracoesView: React.FC<IntegracoesViewProps> = ({
         <section className="overflow-hidden rounded-3xl border border-stone-200 bg-white shadow-sm">
           <div className="flex flex-col gap-5 border-b border-stone-100 p-6 sm:flex-row sm:items-center sm:justify-between sm:p-8">
             <div className="flex items-center gap-4">
-              <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl bg-orange-50 text-orange-600">
-                <span className="text-lg font-black">DP</span>
-              </div>
+              <img
+                src="/assets/aistudio/Gemini_Generated_Image_60grg660grg660gr_a1d5b055.jpg"
+                alt="DeliveryPlus"
+                className="h-14 w-14 shrink-0 rounded-2xl object-cover"
+              />
               <div>
                 <h2 className="text-lg font-black text-stone-900">DeliveryPlus</h2>
                 <p className="mt-1 text-sm text-stone-500">Envio automático dos pedidos para o painel de entregas.</p>
