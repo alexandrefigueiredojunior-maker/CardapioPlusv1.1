@@ -2602,8 +2602,8 @@ app.post('/api/integracoes/deliveryplus/order-status', async (req, res) => {
       return res.status(409).json({ success: false, error: 'O pedido foi cancelado no MenuJunior.' });
     }
 
-    const allowedToStart = ['pronto', 'aguardando_motoboy', 'em_rota'];
-    const allowedToFinish = ['em_entrega', 'pronto', 'aguardando_motoboy', 'em_rota'];
+    const allowedToStart = ['pendente', 'em_preparo', 'pronto', 'aguardando_motoboy', 'em_rota'];
+    const allowedToFinish = ['pendente', 'em_preparo', 'em_entrega', 'pronto', 'aguardando_motoboy', 'em_rota'];
     const allowedCurrentStatuses = incomingStatus === 'em_entrega' ? allowedToStart : allowedToFinish;
     if (!allowedCurrentStatuses.includes(String(order.status))) {
       return res.status(409).json({
