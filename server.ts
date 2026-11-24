@@ -2526,7 +2526,7 @@ app.post('/api/integracoes/deliveryplus/order-status', async (req, res) => {
 
   try {
     const providedHash = String(req.headers.authorization || '')
-      .replace(/^Bearer\\s+/i, '')
+      .replace(/^Bearer\s+/i, '')
       .trim()
       .toLowerCase();
     const deliveryplusRestaurantId = String(req.body?.deliveryplus_restaurante_id || '').trim();
@@ -2546,7 +2546,10 @@ app.post('/api/integracoes/deliveryplus/order-status', async (req, res) => {
     if (incomingStatus === 'em_entrega') {
       try {
         const parsedUrl = new URL(trackingUrlRaw);
-        const validPath = /^\\/rastreio\\/[A-Za-z0-9_-]{43}$/.test(parsedUrl.pathname);
+        const pathParts = parsedUrl.pathname.split("/").filter(Boolean);
+        const validPath = pathParts.length === 2 &&
+          pathParts[0] === "rastreio" &&
+          /^[A-Za-z0-9_-]{43}$/.test(pathParts[1]);
         if (parsedUrl.origin !== 'https://rastreio.menujunior.com' || !validPath) {
           throw new Error('URL fora do domínio de rastreamento permitido.');
         }
