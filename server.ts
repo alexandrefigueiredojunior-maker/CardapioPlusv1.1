@@ -2526,19 +2526,34 @@ app.post('/api/integracoes/deliveryplus/order-status', async (req, res) => {
 
   try {
     const providedHash = String(req.headers.authorization || '')
-      .replace(/^Bearer\s+/i, '')
+      .replace(/^Bearer\\s+/i, '')
       .trim()
       .toLowerCase();
     const deliveryplusRestaurantId = String(req.body?.deliveryplus_restaurante_id || '').trim();
     const sourceOrderId = String(req.body?.origem_pedido_id || '').trim();
     const incomingStatus = String(req.body?.status || '').trim();
+    const trackingUrlRaw = String(req.body?.tracking_url || '').trim();
 
     const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
     if (!/^[0-9a-f]{64}$/.test(providedHash) ||
         !uuidPattern.test(deliveryplusRestaurantId) ||
         !uuidPattern.test(sourceOrderId) ||
-        !['em_entrega', 'entregue'].includes(incomingStatus)) {
+        !['em_entrega', 'entregue', 'encerrar_rastreamento'].includes(incomingStatus)) {
       return res.status(400).json({ success: false, error: 'Dados de sincronização inválidos.' });
+    }
+
+    let trackingUrl: string | null = null;
+    if (incomingStatus === 'em_entrega') {
+      try {
+        const parsedUrl = new URL(trackingUrlRaw);
+        const validPath = /^\\/rastreio\\/[A-Za-z0-9_-]{43}$/.test(parsedUrl.pathname);
+        if (parsedUrl.origin !== 'https://rastreio.menujunior.com' || !validPath) {
+          throw new Error('URL fora do domínio de rastreamento permitido.');
+        }
+        trackingUrl = parsedUrl.toString();
+      } catch {
+        return res.status(400).json({ success: false, error: 'Link de rastreamento inválido ou ausente.' });
+      }
     }
 
     const serviceDb = getServiceRoleSupabase();
@@ -2578,7 +2593,7 @@ app.post('/api/integracoes/deliveryplus/order-status', async (req, res) => {
 
     const { data: order, error: orderError } = await serviceDb
       .from('pedidos')
-      .select('id, status, tipo_entrega')
+      .select('id, status, tipo_entrega, link_rastreamento')
       .eq('id', sourceOrderId)
       .eq('restaurante_id', integration.restaurante_id)
       .maybeSingle();
@@ -2591,13 +2606,68 @@ app.post('/api/integracoes/deliveryplus/order-status', async (req, res) => {
       return res.status(200).json({ success: true, ignored: true, reason: 'Pedido não é delivery.' });
     }
 
+    // O cancelamento apenas encerra e limpa o link, sem alterar o status do pedido
+    // nem disparar uma segunda notificação pelo gatilho de mudança de status.
+    if (incomingStatus === 'encerrar_rastreamento') {
+      const { error: clearError } = await serviceDb
+        .from('pedidos')
+        .update({ link_rastreamento: null })
+        .eq('id', sourceOrderId)
+        .eq('restaurante_id', integration.restaurante_id);
+      if (clearError) {
+        console.error('[DeliveryPlus status callback] Falha ao limpar rastreamento:', clearError.message);
+        return res.status(500).json({ success: false, error: 'Não foi possível encerrar o link de rastreamento.' });
+      }
+      return res.status(200).json({
+        success: true,
+        status: order.status,
+        tracking_active: false,
+        tracking_url: null,
+      });
+    }
+
     const completedStatuses = ['entregue', 'finalizado'];
     if (incomingStatus === 'em_entrega' && order.status === 'em_entrega') {
-      return res.status(200).json({ success: true, status: order.status, unchanged: true });
+      // Idempotência: preenche/repara o link caso a primeira resposta tenha falhado.
+      const { error: linkError } = await serviceDb
+        .from('pedidos')
+        .update({ link_rastreamento: trackingUrl })
+        .eq('id', sourceOrderId)
+        .eq('restaurante_id', integration.restaurante_id);
+      if (linkError) {
+        console.error('[DeliveryPlus status callback] Falha ao atualizar link:', linkError.message);
+        return res.status(500).json({ success: false, error: 'Não foi possível salvar o link de rastreamento.' });
+      }
+      return res.status(200).json({
+        success: true,
+        status: order.status,
+        tracking_active: true,
+        tracking_url: trackingUrl,
+        unchanged: true,
+      });
     }
+
     if (incomingStatus === 'entregue' && completedStatuses.includes(String(order.status))) {
-      return res.status(200).json({ success: true, status: order.status, unchanged: true });
+      if (order.link_rastreamento) {
+        const { error: clearError } = await serviceDb
+          .from('pedidos')
+          .update({ link_rastreamento: null })
+          .eq('id', sourceOrderId)
+          .eq('restaurante_id', integration.restaurante_id);
+        if (clearError) {
+          console.error('[DeliveryPlus status callback] Falha ao limpar link finalizado:', clearError.message);
+          return res.status(500).json({ success: false, error: 'Não foi possível limpar o link de rastreamento.' });
+        }
+      }
+      return res.status(200).json({
+        success: true,
+        status: order.status,
+        tracking_active: false,
+        tracking_url: null,
+        unchanged: true,
+      });
     }
+
     if (['cancelado', 'cancelada'].includes(String(order.status))) {
       return res.status(409).json({ success: false, error: 'O pedido foi cancelado no MenuJunior.' });
     }
@@ -2612,12 +2682,18 @@ app.post('/api/integracoes/deliveryplus/order-status', async (req, res) => {
       });
     }
 
+    // Essencial: status e link são persistidos na mesma operação SQL. O trigger
+    // PEDIDO_SAIU_ENTREGA só é executado depois deste UPDATE e já encontra o link.
+    const updateData = incomingStatus === 'em_entrega'
+      ? { status: incomingStatus, link_rastreamento: trackingUrl }
+      : { status: incomingStatus, link_rastreamento: null };
+
     const { data: updatedOrder, error: updateError } = await serviceDb
       .from('pedidos')
-      .update({ status: incomingStatus })
+      .update(updateData)
       .eq('id', sourceOrderId)
       .eq('restaurante_id', integration.restaurante_id)
-      .select('id, codigo_pedido, status')
+      .select('id, codigo_pedido, status, link_rastreamento')
       .single();
 
     if (updateError || !updatedOrder) {
@@ -2635,6 +2711,8 @@ app.post('/api/integracoes/deliveryplus/order-status', async (req, res) => {
       order_id: updatedOrder.id,
       codigo_pedido: updatedOrder.codigo_pedido,
       status: updatedOrder.status,
+      tracking_url: updatedOrder.link_rastreamento,
+      tracking_active: Boolean(updatedOrder.link_rastreamento),
     });
   } catch (error: any) {
     console.error('[DeliveryPlus status callback] Erro:', error);
