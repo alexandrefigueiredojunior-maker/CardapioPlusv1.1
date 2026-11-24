@@ -22,6 +22,7 @@ import { AvaliacoesView } from './components/avaliacoes/AvaliacoesView';
 import { PublicCardapioView } from './components/public/PublicCardapioView';
 import { JuninhoView } from './components/juninho/JuninhoView';
 import { PixelsConversoesView } from './components/pixels/PixelsConversoesView';
+import { IntegracoesView } from './components/integracoes/IntegracoesView';
 import {
   RealtimeOverlayNotifications,
   OverlayNotificationItem,
@@ -107,6 +108,8 @@ function AppContent() {
     updateRestaurante,
     refreshSession,
   } = useRestaurant();
+  const [deliveryPlusConnecting, setDeliveryPlusConnecting] = useState(false);
+  const [deliveryPlusResult, setDeliveryPlusResult] = useState<{ ok: boolean; message: string } | null>(null);
 
   // Detecção de Rota / Slug Público na URL
   const [publicSlug, setPublicSlug] = useState<string | null>(getPublicSlugFromUrl);
@@ -120,7 +123,8 @@ function AppContent() {
         params.get('login') === 'true' ||
         params.get('acesso') === 'true' ||
         window.location.hash === '#login' ||
-        window.location.pathname === '/login'
+        window.location.pathname === '/login' ||
+        window.location.pathname === '/integracao-deliveryplus'
       );
     } catch {
       return false;
@@ -136,7 +140,8 @@ function AppContent() {
           params.get('login') === 'true' ||
           params.get('acesso') === 'true' ||
           window.location.hash === '#login' ||
-          window.location.pathname === '/login';
+          window.location.pathname === '/login' ||
+          window.location.pathname === '/integracao-deliveryplus';
         setShowLoginScreen(shouldShowLogin);
       } catch {
         // no-op
@@ -1155,6 +1160,71 @@ function AppContent() {
     );
   }
 
+  const deliveryPlusCode = new URLSearchParams(window.location.search).get('code') || '';
+  const isDeliveryPlusAuthorization = window.location.pathname === '/integracao-deliveryplus';
+
+  if (isDeliveryPlusAuthorization) {
+    const authorizeDeliveryPlus = async () => {
+      if (!restaurante?.id || !deliveryPlusCode) return;
+      setDeliveryPlusConnecting(true);
+      setDeliveryPlusResult(null);
+      try {
+        const { data: sessionData } = await supabase.auth.getSession();
+        const accessToken = sessionData.session?.access_token;
+        if (!accessToken) throw new Error('Entre na sua conta MenuJunior para autorizar.');
+        const response = await fetch('/api/integracoes/deliveryplus/exchange', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${accessToken}`,
+          },
+          body: JSON.stringify({ restaurante_id: restaurante.id, code: deliveryPlusCode }),
+        });
+        const payload = await response.json().catch(() => ({}));
+        if (!response.ok || payload?.success !== true) {
+          throw new Error(payload?.error || 'Não foi possível conectar ao DeliveryPlus.');
+        }
+        setDeliveryPlusResult({ ok: true, message: 'Restaurante conectado ao DeliveryPlus. Você já pode voltar ao painel de entregas.' });
+      } catch (error: any) {
+        setDeliveryPlusResult({ ok: false, message: error?.message || 'Falha ao autorizar integração.' });
+      } finally {
+        setDeliveryPlusConnecting(false);
+      }
+    };
+
+    return (
+      <div className="min-h-screen bg-stone-100 flex items-center justify-center p-5">
+        <div className="w-full max-w-lg bg-white rounded-3xl border border-stone-200 shadow-xl p-7 space-y-5">
+          <div className="w-14 h-14 rounded-2xl bg-orange-100 text-orange-700 flex items-center justify-center text-2xl font-black">DP</div>
+          <div>
+            <h1 className="text-2xl font-black text-stone-900">Conectar ao DeliveryPlus</h1>
+            <p className="text-sm text-stone-600 mt-2">Autorize o envio dos pedidos deste restaurante para o painel de entregas.</p>
+          </div>
+          {!deliveryPlusCode ? (
+            <p className="text-sm text-red-700 bg-red-50 rounded-xl p-3">Código de autorização ausente ou inválido. Volte ao DeliveryPlus e inicie a conexão novamente.</p>
+          ) : !restaurante?.id ? (
+            <p className="text-sm text-amber-800 bg-amber-50 rounded-xl p-3">Não foi possível identificar o restaurante ativo nesta conta. Selecione/acesse o restaurante correto e tente novamente.</p>
+          ) : (
+            <div className="rounded-2xl border border-stone-200 p-4">
+              <p className="text-xs uppercase tracking-wider font-bold text-stone-500">Restaurante que será conectado</p>
+              <p className="font-extrabold text-stone-900 mt-1">{restaurante.nome}</p>
+              <p className="text-xs text-stone-500 mt-3">Ao autorizar, o MenuJunior enviará ao DeliveryPlus os pedidos deste restaurante quando entrarem em preparo, ficarem prontos ou forem cancelados.</p>
+            </div>
+          )}
+          {deliveryPlusResult && (
+            <p className={`text-sm rounded-xl p-3 ${deliveryPlusResult.ok ? 'bg-emerald-50 text-emerald-800' : 'bg-red-50 text-red-700'}`}>{deliveryPlusResult.message}</p>
+          )}
+          <div className="flex gap-3">
+            <button type="button" onClick={() => { window.location.href = 'https://delivery-plus.iota.vercel.app/app-restaurante'; }} className="flex-1 rounded-xl border border-stone-300 px-4 py-3 text-sm font-bold">Cancelar</button>
+            <button type="button" onClick={authorizeDeliveryPlus} disabled={!restaurante?.id || !deliveryPlusCode || deliveryPlusConnecting || deliveryPlusResult?.ok} className="flex-1 rounded-xl bg-orange-600 hover:bg-orange-700 disabled:opacity-50 text-white px-4 py-3 text-sm font-bold">
+              {deliveryPlusConnecting ? 'Conectando...' : deliveryPlusResult?.ok ? 'Conectado' : 'Autorizar conexão'}
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="min-h-screen bg-stone-50 text-stone-900 flex flex-col md:flex-row antialiased font-sans">
       {/* Desktop Fixed Sidebar */}
@@ -1228,6 +1298,8 @@ function AppContent() {
               ? 'Avaliações'
               : activeTab === 'pixels'
               ? 'Pixels e Conversões'
+              : activeTab === 'integracoes'
+              ? 'Integrações'
               : activeTab === 'planos'
               ? 'Planos de Assinatura'
               : 'Painel'
@@ -1550,6 +1622,11 @@ function AppContent() {
               user={currentUser}
             />
           )
+        ) : activeTab === 'integracoes' && currentUser ? (
+          <IntegracoesView
+            restauranteId={currentUser.restauranteId || restaurante?.id}
+            restauranteNome={restaurante?.nome || currentUser.restaurantName}
+          />
         ) : activeTab === 'planos' ? (
           <PlanosView
             currentPlan={currentPlan}

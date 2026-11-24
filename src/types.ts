@@ -256,7 +256,7 @@ export function normalizePlano(raw?: string | null): PlanoAssinatura {
   return 'plus';
 }
 
-export type ActiveTab = 'pedidos' | 'cardapio' | 'clientes' | 'promocoes' | 'configuracoes' | 'whatsapp' | 'juninho' | 'planos' | 'impressora' | 'avaliacoes' | 'pixels';
+export type ActiveTab = 'pedidos' | 'cardapio' | 'clientes' | 'promocoes' | 'configuracoes' | 'whatsapp' | 'juninho' | 'planos' | 'impressora' | 'avaliacoes' | 'pixels' | 'integracoes';
 
 export type PixelPlataforma = 'meta';
 

@@ -580,6 +580,35 @@ export async function fetchOrdersFromDatabase(restauranteId: string): Promise<Or
   return data.map(mapDbOrderToAppOrder);
 }
 
+async function notifyDeliveryPlusOrderEvent(orderId: string, event: string): Promise<void> {
+  if (!supabase || typeof window === 'undefined') return;
+  try {
+    const [{ data: sessionData }, { data: order }] = await Promise.all([
+      supabase.auth.getSession(),
+      supabase.from('pedidos').select('restaurante_id').eq('id', orderId).maybeSingle(),
+    ]);
+    const accessToken = sessionData?.session?.access_token;
+    if (!accessToken || !order?.restaurante_id) return;
+    const response = await fetch('/api/integracoes/deliveryplus/event', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${accessToken}`,
+      },
+      body: JSON.stringify({
+        restaurante_id: order.restaurante_id,
+        order_id: orderId,
+        event,
+      }),
+    });
+    if (!response.ok) {
+      console.warn('[DeliveryPlus] Não foi possível sincronizar o evento:', response.status);
+    }
+  } catch (error) {
+    console.warn('[DeliveryPlus] Falha na sincronização; operação local foi salva:', error);
+  }
+}
+
 export async function updateDbOrderStatus(
   orderId: string,
   newStatus: OrderStatus,
@@ -613,6 +642,13 @@ export async function updateDbOrderStatus(
     console.error('Erro ao atualizar status do pedido:', error);
     throw error;
   }
+
+  const deliveryPlusEvents: Record<string, string> = {
+    em_preparo: 'order.preparing',
+    pronto: 'order.ready',
+  };
+  const integrationEvent = deliveryPlusEvents[newStatus];
+  if (integrationEvent) await notifyDeliveryPlusOrderEvent(orderId, integrationEvent);
 }
 
 export async function cancelDbOrder(
@@ -646,6 +682,7 @@ export async function cancelDbOrder(
     });
 
     if (!rpcErr && rpcRes && rpcRes.success) {
+      await notifyDeliveryPlusOrderEvent(orderId, 'order.cancelled');
       return {
         success: true,
         pontosEstornados: Number(rpcRes.pontos_estornados || 0),
@@ -691,6 +728,7 @@ export async function cancelDbOrder(
     throw updateErr;
   }
   result.success = true;
+  await notifyDeliveryPlusOrderEvent(orderId, 'order.cancelled');
 
   if (!pedido) {
     return result;

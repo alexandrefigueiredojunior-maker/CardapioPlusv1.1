@@ -2130,6 +2130,519 @@ app.put('/api/admin/avaliacoes-config', async (req, res) => {
 });
 
 // ==============================================================================
+/* Consulta o status da conexão sem expor token, webhook ou dados sensíveis. */
+app.post('/api/integracoes/deliveryplus/status', async (req, res) => {
+  res.setHeader('Content-Type', 'application/json');
+  res.setHeader('Cache-Control', 'no-store');
+
+  try {
+    const restauranteId = String(req.body?.restauranteId || req.body?.restaurante_id || '').trim();
+    if (!restauranteId) {
+      return res.status(400).json({ success: false, error: 'Restaurante não informado.' });
+    }
+
+    const auth = await authorizeRestaurantAdmin(req, restauranteId, false);
+    if (!auth.ok) {
+      return res.status(auth.status || 403).json({
+        success: false,
+        error: auth.error || 'Acesso negado.',
+      });
+    }
+
+    const serviceDb = getServiceRoleSupabase();
+    if (!serviceDb) {
+      return res.status(503).json({ success: false, error: 'Banco de dados indisponível.' });
+    }
+
+    const { data: integration, error } = await serviceDb
+      .from('integracoes_deliveryplus')
+      .select('ativo, conectado_em, ultimo_envio_em, deliveryplus_restaurante_id')
+      .eq('restaurante_id', restauranteId)
+      .maybeSingle();
+
+    if (error) {
+      console.error('[DeliveryPlus status] Falha ao consultar conexão:', error.message);
+      return res.status(500).json({ success: false, error: 'Não foi possível consultar a conexão.' });
+    }
+
+    let connected = integration?.ativo === true;
+    let connectedAt = integration?.conectado_em || null;
+    let lastEventAt = integration?.ultimo_envio_em || null;
+
+    // Sincroniza a situação local com o DeliveryPlus. Se a conexão tiver sido
+    // revogada por lá, remove também o token criptografado deste lado.
+    if (connected) {
+      const clientSecret = (process.env.DELIVERYPLUS_CLIENT_SECRET || '').trim();
+      const connectUrl = (process.env.DELIVERYPLUS_CONNECT_URL || '').trim();
+      if (!clientSecret || !connectUrl.startsWith('https://')) {
+        return res.status(503).json({ success: false, error: 'Não foi possível validar a conexão remota.' });
+      }
+
+      const deliveryPlusRestaurantId = String(integration?.deliveryplus_restaurante_id || '').trim();
+      if (!deliveryPlusRestaurantId) {
+        // Registro antigo sem o vínculo entre os IDs dos dois projetos.
+        // Não apagar credenciais nem inferir desconexão: exigir nova autorização.
+        return res.status(200).json({
+          success: true,
+          connected: false,
+          requiresReauthorization: true,
+          connectedAt,
+          lastEventAt,
+        });
+      }
+
+      const remoteResponse = await fetch(connectUrl, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-integration-secret': clientSecret,
+        },
+        body: JSON.stringify({ action: 'remote_status', restaurante_id: deliveryPlusRestaurantId }),
+      });
+      const remotePayload: any = await remoteResponse.json().catch(() => ({}));
+
+      if (!remoteResponse.ok || remotePayload?.success !== true) {
+        console.error('[DeliveryPlus status] Falha na validação remota:', remoteResponse.status, remotePayload?.error);
+        return res.status(502).json({ success: false, error: 'Não foi possível confirmar o status no DeliveryPlus.' });
+      }
+
+      if (remotePayload.connected !== true) {
+        const { error: deactivateError } = await serviceDb
+          .from('integracoes_deliveryplus')
+          .update({ ativo: false, updated_at: new Date().toISOString() })
+          .eq('restaurante_id', restauranteId);
+        if (deactivateError) {
+          console.error('[DeliveryPlus status] Falha ao marcar conexão revogada:', deactivateError.message);
+          return res.status(500).json({ success: false, error: 'A conexão foi revogada, mas não foi possível atualizar o status local.' });
+        }
+        connected = false;
+      }
+    }
+
+    return res.status(200).json({
+      success: true,
+      connected,
+      connectedAt,
+      lastEventAt,
+    });
+  } catch (error: any) {
+    console.error('[DeliveryPlus status] Erro:', error);
+    return res.status(500).json({ success: false, error: 'Falha ao consultar o status da integração.' });
+  }
+});
+
+app.post('/api/integracoes/deliveryplus/disconnect', async (req, res) => {
+  res.setHeader('Content-Type', 'application/json');
+  res.setHeader('Cache-Control', 'no-store');
+
+  try {
+    const restauranteId = String(req.body?.restauranteId || req.body?.restaurante_id || '').trim();
+    if (!restauranteId) {
+      return res.status(400).json({ success: false, error: 'Restaurante não informado.' });
+    }
+
+    const auth = await authorizeRestaurantAdmin(req, restauranteId, false);
+    if (!auth.ok) {
+      return res.status(auth.status || 403).json({
+        success: false,
+        error: auth.error || 'Acesso negado.',
+      });
+    }
+
+    const serviceDb = getServiceRoleSupabase();
+    if (!serviceDb) {
+      return res.status(503).json({ success: false, error: 'Banco de dados indisponível.' });
+    }
+
+    const { data: integration, error: integrationError } = await serviceDb
+      .from('integracoes_deliveryplus')
+      .select('deliveryplus_restaurante_id')
+      .eq('restaurante_id', restauranteId)
+      .maybeSingle();
+
+    if (integrationError) {
+      console.error('[DeliveryPlus disconnect] Falha ao consultar vínculo:', integrationError.message);
+      return res.status(500).json({ success: false, error: 'Não foi possível consultar a conexão local.' });
+    }
+
+    const deliveryPlusRestaurantId = String(integration?.deliveryplus_restaurante_id || '').trim();
+    if (!deliveryPlusRestaurantId) {
+      return res.status(409).json({
+        success: false,
+        error: 'Esta conexão precisa ser autorizada novamente antes de ser desconectada.',
+      });
+    }
+
+    const clientSecret = (process.env.DELIVERYPLUS_CLIENT_SECRET || '').trim();
+    const connectUrl = (process.env.DELIVERYPLUS_CONNECT_URL || '').trim();
+    if (!clientSecret || !connectUrl.startsWith('https://')) {
+      return res.status(503).json({ success: false, error: 'Integração ainda não configurada no servidor.' });
+    }
+
+    // Primeiro revoga no DeliveryPlus. Só apaga a credencial local depois
+    // de confirmar que o outro sistema bloqueou os próximos eventos.
+    const remoteResponse = await fetch(connectUrl, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-integration-secret': clientSecret,
+      },
+      body: JSON.stringify({ action: 'revoke', restaurante_id: deliveryPlusRestaurantId }),
+    });
+    const remotePayload: any = await remoteResponse.json().catch(() => ({}));
+
+    if (!remoteResponse.ok || remotePayload?.success !== true || remotePayload?.disconnected !== true) {
+      console.error('[DeliveryPlus disconnect] Falha na revogação remota:', remoteResponse.status, remotePayload?.error);
+      return res.status(502).json({
+        success: false,
+        error: remotePayload?.error || 'Não foi possível revogar a conexão no DeliveryPlus.',
+      });
+    }
+
+    const { error: deleteError } = await serviceDb
+      .from('integracoes_deliveryplus')
+      .delete()
+      .eq('restaurante_id', restauranteId);
+
+    if (deleteError) {
+      console.error('[DeliveryPlus disconnect] Falha ao remover credencial local:', deleteError.message);
+      return res.status(500).json({ success: false, error: 'Conexão revogada, mas não foi possível remover a credencial local.' });
+    }
+
+    return res.status(200).json({
+      success: true,
+      disconnected: true,
+      message: 'Integração desconectada nos dois sistemas.',
+    });
+  } catch (error: any) {
+    console.error('[DeliveryPlus disconnect] Erro:', error);
+    return res.status(500).json({ success: false, error: 'Falha ao desconectar a integração.' });
+  }
+});
+
+// ==============================================================================
+// INTEGRAÇÃO DELIVERYPLUS: troca do código de autorização por credencial por restaurante.
+app.post('/api/integracoes/deliveryplus/exchange', async (req, res) => {
+  res.setHeader('Content-Type', 'application/json');
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    const restauranteId = String(req.body?.restaurante_id || '').trim();
+    const code = String(req.body?.code || '').trim();
+    if (!code || code.length < 20) {
+      return res.status(400).json({ success: false, error: 'Código de autorização inválido.' });
+    }
+
+    const auth = await authorizeRestaurantAdmin(req, restauranteId, false);
+    if (!auth.ok) {
+      return res.status(auth.status || 403).json({ success: false, error: auth.error || 'Acesso negado.' });
+    }
+
+    const clientSecret = (process.env.DELIVERYPLUS_CLIENT_SECRET || '').trim();
+    if (!clientSecret) {
+      return res.status(503).json({ success: false, error: 'Integração ainda não configurada no servidor.' });
+    }
+
+    const connectUrl = (process.env.DELIVERYPLUS_CONNECT_URL || '').trim();
+    if (!connectUrl.startsWith('https://')) {
+      return res.status(503).json({ success: false, error: 'URL da autorização do DeliveryPlus não configurada.' });
+    }
+    const response = await fetch(connectUrl, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-integration-secret': clientSecret,
+      },
+      body: JSON.stringify({ action: 'exchange', code }),
+    });
+    const payload: any = await response.json().catch(() => ({}));
+    if (!response.ok || payload?.success !== true || !payload?.access_token || !payload?.webhook_url || !payload?.deliveryplus_restaurant_id) {
+      console.error('[DeliveryPlus OAuth] Falha na troca do código:', response.status, payload?.error);
+      return res.status(502).json({ success: false, error: payload?.error || 'Não foi possível concluir a conexão.' });
+    }
+
+    const serviceDb = getServiceRoleSupabase();
+    if (!serviceDb) {
+      return res.status(503).json({ success: false, error: 'Banco de dados indisponível para concluir a conexão.' });
+    }
+
+    const encryptedToken = encryptPixelSecret(String(payload.access_token));
+    const { error: saveError } = await serviceDb.from('integracoes_deliveryplus').upsert({
+      restaurante_id: restauranteId,
+      deliveryplus_restaurante_id: String(payload.deliveryplus_restaurant_id),
+      webhook_url: String(payload.webhook_url),
+      access_token_encrypted: encryptedToken,
+      access_token_last4: String(payload.access_token).slice(-4),
+      ativo: true,
+      conectado_em: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    }, { onConflict: 'restaurante_id' });
+
+    if (saveError) {
+      console.error('[DeliveryPlus OAuth] Falha ao salvar credencial:', saveError.message);
+      return res.status(500).json({ success: false, error: 'Autorizado, mas não foi possível salvar a conexão.' });
+    }
+
+    return res.status(200).json({ success: true, message: 'DeliveryPlus conectado com sucesso.' });
+  } catch (error: any) {
+    console.error('[DeliveryPlus OAuth] Erro:', error);
+    return res.status(500).json({ success: false, error: 'Falha ao conectar ao DeliveryPlus.' });
+  }
+});
+
+// INTEGRAÇÃO DELIVERYPLUS: eventos autenticados por restaurante
+// ==============================================================================
+app.post('/api/integracoes/deliveryplus/event', async (req, res) => {
+  res.setHeader('Content-Type', 'application/json');
+  res.setHeader('Cache-Control', 'no-store');
+
+  try {
+    const restauranteId = String(req.body?.restaurante_id || '').trim();
+    const orderId = String(req.body?.order_id || '').trim();
+    const eventType = String(req.body?.event || '').trim();
+    const eventToStatus: Record<string, string> = {
+      'order.preparing': 'em_preparo',
+      'order.ready': 'pronto',
+      'order.cancelled': 'cancelado',
+    };
+
+    if (!orderId || !eventToStatus[eventType]) {
+      return res.status(400).json({ success: false, error: 'Pedido ou evento inválido.' });
+    }
+
+    const auth = await authorizeRestaurantAdmin(req, restauranteId, false);
+    if (!auth.ok) {
+      return res.status(auth.status || 403).json({ success: false, error: auth.error || 'Acesso negado.' });
+    }
+
+    const serviceDb = getServiceRoleSupabase();
+    if (!serviceDb) {
+      return res.status(503).json({ success: false, error: 'Integração temporariamente indisponível.' });
+    }
+
+    const { data: order, error: orderError } = await serviceDb
+      .from('pedidos')
+      .select('id, empresa_id, restaurante_id, codigo_pedido, tipo_entrega, status, cliente_id, endereco_entrega, forma_pagamento, observacao, valor_total')
+      .eq('id', orderId)
+      .eq('restaurante_id', restauranteId)
+      .maybeSingle();
+
+    if (orderError || !order) {
+      return res.status(404).json({ success: false, error: 'Pedido não encontrado neste restaurante.' });
+    }
+
+    if (order.status !== eventToStatus[eventType]) {
+      return res.status(409).json({
+        success: false,
+        ignored: true,
+        error: 'O status atual do pedido não corresponde ao evento solicitado.',
+      });
+    }
+
+    if (order.tipo_entrega !== 'delivery') {
+      return res.status(200).json({ success: true, ignored: true, reason: 'Pedido não é delivery.' });
+    }
+
+    const [{ data: integration, error: integrationError }, { data: customer }] = await Promise.all([
+      serviceDb.from('integracoes_deliveryplus')
+        .select('id, webhook_url, access_token_encrypted, ativo')
+        .eq('restaurante_id', restauranteId)
+        .eq('ativo', true)
+        .maybeSingle(),
+      order.cliente_id
+        ? serviceDb.from('clientes').select('nome, telefone').eq('id', order.cliente_id).maybeSingle()
+        : Promise.resolve({ data: null }),
+    ]);
+
+    if (integrationError) {
+      console.error('[DeliveryPlus] Falha ao consultar integração:', integrationError.message);
+      return res.status(500).json({ success: false, error: 'Não foi possível consultar a integração.' });
+    }
+    if (!integration) {
+      return res.status(200).json({ success: true, ignored: true, reason: 'DeliveryPlus não conectado.' });
+    }
+
+    let accessToken = '';
+    try {
+      accessToken = decryptPixelSecret(String(integration.access_token_encrypted || ''));
+    } catch (error: any) {
+      console.error('[DeliveryPlus] Falha ao descriptografar credencial:', error?.message);
+      return res.status(503).json({ success: false, error: 'Credencial da integração indisponível.' });
+    }
+    if (!accessToken || !String(integration.webhook_url || '').startsWith('https://')) {
+      return res.status(503).json({ success: false, error: 'Integração sem credenciais válidas.' });
+    }
+
+    const { data: items, error: itemsError } = await serviceDb
+      .from('pedido_itens')
+      .select('id, nome_produto, quantidade, preco_unitario, valor_total, observacao')
+      .eq('pedido_id', orderId);
+    if (itemsError) {
+      return res.status(500).json({ success: false, error: 'Não foi possível carregar os itens do pedido.' });
+    }
+
+    const eventOrder = {
+      tipo_entrega: order.tipo_entrega,
+      codigo_pedido: order.codigo_pedido || order.id,
+      cliente_nome: customer?.nome || 'Cliente',
+      cliente_telefone: customer?.telefone || null,
+      endereco_entrega: order.endereco_entrega || '',
+      forma_pagamento: order.forma_pagamento || null,
+      observacao: order.observacao || null,
+      valor_total: Number(order.valor_total || 0),
+      itens: items || [],
+    };
+
+    const response = await fetch(String(integration.webhook_url), {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${accessToken}`,
+      },
+      body: JSON.stringify({ order_id: order.id, event: eventType, order: eventOrder }),
+    });
+    const responseBody: any = await response.json().catch(() => ({}));
+
+    if (!response.ok || responseBody?.success !== true) {
+      console.error('[DeliveryPlus] Webhook rejeitou evento:', response.status, responseBody);
+      return res.status(502).json({ success: false, error: 'DeliveryPlus não confirmou o recebimento do evento.' });
+    }
+
+    await serviceDb.from('integracoes_deliveryplus')
+      .update({ ultimo_envio_em: new Date().toISOString(), updated_at: new Date().toISOString() })
+      .eq('id', integration.id);
+
+    return res.status(200).json({ success: true, deliveryplus: responseBody });
+  } catch (error: any) {
+    console.error('[API DeliveryPlus event] Erro:', error);
+    return res.status(500).json({ success: false, error: 'Falha ao enviar evento ao DeliveryPlus.' });
+  }
+});
+
+
+// DELIVERYPLUS -> MENUJUNIOR: sincronizar status da entrega do motoboy
+app.post('/api/integracoes/deliveryplus/order-status', async (req, res) => {
+  res.setHeader('Content-Type', 'application/json');
+  res.setHeader('Cache-Control', 'no-store');
+
+  try {
+    const providedHash = String(req.headers.authorization || '')
+      .replace(/^Bearer\s+/i, '')
+      .trim()
+      .toLowerCase();
+    const deliveryplusRestaurantId = String(req.body?.deliveryplus_restaurante_id || '').trim();
+    const sourceOrderId = String(req.body?.origem_pedido_id || '').trim();
+    const incomingStatus = String(req.body?.status || '').trim();
+
+    const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    if (!/^[0-9a-f]{64}$/.test(providedHash) ||
+        !uuidPattern.test(deliveryplusRestaurantId) ||
+        !uuidPattern.test(sourceOrderId) ||
+        !['em_entrega', 'entregue'].includes(incomingStatus)) {
+      return res.status(400).json({ success: false, error: 'Dados de sincronização inválidos.' });
+    }
+
+    const serviceDb = getServiceRoleSupabase();
+    if (!serviceDb) {
+      return res.status(503).json({ success: false, error: 'Integração temporariamente indisponível.' });
+    }
+
+    const { data: integration, error: integrationError } = await serviceDb
+      .from('integracoes_deliveryplus')
+      .select('id, restaurante_id, access_token_encrypted, ativo')
+      .eq('deliveryplus_restaurante_id', deliveryplusRestaurantId)
+      .eq('ativo', true)
+      .maybeSingle();
+
+    if (integrationError || !integration) {
+      console.error('[DeliveryPlus status callback] Integração não encontrada:', integrationError?.message);
+      return res.status(404).json({ success: false, error: 'Integração ativa não encontrada.' });
+    }
+
+    let accessToken = '';
+    try {
+      accessToken = decryptPixelSecret(String(integration.access_token_encrypted || ''));
+    } catch (error: any) {
+      console.error('[DeliveryPlus status callback] Falha ao descriptografar credencial:', error?.message);
+      return res.status(503).json({ success: false, error: 'Credencial da integração indisponível.' });
+    }
+
+    if (!accessToken) {
+      return res.status(503).json({ success: false, error: 'Credencial da integração vazia.' });
+    }
+
+    const expectedHash = crypto.createHash('sha256').update(accessToken, 'utf8').digest();
+    const suppliedHash = Buffer.from(providedHash, 'hex');
+    if (suppliedHash.length !== expectedHash.length || !crypto.timingSafeEqual(expectedHash, suppliedHash)) {
+      return res.status(401).json({ success: false, error: 'Credencial inválida.' });
+    }
+
+    const { data: order, error: orderError } = await serviceDb
+      .from('pedidos')
+      .select('id, status, tipo_entrega')
+      .eq('id', sourceOrderId)
+      .eq('restaurante_id', integration.restaurante_id)
+      .maybeSingle();
+
+    if (orderError || !order) {
+      return res.status(404).json({ success: false, error: 'Pedido de origem não encontrado.' });
+    }
+
+    if (order.tipo_entrega !== 'delivery') {
+      return res.status(200).json({ success: true, ignored: true, reason: 'Pedido não é delivery.' });
+    }
+
+    const completedStatuses = ['entregue', 'finalizado'];
+    if (incomingStatus === 'em_entrega' && order.status === 'em_entrega') {
+      return res.status(200).json({ success: true, status: order.status, unchanged: true });
+    }
+    if (incomingStatus === 'entregue' && completedStatuses.includes(String(order.status))) {
+      return res.status(200).json({ success: true, status: order.status, unchanged: true });
+    }
+    if (['cancelado', 'cancelada'].includes(String(order.status))) {
+      return res.status(409).json({ success: false, error: 'O pedido foi cancelado no MenuJunior.' });
+    }
+
+    const allowedToStart = ['pendente', 'em_preparo', 'pronto', 'aguardando_motoboy', 'em_rota'];
+    const allowedToFinish = ['pendente', 'em_preparo', 'em_entrega', 'pronto', 'aguardando_motoboy', 'em_rota'];
+    const allowedCurrentStatuses = incomingStatus === 'em_entrega' ? allowedToStart : allowedToFinish;
+    if (!allowedCurrentStatuses.includes(String(order.status))) {
+      return res.status(409).json({
+        success: false,
+        error: `Não é possível alterar o pedido de "${order.status}" para "${incomingStatus}".`,
+      });
+    }
+
+    const { data: updatedOrder, error: updateError } = await serviceDb
+      .from('pedidos')
+      .update({ status: incomingStatus })
+      .eq('id', sourceOrderId)
+      .eq('restaurante_id', integration.restaurante_id)
+      .select('id, codigo_pedido, status')
+      .single();
+
+    if (updateError || !updatedOrder) {
+      console.error('[DeliveryPlus status callback] Falha ao atualizar pedido:', updateError?.message);
+      return res.status(500).json({ success: false, error: 'Não foi possível atualizar o status do pedido.' });
+    }
+
+    await serviceDb
+      .from('integracoes_deliveryplus')
+      .update({ ultimo_envio_em: new Date().toISOString(), updated_at: new Date().toISOString() })
+      .eq('id', integration.id);
+
+    return res.status(200).json({
+      success: true,
+      order_id: updatedOrder.id,
+      codigo_pedido: updatedOrder.codigo_pedido,
+      status: updatedOrder.status,
+    });
+  } catch (error: any) {
+    console.error('[DeliveryPlus status callback] Erro:', error);
+    return res.status(500).json({ success: false, error: 'Falha ao sincronizar status do pedido.' });
+  }
+});
+
+// ==============================================================================
 // MÓDULO PIXELS E CONVERSÕES (META PIXEL + CONVERSIONS API / CAPI)
 // ==============================================================================
 
@@ -2346,7 +2859,8 @@ function isRestaurantBasicoPlan(restRow: any): boolean {
 
 async function authorizeRestaurantAdmin(
   req: express.Request,
-  restauranteId: string
+  restauranteId: string,
+  requirePlusPlan = true
 ): Promise<{
   ok: boolean;
   userId?: string;
@@ -2411,7 +2925,7 @@ async function authorizeRestaurantAdmin(
     return { ok: false, status: 403, error: 'Acesso negado às configurações deste restaurante.' };
   }
 
-  if (isRestaurantBasicoPlan(restRow)) {
+  if (requirePlusPlan && isRestaurantBasicoPlan(restRow)) {
     return {
       ok: false,
       status: 403,
