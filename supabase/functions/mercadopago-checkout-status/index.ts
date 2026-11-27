@@ -177,7 +177,7 @@ Deno.serve(async (req: Request) => {
 
     const { data: session, error } = await supabaseAdmin
       .from("mercadopago_checkout_sessions")
-      .select("id, restaurante_id, payment_status, pedido_id, valor_total, expires_at")
+      .select("id, restaurante_id, payment_status, pedido_id, valor_total, expires_at, order_data")
       .eq("id", sessionId)
       .eq("restaurante_id", restauranteId)
       .maybeSingle();
@@ -199,12 +199,16 @@ Deno.serve(async (req: Request) => {
       orderCode = order?.codigo_pedido || (order?.numero_pedido ? String(order.numero_pedido) : null);
     }
 
+    const pixData = session.order_data?.mp_pix || {};
+
     return jsonResponse(origin, {
       status,
       order_id: session.pedido_id || null,
       order_code: orderCode,
       amount: Number(session.valor_total || 0),
       expires_at: session.expires_at,
+      qr_code: status === "pending" ? String(pixData.qr_code || "") : null,
+      qr_code_base64: status === "pending" ? String(pixData.qr_code_base64 || "") : null,
     });
   } catch {
     return jsonResponse(origin, { error: "INTERNAL_ERROR" }, 500);

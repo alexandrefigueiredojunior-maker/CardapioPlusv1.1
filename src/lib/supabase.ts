@@ -3250,6 +3250,8 @@ export interface MercadoPagoPublicCheckoutStatus {
   order_code?: string | null;
   amount?: number;
   expires_at?: string;
+  qr_code?: string | null;
+  qr_code_base64?: string | null;
 }
 
 export async function isMercadoPagoConnectedPublic(restauranteId: string): Promise<boolean> {
@@ -3269,7 +3271,6 @@ export async function createMercadoPagoCheckout(params: {
   cliente_id?: string;
   cliente_nome: string;
   cliente_telefone: string;
-  cliente_email: string;
   tipo_entrega: 'delivery' | 'retirada' | 'mesa';
   mesa_numero?: string;
   distancia_km?: number;
@@ -3294,7 +3295,15 @@ export async function createMercadoPagoCheckout(params: {
     observacao?: string;
     adicionais?: { adicional_id: string }[];
   }[];
-}): Promise<{ init_point: string; session_id: string; amount: number }> {
+}): Promise<{
+  session_id: string;
+  payment_id: string;
+  qr_code: string;
+  qr_code_base64: string;
+  ticket_url?: string | null;
+  amount: number;
+  expires_at?: string;
+}> {
   if (!supabase) throw new Error('Supabase não configurado');
 
   const { data, error } = await supabase.functions.invoke('mercadopago-checkout-create', {
@@ -3313,14 +3322,26 @@ export async function createMercadoPagoCheckout(params: {
     throw new Error(serverMessage || error.message || 'Não foi possível iniciar o pagamento online.');
   }
 
-  if (!data?.success || typeof data?.init_point !== 'string' || !data?.session_id) {
-    throw new Error(data?.message || data?.error || 'O Mercado Pago não retornou o link de pagamento.');
+  if (
+    !data?.success ||
+    !data?.session_id ||
+    !data?.payment_id ||
+    typeof data?.qr_code !== 'string' ||
+    !data.qr_code ||
+    typeof data?.qr_code_base64 !== 'string' ||
+    !data.qr_code_base64
+  ) {
+    throw new Error(data?.message || data?.error || 'O Mercado Pago não retornou o QR Code Pix.');
   }
 
   return {
-    init_point: data.init_point,
     session_id: String(data.session_id),
+    payment_id: String(data.payment_id),
+    qr_code: data.qr_code,
+    qr_code_base64: data.qr_code_base64,
+    ticket_url: typeof data.ticket_url === 'string' ? data.ticket_url : null,
     amount: Number(data.amount || 0),
+    expires_at: typeof data.expires_at === 'string' ? data.expires_at : undefined,
   };
 }
 

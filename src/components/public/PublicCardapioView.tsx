@@ -334,11 +334,16 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
     }
   });
 
-  // E-mail usado no checkout online (preferencialmente recuperado do perfil do cliente).
-  const [customerEmail, setCustomerEmail] = useState('');
-  const [emailInput, setEmailInput] = useState('');
-  const [isEmailModalOpen, setIsEmailModalOpen] = useState(false);
-  const [emailModalError, setEmailModalError] = useState<string | null>(null);
+  // Pagamento único via Pix, com QR Code renderizado dentro do cardápio.
+  const [pixCheckout, setPixCheckout] = useState<{
+    session_id: string;
+    qr_code: string;
+    qr_code_base64: string;
+    amount: number;
+    expires_at?: string;
+  } | null>(null);
+  const [activePixSessionId, setActivePixSessionId] = useState<string | null>(null);
+  const [isPixModalOpen, setIsPixModalOpen] = useState(false);
 
   // Verificação em tempo real de telefone e bloqueio do campo de nome
   const [isCheckingCustomerPhone, setIsCheckingCustomerPhone] = useState(false);
@@ -359,7 +364,7 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
   const [addressCep, setAddressCep] = useState('');
   const [paymentMethod, setPaymentMethod] = useState<
     'pix' | 'cartao_credito' | 'cartao_debito' | 'dinheiro' | 'mercado_pago_online'
-  >('pix');
+  >('mercado_pago_online');
   const [changeFor, setChangeFor] = useState('');
   const [orderNotes, setOrderNotes] = useState('');
   const [isSubmittingOrder, setIsSubmittingOrder] = useState(false);
@@ -563,91 +568,93 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
     };
   }, [restaurante?.id]);
 
-  // O retorno do Checkout Pro não é prova de pagamento; a confirmação vem do backend/webhook.
+  // Retoma um Pix pendente ao recarregar a página e acompanha a confirmação pelo webhook.
   useEffect(() => {
     if (!restaurante?.id) return;
-    const returnUrl = new URL(window.location.href);
-    const sessionId = returnUrl.searchParams.get('mp_session_id');
-    const returnResult = returnUrl.searchParams.get('mp_result');
-    if (!sessionId) return;
+    const sessionId = new URL(window.location.href).searchParams.get('mp_session_id');
+    if (sessionId) setActivePixSessionId(sessionId);
+  }, [restaurante?.id]);
 
-    const clearReturnParameters = () => {
+  useEffect(() => {
+    if (!restaurante?.id || !activePixSessionId) return;
+
+    let cancelled = false;
+    const clearPaymentUrl = () => {
       const cleanUrl = new URL(window.location.href);
       cleanUrl.searchParams.delete('mp_session_id');
       cleanUrl.searchParams.delete('mp_result');
       window.history.replaceState({}, '', `${cleanUrl.pathname}${cleanUrl.search}${cleanUrl.hash}`);
     };
 
-    let cancelled = false;
-    setMpReturnNotice({
-      kind: 'loading',
-      title: 'Conferindo seu pagamento',
-      message: 'Estamos aguardando a confirmação segura do Mercado Pago.',
-    });
-
-    const checkPayment = async () => {
-      try {
-        for (let attempt = 0; attempt < 8; attempt++) {
+    const watchPayment = async () => {
+      while (!cancelled) {
+        try {
+          const result = await fetchMercadoPagoCheckoutStatus(restaurante.id, activePixSessionId);
           if (cancelled) return;
-          const result = await fetchMercadoPagoCheckoutStatus(restaurante.id, sessionId);
+
+          if (result.status === 'pending' && result.qr_code && result.qr_code_base64) {
+            setPixCheckout((current) => current?.session_id === activePixSessionId
+              ? current
+              : {
+                  session_id: activePixSessionId,
+                  qr_code: result.qr_code || '',
+                  qr_code_base64: result.qr_code_base64 || '',
+                  amount: Number(result.amount || 0),
+                  expires_at: result.expires_at,
+                });
+            setIsPixModalOpen(true);
+            setMpReturnNotice(null);
+          }
 
           if (result.status === 'approved') {
-            if (!cancelled) {
-              setMpReturnNotice({
-                kind: 'success',
-                title: 'Pagamento aprovado!',
-                message: result.order_code
-                  ? `Pedido #${String(result.order_code).replace(/^#+/, '')} confirmado. O restaurante já recebeu seu pedido.`
-                  : 'Pagamento aprovado. O restaurante já recebeu seu pedido.',
-              });
-              clearCartAfterSuccessfulOrder();
-              setCheckoutError(null);
-              clearReturnParameters();
-            }
+            setIsPixModalOpen(false);
+            setPixCheckout(null);
+            setMpReturnNotice({
+              kind: 'success',
+              title: 'Pagamento aprovado!',
+              message: result.order_code
+                ? `Pedido #${String(result.order_code).replace(/^#+/, '')} confirmado. O restaurante já recebeu seu pedido.`
+                : 'Pagamento aprovado. O restaurante já recebeu seu pedido.',
+            });
+            clearCartAfterSuccessfulOrder();
+            setCheckoutError(null);
+            clearPaymentUrl();
+            setActivePixSessionId(null);
             return;
           }
 
-          if (result.status === 'expired' || result.status === 'failed' || result.status === 'cancelled') {
-            if (!cancelled) {
-              setMpReturnNotice({
-                kind: 'error',
-                title: 'Pagamento não concluído',
-                message: 'O pagamento não foi aprovado. Volte ao cardápio para tentar novamente.',
-              });
-              clearReturnParameters();
-            }
+          if (['expired', 'failed', 'cancelled', 'rejected'].includes(result.status)) {
+            setIsPixModalOpen(false);
+            setPixCheckout(null);
+            setMpReturnNotice({
+              kind: 'error',
+              title: 'Pix não concluído',
+              message: 'A cobrança não foi aprovada ou expirou. Volte ao resumo para gerar um novo Pix.',
+            });
+            clearPaymentUrl();
+            setActivePixSessionId(null);
             return;
           }
-
-          if (attempt < 7) await new Promise((resolve) => setTimeout(resolve, 2500));
+        } catch (error) {
+          console.error('[Mercado Pago] Erro ao consultar status do Pix:', error);
+          if (!cancelled) {
+            setMpReturnNotice({
+              kind: 'pending',
+              title: 'Aguardando confirmação',
+              message: 'Não foi possível atualizar o status agora. O pagamento será confirmado automaticamente quando o Mercado Pago enviar a confirmação.',
+            });
+          }
         }
 
-        if (!cancelled) {
-          setMpReturnNotice({
-            kind: 'pending',
-            title: 'Pagamento em processamento',
-            message: returnResult === 'failure'
-              ? 'O Mercado Pago ainda não confirmou o pagamento. Confira o status antes de realizar outra tentativa.'
-              : 'Ainda não recebemos a confirmação. O pedido só será enviado ao restaurante quando o Mercado Pago aprovar o pagamento.',
-          });
-        }
-      } catch (error) {
-        console.error('[Mercado Pago] Erro ao consultar retorno do checkout:', error);
-        if (!cancelled) {
-          setMpReturnNotice({
-            kind: 'pending',
-            title: 'Aguardando confirmação',
-            message: 'Não foi possível consultar o status agora. O pedido só será confirmado após a aprovação do Mercado Pago.',
-          });
-        }
+        await new Promise((resolve) => setTimeout(resolve, 3000));
       }
     };
 
-    void checkPayment();
+    void watchPayment();
     return () => {
       cancelled = true;
     };
-  }, [restaurante?.id, clearCartAfterSuccessfulOrder]);
+  }, [restaurante?.id, activePixSessionId, clearCartAfterSuccessfulOrder]);
 
   const buildPixelUserData = useCallback(() => {
     return {
@@ -2275,25 +2282,9 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
   };
 
   // Execução final do pedido após confirmação explícita do endereço ou retirada
-  const executeFinalOrder = async (emailOverride?: string) => {
+  const executeFinalOrder = async () => {
     if (!restaurante) return;
     setCheckoutError(null);
-
-    const emailForCheckout = String(
-      emailOverride || customerProfile?.email || customerEmail || ''
-    ).trim().toLowerCase();
-
-    // Se o cliente ainda não tem e-mail salvo, solicita uma única vez antes de abrir o Mercado Pago.
-    if (
-      paymentMethod === 'mercado_pago_online' &&
-      (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailForCheckout) || emailForCheckout.length > 150)
-    ) {
-      setEmailInput(emailForCheckout);
-      setEmailModalError(null);
-      setIsConfirmAddressModalOpen(false);
-      setIsEmailModalOpen(true);
-      return;
-    }
 
     const nameVal = validateFullName(customerName);
     const phoneVal = validateBrazilianPhone(customerPhone);
@@ -2360,7 +2351,6 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
           cliente_id: customerProfile?.id,
           cliente_nome: nameVal.cleanName,
           cliente_telefone: phoneVal.cleanPhone,
-          cliente_email: emailForCheckout,
           tipo_entrega: deliveryType,
           mesa_numero: deliveryType === 'mesa' ? tableNumber.trim() : undefined,
           distancia_km: distanceKm ?? undefined,
@@ -2392,27 +2382,21 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
           })),
         });
 
-        // O backend salva o e-mail no cadastro do cliente antes de devolver o link do Mercado Pago.
-        setCustomerEmail(emailForCheckout);
-        try {
-          localStorage.setItem(
-            `public_customer_email_${restaurante.id}_${phoneVal.cleanPhone}`,
-            emailForCheckout
-          );
-          if (customerProfile) {
-            const updatedProfile = { ...customerProfile, email: emailForCheckout };
-            setCustomerProfile(updatedProfile);
-            localStorage.setItem(
-              `public_customer_profile_${restaurante.id}`,
-              JSON.stringify(updatedProfile)
-            );
-          }
-        } catch (storageError) {
-          console.warn('Não foi possível salvar o e-mail localmente:', storageError);
-        }
-
-        // O pedido só será inserido no painel após o webhook confirmar o pagamento.
-        window.location.assign(checkout.init_point);
+        // Mantém o cliente no cardápio e apresenta o QR Code retornado pelo Mercado Pago.
+        setPixCheckout({
+          session_id: checkout.session_id,
+          qr_code: checkout.qr_code,
+          qr_code_base64: checkout.qr_code_base64,
+          amount: checkout.amount,
+          expires_at: checkout.expires_at,
+        });
+        setIsPixModalOpen(true);
+        setMpReturnNotice(null);
+        const paymentUrl = new URL(window.location.href);
+        paymentUrl.searchParams.set('mp_session_id', checkout.session_id);
+        window.history.replaceState({}, '', `${paymentUrl.pathname}${paymentUrl.search}${paymentUrl.hash}`);
+        setActivePixSessionId(checkout.session_id);
+        setIsCheckoutModalOpen(false);
         return;
       }
 
@@ -2579,24 +2563,6 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
     } finally {
       setIsSubmittingOrder(false);
     }
-  };
-
-  const handleSubmitCheckoutEmail = (e: React.FormEvent) => {
-    e.preventDefault();
-    setEmailModalError(null);
-
-    const normalizedEmail = emailInput.trim().toLowerCase();
-    if (
-      normalizedEmail.length > 150 ||
-      !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)
-    ) {
-      setEmailModalError('Informe um e-mail válido para continuar.');
-      return;
-    }
-
-    setCustomerEmail(normalizedEmail);
-    setIsEmailModalOpen(false);
-    void executeFinalOrder(normalizedEmail);
   };
 
   // Criar Senha para Proteção da Conta / Perfil / Pontos / Cupons (Isolada por Restaurante)
@@ -3190,61 +3156,64 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
   return (
     <div className="min-h-screen bg-stone-100 text-stone-900 pb-28 sm:pb-32 flex justify-center selection:bg-orange-500 selection:text-white">
       <div className="w-full max-w-xl bg-white shadow-xl min-h-screen flex flex-col relative overflow-x-hidden">
-        {isEmailModalOpen && (
-          <div className="fixed inset-0 z-[150] bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
-            <form
-              onSubmit={handleSubmitCheckoutEmail}
-              className="bg-white w-full max-w-sm rounded-2xl p-5 shadow-2xl space-y-4"
-            >
-              <div className="w-12 h-12 rounded-full bg-orange-50 text-orange-600 flex items-center justify-center">
-                <Wallet className="w-6 h-6" />
+        {pixCheckout && isPixModalOpen && (
+          <div className="fixed inset-0 z-[160] bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
+            <div className="bg-white w-full max-w-sm rounded-2xl p-5 shadow-2xl text-center space-y-3">
+              <div className="flex items-center justify-center gap-2 text-emerald-700">
+                <QrCode className="w-5 h-5" />
+                <h3 className="text-lg font-bold text-stone-900">Pague com Pix</h3>
               </div>
-              <div>
-                <h3 className="text-lg font-bold text-stone-900">Informe seu e-mail</h3>
-                <p className="text-sm text-stone-600 mt-1">
-                  Vamos usar esse e-mail para preencher seus dados no Mercado Pago e salvá-lo no seu cadastro para as próximas compras.
-                </p>
-              </div>
-              <div>
-                <label htmlFor="checkout-customer-email" className="block text-xs font-semibold text-stone-700 mb-1.5">
-                  E-mail
-                </label>
-                <input
-                  id="checkout-customer-email"
-                  type="email"
-                  inputMode="email"
-                  autoComplete="email"
-                  required
-                  maxLength={150}
-                  value={emailInput}
-                  onChange={(e) => {
-                    setEmailInput(e.target.value);
-                    setEmailModalError(null);
-                  }}
-                  placeholder="seuemail@exemplo.com"
-                  className="w-full px-3.5 py-3 rounded-xl border border-stone-300 text-sm outline-none focus:ring-2 focus:ring-orange-500 focus:border-orange-500"
+              <p className="text-xs text-stone-600">
+                Escaneie o QR Code abaixo no aplicativo do seu banco.
+              </p>
+              <p className="text-2xl font-extrabold text-stone-900">
+                R$ {Number(pixCheckout.amount).toFixed(2).replace('.', ',')}
+              </p>
+              <div className="flex justify-center">
+                <img
+                  src={`data:image/png;base64,${pixCheckout.qr_code_base64}`}
+                  alt="QR Code Pix para pagamento do pedido"
+                  className="w-56 h-56 object-contain bg-white rounded-xl border border-stone-200 p-2"
                 />
-                {emailModalError && (
-                  <p className="text-xs text-rose-600 mt-2">{emailModalError}</p>
-                )}
               </div>
-              <div className="flex gap-2">
-                <button
-                  type="button"
-                  onClick={() => setIsEmailModalOpen(false)}
-                  className="flex-1 px-4 py-3 rounded-xl border border-stone-300 text-stone-700 text-sm font-semibold hover:bg-stone-50"
-                >
-                  Voltar
-                </button>
-                <button
-                  type="submit"
-                  className="flex-1 px-4 py-3 rounded-xl bg-orange-600 text-white text-sm font-bold hover:bg-orange-700"
-                >
-                  Continuar
-                </button>
-              </div>
-            </form>
+              <button
+                type="button"
+                onClick={() => {
+                  if (navigator.clipboard?.writeText) {
+                    void navigator.clipboard.writeText(pixCheckout.qr_code)
+                      .then(() => alert('Código Pix copiado!'))
+                      .catch(() => alert('Não foi possível copiar automaticamente. Use o QR Code.'));
+                  } else {
+                    alert('Seu navegador não permite copiar automaticamente. Use o QR Code.');
+                  }
+                }}
+                className="w-full py-3 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-bold flex items-center justify-center gap-2"
+              >
+                <Copy className="w-4 h-4" />
+                Copiar código Pix
+              </button>
+              <p className="text-[11px] text-stone-500">
+                O pedido só será enviado ao restaurante depois da confirmação do pagamento.
+                A confirmação acontece automaticamente nesta tela.
+              </p>
+              <button
+                type="button"
+                onClick={() => setIsPixModalOpen(false)}
+                className="text-xs font-semibold text-stone-500 underline underline-offset-2"
+              >
+                Fechar e continuar no cardápio
+              </button>
+            </div>
           </div>
+        )}
+        {pixCheckout && !isPixModalOpen && (
+          <button
+            type="button"
+            onClick={() => setIsPixModalOpen(true)}
+            className="fixed bottom-5 left-1/2 -translate-x-1/2 z-[120] rounded-full bg-emerald-600 text-white shadow-xl px-5 py-3 text-sm font-bold"
+          >
+            Mostrar QR Code Pix
+          </button>
         )}
         {mpReturnNotice && (
           <div
@@ -3462,13 +3431,7 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
                   <CreditCard className="w-3.5 h-3.5 text-purple-600 mb-0.5" />
                   <span className="text-[9px] text-stone-500">Pagamento</span>
                   <span className="text-[11px] font-bold text-stone-800 leading-tight truncate max-w-full px-0.5">
-                    {[
-                      restaurante.aceita_pix && 'Pix',
-                      restaurante.aceita_cartao_credito && 'Cartão',
-                      restaurante.aceita_dinheiro && 'Dinheiro',
-                    ]
-                      .filter(Boolean)
-                      .join(', ') || 'Cartão/Pix'}
+                    {isMercadoPagoConnected ? 'Pix online' : 'Pix indisponível'}
                   </span>
                 </div>
               </div>
@@ -6030,121 +5993,32 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
                     )}
                   </div>
 
-                  {/* Forma de Pagamento */}
+                  {/* Pagamento único via Pix */}
                   <div className="space-y-2 pt-1">
                     <label className="block text-xs font-bold text-stone-800">
-                      Escolha a Forma de Pagamento
+                      Pagamento
                     </label>
-                    <div className="grid grid-cols-2 gap-2">
-                      {restaurante.aceita_pix !== false && (
-                        <button
-                          type="button"
-                          onClick={() => setPaymentMethod('pix')}
-                          className={`p-2.5 rounded-xl border text-left transition cursor-pointer flex items-center gap-2 ${
-                            paymentMethod === 'pix'
-                              ? 'bg-emerald-50 border-emerald-500 text-emerald-950 font-bold'
-                              : 'bg-stone-50 border-stone-200 text-stone-700'
-                          }`}
-                        >
-                          <QrCode className="w-4 h-4 text-emerald-600" />
-                          <span className="text-xs">Pix</span>
-                        </button>
-                      )}
-
-                      {restaurante.aceita_cartao_credito !== false && (
-                        <button
-                          type="button"
-                          onClick={() => setPaymentMethod('cartao_credito')}
-                          className={`p-2.5 rounded-xl border text-left transition cursor-pointer flex items-center gap-2 ${
-                            paymentMethod === 'cartao_credito'
-                              ? 'bg-purple-50 border-purple-500 text-purple-950 font-bold'
-                              : 'bg-stone-50 border-stone-200 text-stone-700'
-                          }`}
-                        >
-                          <CreditCard className="w-4 h-4 text-purple-600" />
-                          <span className="text-xs">Crédito</span>
-                        </button>
-                      )}
-
-                      {restaurante.aceita_cartao_debito !== false && (
-                        <button
-                          type="button"
-                          onClick={() => setPaymentMethod('cartao_debito')}
-                          className={`p-2.5 rounded-xl border text-left transition cursor-pointer flex items-center gap-2 ${
-                            paymentMethod === 'cartao_debito'
-                              ? 'bg-blue-50 border-blue-500 text-blue-950 font-bold'
-                              : 'bg-stone-50 border-stone-200 text-stone-700'
-                          }`}
-                        >
-                          <CreditCard className="w-4 h-4 text-blue-600" />
-                          <span className="text-xs">Débito</span>
-                        </button>
-                      )}
-
-                      {isMercadoPagoConnected && (
-                        <button
-                          type="button"
-                          disabled={Boolean(appliedReward) || (deliveryType === 'delivery' && Boolean(restaurante.usar_taxa_distancia))}
-                          title={
-                            appliedReward
-                              ? 'Remova a recompensa de fidelidade para usar o pagamento online.'
-                              : deliveryType === 'delivery' && restaurante.usar_taxa_distancia
-                              ? 'Para delivery com taxa por distância, use outra forma de pagamento ou selecione retirada/mesa.'
-                              : 'Pague com Pix ou cartão no ambiente seguro do Mercado Pago.'
-                          }
-                          onClick={() => setPaymentMethod('mercado_pago_online')}
-                          className={`col-span-2 p-3 rounded-xl border text-left transition cursor-pointer flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed ${
-                            paymentMethod === 'mercado_pago_online'
-                              ? 'bg-blue-50 border-blue-500 text-blue-950 font-bold'
-                              : 'bg-stone-50 border-stone-200 text-stone-700'
-                          }`}
-                        >
-                          <Wallet className="w-4 h-4 text-blue-600" />
-                          <span className="text-xs">Pagamento online (Pix ou cartão)</span>
-                        </button>
-                      )}
-
-                      {isMercadoPagoConnected && deliveryType === 'delivery' && restaurante.usar_taxa_distancia && (
-                        <p className="col-span-2 text-[11px] text-amber-700 bg-amber-50 border border-amber-100 rounded-xl p-2.5">
-                          Para delivery com taxa calculada pela distância, o pagamento online ainda não está disponível. Selecione retirada/mesa ou outra forma de pagamento.
+                    <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 flex items-center gap-3">
+                      <div className="w-10 h-10 rounded-xl bg-white flex items-center justify-center border border-emerald-100">
+                        <QrCode className="w-5 h-5 text-emerald-600" />
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <p className="text-sm font-bold text-emerald-950">Pix</p>
+                        <p className="text-[11px] text-emerald-800">
+                          QR Code gerado automaticamente ao finalizar o pedido.
                         </p>
-                      )}
-
-                      {restaurante.aceita_dinheiro !== false && (
-                        <button
-                          type="button"
-                          onClick={() => setPaymentMethod('dinheiro')}
-                          className={`p-2.5 rounded-xl border text-left transition cursor-pointer flex items-center gap-2 ${
-                            paymentMethod === 'dinheiro'
-                              ? 'bg-amber-50 border-amber-500 text-amber-950 font-bold'
-                              : 'bg-stone-50 border-stone-200 text-stone-700'
-                          }`}
-                        >
-                          <DollarSign className="w-4 h-4 text-amber-600" />
-                          <span className="text-xs">Dinheiro</span>
-                        </button>
-                      )}
+                      </div>
+                      <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0" />
                     </div>
-
-                    {paymentMethod === 'mercado_pago_online' && (
-                      <p className="text-[11px] text-blue-700 bg-blue-50 border border-blue-100 rounded-xl p-2.5">
-                        Você será redirecionado ao Mercado Pago para escolher Pix ou cartão. O pedido só será enviado ao restaurante depois da confirmação do pagamento.
+                    {!isMercadoPagoConnected && (
+                      <p className="text-[11px] text-rose-700 bg-rose-50 border border-rose-100 rounded-xl p-2.5">
+                        Este restaurante ainda não conectou sua conta do Mercado Pago. O Pix online está indisponível no momento.
                       </p>
                     )}
-
-                    {paymentMethod === 'dinheiro' && (
-                      <div className="pt-1">
-                        <label className="block text-[11px] font-semibold text-stone-700 mb-1">
-                          Precisa de troco para quanto? (Opcional)
-                        </label>
-                        <input
-                          type="text"
-                          value={changeFor}
-                          onChange={(e) => setChangeFor(e.target.value)}
-                          placeholder="Ex: 50,00 ou 100,00"
-                          className="w-full p-2.5 bg-stone-50 border border-stone-200 rounded-xl text-xs focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500"
-                        />
-                      </div>
+                    {appliedReward && (
+                      <p className="text-[11px] text-amber-700 bg-amber-50 border border-amber-100 rounded-xl p-2.5">
+                        Para pagar com Pix online, remova a recompensa de fidelidade antes de finalizar.
+                      </p>
                     )}
                   </div>
 
