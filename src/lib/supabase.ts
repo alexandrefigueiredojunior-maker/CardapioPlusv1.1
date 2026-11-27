@@ -5327,7 +5327,11 @@ export async function fetchPublicCoupons(restauranteId: string, clienteTelefone?
       if (response.ok) {
         const result = await response.json();
         if (result?.success && Array.isArray(result.cupons)) {
-          const merged = new Map<string, Cupom>(publicCoupons.map((cupom) => [cupom.id, cupom]));
+          const restrictedIds = new Set<string>(
+            Array.isArray(result.cuponsRestritosIds) ? result.cuponsRestritosIds : []
+          );
+          const visiblePublicCoupons = publicCoupons.filter((cupom) => !restrictedIds.has(cupom.id));
+          const merged = new Map<string, Cupom>(visiblePublicCoupons.map((cupom) => [cupom.id, cupom]));
           result.cupons.forEach((cupom: any) => {
             if (cupom?.id) merged.set(cupom.id, mapCoupon(cupom));
           });
