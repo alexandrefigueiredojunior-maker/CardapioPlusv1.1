@@ -6129,12 +6129,10 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
                       {isMercadoPagoConnected && (
                         <button
                           type="button"
-                          disabled={Boolean(appliedReward) || (deliveryType === 'delivery' && Boolean(restaurante.usar_taxa_distancia))}
+                          disabled={Boolean(appliedReward)}
                           title={
                             appliedReward
                               ? 'Remova a recompensa de fidelidade para usar o Pix online.'
-                              : deliveryType === 'delivery' && restaurante.usar_taxa_distancia
-                              ? 'Para delivery com taxa por distância, selecione outra forma de pagamento ou retirada/mesa.'
                               : 'Gere um QR Code Pix nesta tela e aguarde a confirmação.'
                           }
                           onClick={() => setPaymentMethod('mercado_pago_online')}
@@ -6147,12 +6145,6 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
                           <Wallet className="w-4 h-4 text-emerald-600" />
                           <span className="text-xs">Pix online (Mercado Pago)</span>
                         </button>
-                      )}
-
-                      {isMercadoPagoConnected && deliveryType === 'delivery' && restaurante.usar_taxa_distancia && (
-                        <p className="col-span-2 text-[11px] text-amber-700 bg-amber-50 border border-amber-100 rounded-xl p-2.5">
-                          Para delivery com taxa calculada pela distância, o Pix online não está disponível. Selecione outra forma de pagamento ou retirada/mesa.
-                        </p>
                       )}
 
                       {restaurante.aceita_dinheiro !== false && (
