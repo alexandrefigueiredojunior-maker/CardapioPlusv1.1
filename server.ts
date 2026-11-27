@@ -1830,27 +1830,39 @@ app.get('/api/public/cupons-do-cliente', async (req, res) => {
     const restauranteId = String(req.query.restauranteId || '');
     const telefone = String(req.query.telefone || '').replace(/\D/g, '');
 
-    if (!restauranteId || telefone.length < 10) {
-      return res.status(200).json({ success: true, cupons: [] });
+    if (!restauranteId) {
+      return res.status(200).json({ success: true, cupons: [], cuponsRestritosIds: [] });
     }
 
     const supabaseClient = getBackendSupabase();
-    const cliente = await findPublicCustomerByPhoneForCoupons(supabaseClient, restauranteId, telefone);
-    if (!cliente?.id) {
-      return res.status(200).json({ success: true, cupons: [] });
-    }
 
+    // Qualquer cupom associado a clientes deixa de ser exibido como cupom público genérico.
     const { data: atribuicoes, error: atribuicoesError } = await supabaseClient
       .from('cupom_clientes')
-      .select('cupom_id')
-      .eq('restaurante_id', restauranteId)
-      .eq('cliente_id', cliente.id);
+      .select('cupom_id, cliente_id')
+      .eq('restaurante_id', restauranteId);
 
     if (atribuicoesError) throw atribuicoesError;
 
-    const cupomIds = Array.from(new Set((atribuicoes || []).map((item: any) => item.cupom_id).filter(Boolean)));
+    const cuponsRestritosIds = Array.from(new Set(
+      (atribuicoes || []).map((item: any) => item.cupom_id).filter(Boolean)
+    ));
+
+    const cliente = telefone.length >= 10
+      ? await findPublicCustomerByPhoneForCoupons(supabaseClient, restauranteId, telefone)
+      : null;
+
+    const cupomIds = cliente?.id
+      ? Array.from(new Set(
+          (atribuicoes || [])
+            .filter((item: any) => item.cliente_id === cliente.id)
+            .map((item: any) => item.cupom_id)
+            .filter(Boolean)
+        ))
+      : [];
+
     if (cupomIds.length === 0) {
-      return res.status(200).json({ success: true, cupons: [] });
+      return res.status(200).json({ success: true, cupons: [], cuponsRestritosIds });
     }
 
     const { data: cupons, error: cuponsError } = await supabaseClient
@@ -1867,7 +1879,7 @@ app.get('/api/public/cupons-do-cliente', async (req, res) => {
       !cupom.valido_ate || new Date(cupom.valido_ate).getTime() >= now
     );
 
-    return res.status(200).json({ success: true, cupons: cuponsAtivos });
+    return res.status(200).json({ success: true, cupons: cuponsAtivos, cuponsRestritosIds });
   } catch (err: any) {
     console.error('[API /api/public/cupons-do-cliente Error]:', err);
     return res.status(500).json({ success: false, error: err?.message || 'Erro ao buscar cupons do cliente.' });
