@@ -3269,6 +3269,7 @@ export async function createMercadoPagoCheckout(params: {
   cliente_id?: string;
   cliente_nome: string;
   cliente_telefone: string;
+  cliente_email: string;
   tipo_entrega: 'delivery' | 'retirada' | 'mesa';
   mesa_numero?: string;
   distancia_km?: number;
