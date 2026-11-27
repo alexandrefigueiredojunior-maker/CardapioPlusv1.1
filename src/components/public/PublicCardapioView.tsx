@@ -334,6 +334,12 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
     }
   });
 
+  // E-mail usado no checkout online (preferencialmente recuperado do perfil do cliente).
+  const [customerEmail, setCustomerEmail] = useState('');
+  const [emailInput, setEmailInput] = useState('');
+  const [isEmailModalOpen, setIsEmailModalOpen] = useState(false);
+  const [emailModalError, setEmailModalError] = useState<string | null>(null);
+
   // Verificação em tempo real de telefone e bloqueio do campo de nome
   const [isCheckingCustomerPhone, setIsCheckingCustomerPhone] = useState(false);
   const [isCustomerNameLocked, setIsCustomerNameLocked] = useState(false);
@@ -497,6 +503,22 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
   const gruposAdicionais = menuData?.gruposAdicionais || [];
   const horarios = menuData?.horarios || [];
   const faixasEntrega = menuData?.faixasEntrega || [];
+
+  // Recupera o e-mail do perfil ou o último e-mail informado para este telefone neste restaurante.
+  useEffect(() => {
+    if (!restaurante?.id) return;
+    const cleanPhone = cleanPhoneNumber(customerPhone || '');
+    const profilePhone = cleanPhoneNumber(customerProfile?.telefone || '');
+    const profileMatchesPhone = Boolean(cleanPhone && profilePhone && cleanPhone === profilePhone);
+    let storedEmail = '';
+    if (cleanPhone) {
+      try {
+        storedEmail = localStorage.getItem(`public_customer_email_${restaurante.id}_${cleanPhone}`) || '';
+      } catch {}
+    }
+    const email = profileMatchesPhone ? (customerProfile?.email || storedEmail) : storedEmail;
+    setCustomerEmail(String(email || '').trim().toLowerCase());
+  }, [restaurante?.id, customerPhone, customerProfile?.id, customerProfile?.email, customerProfile?.telefone]);
 
   // Limpa o carrinho somente depois que o pedido foi confirmado ou o pagamento aprovado.
   const clearCartAfterSuccessfulOrder = useCallback(() => {
@@ -2253,9 +2275,25 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
   };
 
   // Execução final do pedido após confirmação explícita do endereço ou retirada
-  const executeFinalOrder = async () => {
+  const executeFinalOrder = async (emailOverride?: string) => {
     if (!restaurante) return;
     setCheckoutError(null);
+
+    const emailForCheckout = String(
+      emailOverride || customerProfile?.email || customerEmail || ''
+    ).trim().toLowerCase();
+
+    // Se o cliente ainda não tem e-mail salvo, solicita uma única vez antes de abrir o Mercado Pago.
+    if (
+      paymentMethod === 'mercado_pago_online' &&
+      (!/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(emailForCheckout) || emailForCheckout.length > 150)
+    ) {
+      setEmailInput(emailForCheckout);
+      setEmailModalError(null);
+      setIsConfirmAddressModalOpen(false);
+      setIsEmailModalOpen(true);
+      return;
+    }
 
     const nameVal = validateFullName(customerName);
     const phoneVal = validateBrazilianPhone(customerPhone);
@@ -2322,6 +2360,7 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
           cliente_id: customerProfile?.id,
           cliente_nome: nameVal.cleanName,
           cliente_telefone: phoneVal.cleanPhone,
+          cliente_email: emailForCheckout,
           tipo_entrega: deliveryType,
           mesa_numero: deliveryType === 'mesa' ? tableNumber.trim() : undefined,
           distancia_km: distanceKm ?? undefined,
@@ -2352,6 +2391,25 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
             })),
           })),
         });
+
+        // O backend salva o e-mail no cadastro do cliente antes de devolver o link do Mercado Pago.
+        setCustomerEmail(emailForCheckout);
+        try {
+          localStorage.setItem(
+            `public_customer_email_${restaurante.id}_${phoneVal.cleanPhone}`,
+            emailForCheckout
+          );
+          if (customerProfile) {
+            const updatedProfile = { ...customerProfile, email: emailForCheckout };
+            setCustomerProfile(updatedProfile);
+            localStorage.setItem(
+              `public_customer_profile_${restaurante.id}`,
+              JSON.stringify(updatedProfile)
+            );
+          }
+        } catch (storageError) {
+          console.warn('Não foi possível salvar o e-mail localmente:', storageError);
+        }
 
         // O pedido só será inserido no painel após o webhook confirmar o pagamento.
         window.location.assign(checkout.init_point);
@@ -2521,6 +2579,24 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
     } finally {
       setIsSubmittingOrder(false);
     }
+  };
+
+  const handleSubmitCheckoutEmail = (e: React.FormEvent) => {
+    e.preventDefault();
+    setEmailModalError(null);
+
+    const normalizedEmail = emailInput.trim().toLowerCase();
+    if (
+      normalizedEmail.length > 150 ||
+      !/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(normalizedEmail)
+    ) {
+      setEmailModalError('Informe um e-mail válido para continuar.');
+      return;
+    }
+
+    setCustomerEmail(normalizedEmail);
+    setIsEmailModalOpen(false);
+    void executeFinalOrder(normalizedEmail);
   };
 
   // Criar Senha para Proteção da Conta / Perfil / Pontos / Cupons (Isolada por Restaurante)
@@ -3114,6 +3190,62 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
   return (
     <div className="min-h-screen bg-stone-100 text-stone-900 pb-28 sm:pb-32 flex justify-center selection:bg-orange-500 selection:text-white">
       <div className="w-full max-w-xl bg-white shadow-xl min-h-screen flex flex-col relative overflow-x-hidden">
+        {isEmailModalOpen && (
+          <div className="fixed inset-0 z-[150] bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
+            <form
+              onSubmit={handleSubmitCheckoutEmail}
+              className="bg-white w-full max-w-sm rounded-2xl p-5 shadow-2xl space-y-4"
+            >
+              <div className="w-12 h-12 rounded-full bg-orange-50 text-orange-600 flex items-center justify-center">
+                <Wallet className="w-6 h-6" />
+              </div>
+              <div>
+                <h3 className="text-lg font-bold text-stone-900">Informe seu e-mail</h3>
+                <p className="text-sm text-stone-600 mt-1">
+                  Vamos usar esse e-mail para preencher seus dados no Mercado Pago e salvá-lo no seu cadastro para as próximas compras.
+                </p>
+              </div>
+              <div>
+                <label htmlFor="checkout-customer-email" className="block text-xs font-semibold text-stone-700 mb-1.5">
+                  E-mail
+                </label>
+                <input
+                  id="checkout-customer-email"
+                  type="email"
+                  inputMode="email"
+                  autoComplete="email"
+                  required
+                  maxLength={150}
+                  value={emailInput}
+                  onChange={(e) => {
+                    setEmailInput(e.target.value);
+                    setEmailModalError(null);
+                  }}
+                  placeholder="seuemail@exemplo.com"
+                  className="w-full px-3.5 py-3 rounded-xl border border-stone-300 text-sm outline-none focus:ring-2 focus:ring-orange-500 focus:border-orange-500"
+                />
+                {emailModalError && (
+                  <p className="text-xs text-rose-600 mt-2">{emailModalError}</p>
+                )}
+              </div>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => setIsEmailModalOpen(false)}
+                  className="flex-1 px-4 py-3 rounded-xl border border-stone-300 text-stone-700 text-sm font-semibold hover:bg-stone-50"
+                >
+                  Voltar
+                </button>
+                <button
+                  type="submit"
+                  className="flex-1 px-4 py-3 rounded-xl bg-orange-600 text-white text-sm font-bold hover:bg-orange-700"
+                >
+                  Continuar
+                </button>
+              </div>
+            </form>
+          </div>
+        )}
         {mpReturnNotice && (
           <div
             role="status"
