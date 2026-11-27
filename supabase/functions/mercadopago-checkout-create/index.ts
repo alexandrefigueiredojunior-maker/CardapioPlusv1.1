@@ -237,6 +237,9 @@ Deno.serve(async (req: Request) => {
       : { name: String(body?.cliente_nome || "Cliente").slice(0, 100) };
 
     const preferencePayload: Record<string, unknown> = {
+      payment_methods: {
+        excluded_payment_types: [{ id: "ticket" }],
+      },
       items: [{
         id: sessionId,
         title: `Pedido no restaurante ${String(restaurante.nome || "MenuJunior").slice(0, 120)}`,
