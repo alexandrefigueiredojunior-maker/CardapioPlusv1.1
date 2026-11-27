@@ -10,6 +10,7 @@ const supabaseAdmin = createClient(SUPABASE_URL, SERVICE_ROLE_KEY, {
 const ALLOWED_ORIGINS = [
   "https://menujunior.com",
   "https://www.menujunior.com",
+  "https://cardapio-plus-git-feature-p-bd4222-alexandres-projects-e9a29cc1.vercel.app",
   "capacitor://localhost",
   "http://localhost:5173",
   "http://localhost:3000",
