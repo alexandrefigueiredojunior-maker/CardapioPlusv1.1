@@ -177,6 +177,17 @@ Deno.serve(async (req: Request) => {
       return jsonResponse(origin, { error: "INVALID_RESTAURANT_ID" }, 400);
     }
 
+    const customerEmail = String(body?.cliente_email || "").trim().toLowerCase();
+    if (
+      customerEmail.length > 150 ||
+      !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(customerEmail)
+    ) {
+      return jsonResponse(origin, {
+        error: "INVALID_PAYER_EMAIL",
+        message: "Informe um e-mail válido para continuar com o pagamento.",
+      }, 400);
+    }
+
     const { data: restaurante, error: restauranteError } = await supabaseAdmin
       .from("restaurantes")
       .select("id, nome, slug, status, aceita_pedidos, usar_taxa_distancia")
@@ -211,6 +222,40 @@ Deno.serve(async (req: Request) => {
     }
 
     const sessionId = String(session.session_id);
+
+    const { data: checkoutSession, error: checkoutSessionError } = await supabaseAdmin
+      .from("mercadopago_checkout_sessions")
+      .select("cliente_id")
+      .eq("id", sessionId)
+      .eq("restaurante_id", restauranteId)
+      .single();
+
+    if (checkoutSessionError || !checkoutSession?.cliente_id) {
+      console.error("Mercado Pago checkout customer lookup failed:", checkoutSessionError?.code || "CUSTOMER_NOT_FOUND");
+      await supabaseAdmin
+        .from("mercadopago_checkout_sessions")
+        .update({ payment_status: "failed", updated_at: new Date().toISOString() })
+        .eq("id", sessionId);
+      return jsonResponse(origin, { error: "CHECKOUT_CUSTOMER_LOOKUP_FAILED" }, 500);
+    }
+
+    const { data: savedCustomer, error: customerEmailError } = await supabaseAdmin
+      .from("clientes")
+      .update({ email: customerEmail, updated_at: new Date().toISOString() })
+      .eq("id", checkoutSession.cliente_id)
+      .eq("restaurante_id", restauranteId)
+      .select("id")
+      .maybeSingle();
+
+    if (customerEmailError || !savedCustomer) {
+      console.error("Mercado Pago customer email persistence failed:", customerEmailError?.code || "CUSTOMER_UPDATE_EMPTY");
+      await supabaseAdmin
+        .from("mercadopago_checkout_sessions")
+        .update({ payment_status: "failed", updated_at: new Date().toISOString() })
+        .eq("id", sessionId);
+      return jsonResponse(origin, { error: "CUSTOMER_EMAIL_SAVE_FAILED" }, 500);
+    }
+
     const checkoutPath = restaurante.slug
       ? `https://menujunior.com/cardapio/${encodeURIComponent(restaurante.slug)}`
       : APP_ORIGIN;
@@ -226,15 +271,16 @@ Deno.serve(async (req: Request) => {
     webhookUrl.searchParams.set("restaurante_id", restauranteId);
 
     const phone = String(body?.cliente_telefone || "").replace(/\D/g, "");
-    const payer = phone.length >= 10
-      ? {
-          name: String(body?.cliente_nome || "Cliente").slice(0, 100),
-          phone: {
-            area_code: phone.slice(0, 2),
-            number: phone.slice(2),
-          },
-        }
-      : { name: String(body?.cliente_nome || "Cliente").slice(0, 100) };
+    const payer: Record<string, unknown> = {
+      name: String(body?.cliente_nome || "Cliente").slice(0, 100),
+      email: customerEmail,
+    };
+    if (phone.length >= 10) {
+      payer.phone = {
+        area_code: phone.slice(0, 2),
+        number: phone.slice(2),
+      };
+    }
 
     const preferencePayload: Record<string, unknown> = {
       payment_methods: {
