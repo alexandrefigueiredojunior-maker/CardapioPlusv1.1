@@ -3341,6 +3341,110 @@ export async function fetchMercadoPagoCheckoutStatus(
   return data as MercadoPagoPublicCheckoutStatus;
 }
 
+export interface MercadoPagoPixCheckout {
+  session_id: string;
+  payment_id: string;
+  qr_code: string;
+  qr_code_base64: string;
+  ticket_url?: string | null;
+  amount: number;
+  expires_at?: string;
+  status?: string;
+}
+
+export async function createMercadoPagoPix(params: {
+  restaurante_id: string;
+  cliente_id?: string;
+  cliente_nome: string;
+  cliente_telefone: string;
+  tipo_entrega: 'delivery' | 'retirada' | 'mesa';
+  mesa_numero?: string;
+  distancia_km?: number;
+  endereco_entrega?: string;
+  endereco_detalhes?: {
+    logradouro: string;
+    numero: string;
+    complemento?: string;
+    bairro: string;
+    cidade: string;
+    estado: string;
+    cep?: string;
+    referencia?: string;
+  };
+  observacao?: string;
+  cupom_codigo?: string;
+  recompensa_id?: string;
+  itens: {
+    produto_id: string;
+    nome_produto?: string;
+    quantidade: number;
+    observacao?: string;
+    adicionais?: { adicional_id: string }[];
+  }[];
+}): Promise<MercadoPagoPixCheckout> {
+  if (!supabase) throw new Error('Supabase não configurado');
+
+  const { data, error } = await supabase.functions.invoke('mercadopago-pix-create', {
+    body: params,
+  });
+
+  if (error) {
+    let serverMessage = '';
+    try {
+      const response = (error as any).context;
+      if (response && typeof response.json === 'function') {
+        const body = await response.json();
+        serverMessage = body?.message || body?.error || '';
+      }
+    } catch {}
+    throw new Error(serverMessage || error.message || 'Não foi possível gerar o Pix.');
+  }
+
+  if (
+    !data?.success ||
+    typeof data?.session_id !== 'string' ||
+    typeof data?.payment_id !== 'string' ||
+    typeof data?.qr_code !== 'string' ||
+    typeof data?.qr_code_base64 !== 'string'
+  ) {
+    throw new Error(data?.message || data?.error || 'O Mercado Pago não retornou o QR Code Pix.');
+  }
+
+  return {
+    session_id: data.session_id,
+    payment_id: data.payment_id,
+    qr_code: data.qr_code,
+    qr_code_base64: data.qr_code_base64,
+    ticket_url: typeof data.ticket_url === 'string' ? data.ticket_url : null,
+    amount: Number(data.amount || 0),
+    expires_at: typeof data.expires_at === 'string' ? data.expires_at : undefined,
+    status: typeof data.status === 'string' ? data.status : 'pending',
+  };
+}
+
+export async function fetchMercadoPagoPixStatus(
+  restauranteId: string,
+  sessionId: string
+): Promise<MercadoPagoPublicCheckoutStatus & {
+  qr_code?: string | null;
+  qr_code_base64?: string | null;
+}> {
+  if (!supabase) throw new Error('Supabase não configurado');
+
+  const { data, error } = await supabase.functions.invoke('mercadopago-pix-status', {
+    body: { restaurante_id: restauranteId, session_id: sessionId },
+  });
+
+  if (error) throw new Error(error.message || 'Não foi possível consultar o Pix.');
+  if (!data || typeof data.status !== 'string') {
+    throw new Error('Resposta inválida ao consultar o Pix.');
+  }
+  return data as MercadoPagoPublicCheckoutStatus & {
+    qr_code?: string | null;
+    qr_code_base64?: string | null;
+  };
+}
+
 export async function createPublicOrder(params: CreatePublicOrderParams): Promise<Order> {
   if (!supabase) throw new Error('Supabase não configurado');
 
