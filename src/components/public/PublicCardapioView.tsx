@@ -527,9 +527,12 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
     const returnResult = returnUrl.searchParams.get('mp_result');
     if (!sessionId) return;
 
-    returnUrl.searchParams.delete('mp_session_id');
-    returnUrl.searchParams.delete('mp_result');
-    window.history.replaceState({}, '', `${returnUrl.pathname}${returnUrl.search}${returnUrl.hash}`);
+    const clearReturnParameters = () => {
+      const cleanUrl = new URL(window.location.href);
+      cleanUrl.searchParams.delete('mp_session_id');
+      cleanUrl.searchParams.delete('mp_result');
+      window.history.replaceState({}, '', `${cleanUrl.pathname}${cleanUrl.search}${cleanUrl.hash}`);
+    };
 
     let cancelled = false;
     setMpReturnNotice({
@@ -553,6 +556,7 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
                   ? `Pedido #${String(result.order_code).replace(/^#+/, '')} confirmado. O restaurante já recebeu seu pedido.`
                   : 'Pagamento aprovado. O restaurante já recebeu seu pedido.',
               });
+              clearReturnParameters();
             }
             return;
           }
@@ -564,6 +568,7 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
                 title: 'Pagamento não concluído',
                 message: 'O pagamento não foi aprovado. Volte ao cardápio para tentar novamente.',
               });
+              clearReturnParameters();
             }
             return;
           }
@@ -3108,6 +3113,15 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
           }`}>
             <p className="font-bold">{mpReturnNotice.title}</p>
             <p className="mt-1 leading-relaxed">{mpReturnNotice.message}</p>
+            {mpReturnNotice.kind === 'pending' && (
+              <button
+                type="button"
+                onClick={() => window.location.reload()}
+                className="mt-2 text-[11px] font-bold underline underline-offset-2"
+              >
+                Atualizar status do pagamento
+              </button>
+            )}
           </div>
         )}
 
