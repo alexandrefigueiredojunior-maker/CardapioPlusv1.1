@@ -1,7 +1,6 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.112.3";
 
 const APP_ORIGIN = "https://menujunior.com";
-const PAYER_EMAIL = "menujuniorpagamentos@gmail.com";
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
 const SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
 const supabaseAdmin = createClient(SUPABASE_URL, SERVICE_ROLE_KEY, {
@@ -178,9 +177,20 @@ Deno.serve(async (req: Request) => {
       return jsonResponse(origin, { error: "INVALID_RESTAURANT_ID" }, 400);
     }
 
+    const customerEmail = String(body?.cliente_email || "").trim().toLowerCase();
+    if (
+      customerEmail.length > 150 ||
+      !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(customerEmail)
+    ) {
+      return jsonResponse(origin, {
+        error: "INVALID_PAYER_EMAIL",
+        message: "Informe um e-mail válido para continuar com o pagamento.",
+      }, 400);
+    }
+
     const { data: restaurante, error: restauranteError } = await supabaseAdmin
       .from("restaurantes")
-      .select("id, nome, slug, status, aceita_pedidos")
+      .select("id, nome, slug, status, aceita_pedidos, usar_taxa_distancia")
       .eq("id", restauranteId)
       .maybeSingle();
 
@@ -188,7 +198,14 @@ Deno.serve(async (req: Request) => {
       return jsonResponse(origin, { error: "RESTAURANT_UNAVAILABLE" }, 400);
     }
 
-    let seller = await getSellerAccess(restauranteId);
+    if (String(body?.tipo_entrega || "delivery") === "delivery" && restaurante.usar_taxa_distancia === true) {
+      return jsonResponse(origin, {
+        error: "DISTANCE_FEE_ONLINE_CHECKOUT_NOT_SUPPORTED",
+        message: "Para delivery com taxa calculada por distância, use outra forma de pagamento. O pagamento online está disponível para retirada ou consumo no local.",
+      }, 409);
+    }
+
+    const seller = await getSellerAccess(restauranteId);
 
     // The database function validates product/add-on IDs and recalculates all prices and discounts.
     // Client-sent prices and totals are intentionally ignored.
@@ -208,31 +225,56 @@ Deno.serve(async (req: Request) => {
 
     const { data: checkoutSession, error: checkoutSessionError } = await supabaseAdmin
       .from("mercadopago_checkout_sessions")
-      .select("order_data")
+      .select("cliente_id")
       .eq("id", sessionId)
       .eq("restaurante_id", restauranteId)
       .single();
 
-    if (checkoutSessionError || !checkoutSession) {
-      console.error("Mercado Pago checkout session lookup failed:", checkoutSessionError?.code || "SESSION_NOT_FOUND");
+    if (checkoutSessionError || !checkoutSession?.cliente_id) {
+      console.error("Mercado Pago checkout customer lookup failed:", checkoutSessionError?.code || "CUSTOMER_NOT_FOUND");
       await supabaseAdmin
         .from("mercadopago_checkout_sessions")
         .update({ payment_status: "failed", updated_at: new Date().toISOString() })
         .eq("id", sessionId);
-      return jsonResponse(origin, { error: "CHECKOUT_SESSION_LOOKUP_FAILED" }, 500);
+      return jsonResponse(origin, { error: "CHECKOUT_CUSTOMER_LOOKUP_FAILED" }, 500);
     }
+
+    const { data: savedCustomer, error: customerEmailError } = await supabaseAdmin
+      .from("clientes")
+      .update({ email: customerEmail, updated_at: new Date().toISOString() })
+      .eq("id", checkoutSession.cliente_id)
+      .eq("restaurante_id", restauranteId)
+      .select("id")
+      .maybeSingle();
+
+    if (customerEmailError || !savedCustomer) {
+      console.error("Mercado Pago customer email persistence failed:", customerEmailError?.code || "CUSTOMER_UPDATE_EMPTY");
+      await supabaseAdmin
+        .from("mercadopago_checkout_sessions")
+        .update({ payment_status: "failed", updated_at: new Date().toISOString() })
+        .eq("id", sessionId);
+      return jsonResponse(origin, { error: "CUSTOMER_EMAIL_SAVE_FAILED" }, 500);
+    }
+
+    const checkoutPath = restaurante.slug
+      ? `https://menujunior.com/cardapio/${encodeURIComponent(restaurante.slug)}`
+      : APP_ORIGIN;
+
+    const makeReturnUrl = (result: string) => {
+      const url = new URL(checkoutPath);
+      url.searchParams.set("mp_session_id", sessionId);
+      url.searchParams.set("mp_result", result);
+      return url.toString();
+    };
 
     const webhookUrl = new URL(`${SUPABASE_URL}/functions/v1/mercadopago-webhook`);
     webhookUrl.searchParams.set("restaurante_id", restauranteId);
 
-    const amount = Math.round(Number(session.valor_total) * 100) / 100;
-    const payerNameParts = String(body?.cliente_nome || "Cliente").trim().split(/\\s+/).filter(Boolean);
-    const phone = String(body?.cliente_telefone || "").replace(/\\D/g, "");
+    const phone = String(body?.cliente_telefone || "").replace(/\D/g, "");
     const payer: Record<string, unknown> = {
-      email: PAYER_EMAIL,
-      first_name: payerNameParts[0] || "Cliente",
+      name: String(body?.cliente_nome || "Cliente").slice(0, 100),
+      email: customerEmail,
     };
-    if (payerNameParts.length > 1) payer.last_name = payerNameParts.slice(1).join(" ");
     if (phone.length >= 10) {
       payer.phone = {
         area_code: phone.slice(0, 2),
@@ -240,23 +282,39 @@ Deno.serve(async (req: Request) => {
       };
     }
 
-    const paymentPayload: Record<string, unknown> = {
-      transaction_amount: amount,
-      description: `Pedido no restaurante ${String(restaurante.nome || "MenuJunior").slice(0, 120)}`,
-      payment_method_id: "pix",
+    const preferencePayload: Record<string, unknown> = {
+      payment_methods: {
+        excluded_payment_types: [{ id: "ticket" }],
+      },
+      items: [{
+        id: sessionId,
+        title: `Pedido no restaurante ${String(restaurante.nome || "MenuJunior").slice(0, 120)}`,
+        description: "Pedido realizado pelo cardápio MenuJunior",
+        quantity: 1,
+        unit_price: Math.round(Number(session.valor_total) * 100) / 100,
+        currency_id: "BRL",
+      }],
       payer,
       external_reference: sessionId,
       notification_url: webhookUrl.toString(),
-      date_of_expiration: new Date(session.expires_at || Date.now() + 60 * 60 * 1000).toISOString(),
+      back_urls: {
+        success: makeReturnUrl("success"),
+        pending: makeReturnUrl("pending"),
+        failure: makeReturnUrl("failure"),
+      },
+      auto_return: "approved",
+      expires: true,
+      expiration_date_from: new Date().toISOString(),
+      expiration_date_to: new Date(session.expires_at || Date.now() + 60 * 60 * 1000).toISOString(),
+      statement_descriptor: "MENUJUNIOR",
       metadata: {
         menujunior_session_id: sessionId,
         restaurante_id: restauranteId,
       },
     };
 
-    // Cobrança Pix direta: o QR Code aparece no próprio cardápio.
-    // O e-mail técnico é centralizado e não é gravado no cadastro do comprador.
-    let paymentResponse = await fetch("https://api.mercadopago.com/v1/payments", {
+    // Deliberately omit marketplace_fee/application_fee: MenuJunior charges 0% commission.
+    let preferenceResponse = await fetch("https://api.mercadopago.com/checkout/preferences", {
       method: "POST",
       headers: {
         "Authorization": `Bearer ${seller.accessToken}`,
@@ -264,90 +322,68 @@ Deno.serve(async (req: Request) => {
         "Accept": "application/json",
         "X-Idempotency-Key": sessionId,
       },
-      body: JSON.stringify(paymentPayload),
+      body: JSON.stringify(preferencePayload),
     });
 
-    let payment = await paymentResponse.json().catch(() => ({}));
-    if (paymentResponse.status === 401) {
+    let preference = await preferenceResponse.json().catch(() => ({}));
+    if (preferenceResponse.status === 401) {
+      // A token may be revoked before its stored expiry. Force one refresh and retry.
       await supabaseAdmin
         .from("integracoes_mercado_pago")
         .update({ token_expires_at: new Date(0).toISOString(), updated_at: new Date().toISOString() })
         .eq("restaurante_id", restauranteId);
-      seller = await getSellerAccess(restauranteId);
-      paymentResponse = await fetch("https://api.mercadopago.com/v1/payments", {
+      const refreshedSeller = await getSellerAccess(restauranteId);
+      preferenceResponse = await fetch("https://api.mercadopago.com/checkout/preferences", {
         method: "POST",
         headers: {
-          "Authorization": `Bearer ${seller.accessToken}`,
+          "Authorization": `Bearer ${refreshedSeller.accessToken}`,
           "Content-Type": "application/json",
           "Accept": "application/json",
           "X-Idempotency-Key": sessionId,
         },
-        body: JSON.stringify(paymentPayload),
+        body: JSON.stringify(preferencePayload),
       });
-      payment = await paymentResponse.json().catch(() => ({}));
+      preference = await preferenceResponse.json().catch(() => ({}));
     }
 
-    const transactionData = payment?.point_of_interaction?.transaction_data || {};
-    const qrCode = String(transactionData.qr_code || "");
-    const qrCodeBase64 = String(transactionData.qr_code_base64 || "");
-    const paymentStatus = String(payment?.status || "").toLowerCase();
+    const checkoutUrl = seller.liveMode
+      ? preference.init_point
+      : (preference.sandbox_init_point || preference.init_point);
 
-    if (
-      !paymentResponse.ok ||
-      !payment?.id ||
-      (paymentStatus !== "approved" && (!qrCode || !qrCodeBase64))
-    ) {
+    if (!preferenceResponse.ok || !preference.id || typeof checkoutUrl !== "string" || !checkoutUrl.startsWith("https://")) {
       await supabaseAdmin
         .from("mercadopago_checkout_sessions")
         .update({ payment_status: "failed", updated_at: new Date().toISOString() })
         .eq("id", sessionId);
 
-      console.error("Mercado Pago Pix creation failed:", {
-        status: paymentResponse.status,
-        error: payment?.error || null,
-        cause: payment?.message || null,
+      console.error("Mercado Pago preference creation failed:", {
+        status: preferenceResponse.status,
+        error: preference?.error || null,
+        cause: preference?.message || null,
       });
-      return jsonResponse(origin, {
-        error: "MERCADOPAGO_PIX_CREATE_FAILED",
-        message: "Não foi possível gerar o Pix. Verifique a conexão Mercado Pago do restaurante e tente novamente.",
-      }, 502);
+      return jsonResponse(origin, { error: "MERCADOPAGO_PREFERENCE_CREATE_FAILED" }, 502);
     }
 
-    const { error: savePaymentError } = await supabaseAdmin
+    const { error: savePreferenceError } = await supabaseAdmin
       .from("mercadopago_checkout_sessions")
       .update({
-        payment_id: String(payment.id),
-        payment_type: String(payment.payment_type_id || "bank_transfer"),
-        init_point: transactionData.ticket_url ? String(transactionData.ticket_url) : null,
-        order_data: {
-          ...(checkoutSession.order_data || {}),
-          mp_pix: {
-            qr_code: qrCode,
-            qr_code_base64: qrCodeBase64,
-            ticket_url: transactionData.ticket_url ? String(transactionData.ticket_url) : null,
-          },
-        },
+        preference_id: String(preference.id),
+        init_point: checkoutUrl,
         updated_at: new Date().toISOString(),
       })
-      .eq("id", sessionId)
-      .eq("restaurante_id", restauranteId);
+      .eq("id", sessionId);
 
-    if (savePaymentError) {
-      console.error("Mercado Pago Pix persistence failed:", savePaymentError.code || "DB_ERROR");
-      return jsonResponse(origin, { error: "MERCADOPAGO_PIX_SAVE_FAILED" }, 500);
+    if (savePreferenceError) {
+      console.error("Mercado Pago preference persistence failed:", savePreferenceError.code || "DB_ERROR");
+      return jsonResponse(origin, { error: "MERCADOPAGO_PREFERENCE_SAVE_FAILED" }, 500);
     }
 
     return jsonResponse(origin, {
       success: true,
       session_id: sessionId,
-      payment_id: String(payment.id),
-      qr_code: qrCode,
-      qr_code_base64: qrCodeBase64,
-      ticket_url: transactionData.ticket_url ? String(transactionData.ticket_url) : null,
-      amount,
+      init_point: checkoutUrl,
+      amount: Number(session.valor_total),
       currency: "BRL",
-      expires_at: session.expires_at,
-      status: paymentStatus || "pending",
     });
   } catch (error) {
     const code = error instanceof Error ? error.message : "INTERNAL_ERROR";
