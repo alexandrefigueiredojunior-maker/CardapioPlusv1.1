@@ -3206,7 +3206,11 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
               <button
                 type="button"
                 onClick={() => {
-                  void navigator.clipboard?.writeText(pixCheckout.qr_code)
+                  if (!navigator.clipboard || typeof navigator.clipboard.writeText !== 'function') {
+                    alert('Selecione o código Pix acima e copie.');
+                    return;
+                  }
+                  void navigator.clipboard.writeText(pixCheckout.qr_code)
                     .then(() => alert('Código Pix copiado!'))
                     .catch(() => alert('Não foi possível copiar automaticamente. Selecione o código acima e copie.'));
                 }}
@@ -3509,13 +3513,7 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
                   <CreditCard className="w-3.5 h-3.5 text-purple-600 mb-0.5" />
                   <span className="text-[9px] text-stone-500">Pagamento</span>
                   <span className="text-[11px] font-bold text-stone-800 leading-tight truncate max-w-full px-0.5">
-                    {[
-                      restaurante.aceita_pix && 'Pix',
-                      restaurante.aceita_cartao_credito && 'Cartão',
-                      restaurante.aceita_dinheiro && 'Dinheiro',
-                    ]
-                      .filter(Boolean)
-                      .join(', ') || 'Cartão/Pix'}
+                    {isMercadoPagoConnected ? 'Pix online' : 'Pix indisponível'}
                   </span>
                 </div>
               </div>
