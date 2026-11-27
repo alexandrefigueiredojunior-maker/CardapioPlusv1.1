@@ -21,9 +21,11 @@ import {
   UtensilsCrossed,
   Lock,
   Crown,
+  Wallet,
+  CheckCircle2,
 } from 'lucide-react';
 import { Restaurante, FaixaEntrega, PlanoAssinatura, normalizePlano } from '../../types';
-import { updateRestauranteDetails, fetchFaixasEntrega, saveFaixasEntrega } from '../../lib/supabase';
+import { supabase, updateRestauranteDetails, fetchFaixasEntrega, saveFaixasEntrega } from '../../lib/supabase';
 import { useRestaurant } from '../../context/RestaurantContext';
 import { geocodeAddressDetailed } from '../../utils/distance';
 
@@ -95,6 +97,14 @@ export const PedidosPagamentoTab: React.FC<PedidosPagamentoTabProps> = ({
   const [isSaving, setIsSaving] = useState(false);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  // Conexão da conta Mercado Pago (tokens nunca são expostos ao navegador).
+  const [mpStatusLoading, setMpStatusLoading] = useState(false);
+  const [mpConnectLoading, setMpConnectLoading] = useState(false);
+  const [mpConnected, setMpConnected] = useState(false);
+  const [mpAccount, setMpAccount] = useState<string | null>(null);
+  const [mpMessage, setMpMessage] = useState<string | null>(null);
+  const [mpError, setMpError] = useState<string | null>(null);
 
   // Carregar dados iniciais do restaurante e faixas de entrega
   useEffect(() => {
@@ -174,6 +184,94 @@ export const PedidosPagamentoTab: React.FC<PedidosPagamentoTabProps> = ({
         });
     }
   }, [restaurante, isPlanoBasico]);
+
+  // Atualiza o status da conta conectada sem consultar ou expor tokens no cliente.
+  useEffect(() => {
+    let active = true;
+
+    const loadMercadoPagoStatus = async () => {
+      if (!restaurante?.id || !supabase) {
+        setMpConnected(false);
+        setMpAccount(null);
+        setMpStatusLoading(false);
+        return;
+      }
+
+      setMpStatusLoading(true);
+      try {
+        const { data, error } = await supabase.functions.invoke('mercadopago-status', {
+          body: { restaurante_id: restaurante.id },
+        });
+        if (!active) return;
+        if (error) throw error;
+
+        setMpConnected(Boolean(data?.connected));
+        setMpAccount(data?.account ? String(data.account) : null);
+        setMpError(null);
+      } catch (error: any) {
+        if (active) {
+          console.error('[Mercado Pago] Erro ao consultar conexão:', error);
+          setMpError('Não foi possível consultar a conexão com o Mercado Pago. Tente novamente.');
+        }
+      } finally {
+        if (active) setMpStatusLoading(false);
+      }
+    };
+
+    loadMercadoPagoStatus();
+    return () => {
+      active = false;
+    };
+  }, [restaurante?.id]);
+
+  // Exibe o resultado quando o Mercado Pago retorna do OAuth para o MenuJunior.
+  useEffect(() => {
+    const url = new URL(window.location.href);
+    const status = url.searchParams.get('mp_status');
+    if (!status) return;
+
+    if (status === 'connected') {
+      setMpMessage('Conta Mercado Pago conectada com sucesso.');
+      setMpError(null);
+    } else if (status === 'cancelled') {
+      setMpMessage('A autorização do Mercado Pago foi cancelada.');
+    } else {
+      setMpError('Não foi possível concluir a conexão. Tente conectar novamente.');
+    }
+
+    url.searchParams.delete('mp_status');
+    const cleanUrl = `${url.pathname}${url.search}${url.hash}`;
+    window.history.replaceState({}, '', cleanUrl);
+  }, []);
+
+  const handleConnectMercadoPago = async () => {
+    if (!restaurante?.id || !supabase) {
+      setMpError('Não foi possível iniciar a conexão. Verifique o acesso ao sistema.');
+      return;
+    }
+
+    setMpConnectLoading(true);
+    setMpError(null);
+    setMpMessage(null);
+
+    try {
+      const { data, error } = await supabase.functions.invoke('mercadopago-connect', {
+        body: { restaurante_id: restaurante.id },
+      });
+      if (error) throw error;
+
+      const authorizationUrl = data?.authorization_url;
+      if (typeof authorizationUrl !== 'string' || !authorizationUrl.startsWith('https://auth.mercadopago.com/')) {
+        throw new Error(data?.error || 'URL de autorização inválida.');
+      }
+
+      window.location.assign(authorizationUrl);
+    } catch (error: any) {
+      console.error('[Mercado Pago] Erro ao iniciar OAuth:', error);
+      setMpError(error?.message || 'Não foi possível iniciar a conexão com o Mercado Pago.');
+      setMpConnectLoading(false);
+    }
+  };
 
   // Alternar modalidades com validação de pelo menos uma ativa e restrição por plano
   const handleToggleModality = (modalidade: 'delivery' | 'retirada' | 'mesa') => {
@@ -1198,6 +1296,80 @@ export const PedidosPagamentoTab: React.FC<PedidosPagamentoTabProps> = ({
             </p>
           </div>
         )}
+      </div>
+
+      {/* Conexão de pagamentos online via OAuth do Mercado Pago */}
+      <div className="bg-white p-4 sm:p-6 rounded-2xl border border-stone-200/80 shadow-xs space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center flex-shrink-0">
+              <Wallet className="w-5 h-5" />
+            </div>
+            <div>
+              <h3 className="text-sm sm:text-base font-bold text-stone-900">Pagamentos online</h3>
+              <p className="text-xs text-stone-500">Conecte sua conta do Mercado Pago para configurar o recebimento online.</p>
+            </div>
+          </div>
+          <span className={`inline-flex items-center gap-1.5 self-start sm:self-auto px-2.5 py-1 rounded-full text-[11px] font-bold ${
+            mpStatusLoading
+              ? 'bg-stone-100 text-stone-600'
+              : mpConnected
+                ? 'bg-emerald-50 text-emerald-700'
+                : 'bg-amber-50 text-amber-700'
+          }`}>
+            {mpStatusLoading ? (
+              <><Loader2 className="w-3 h-3 animate-spin" /> Verificando</>
+            ) : mpConnected ? (
+              <><CheckCircle2 className="w-3.5 h-3.5" /> Conta conectada</>
+            ) : (
+              'Não conectado'
+            )}
+          </span>
+        </div>
+
+        {mpConnected ? (
+          <div className="p-3.5 rounded-xl bg-emerald-50/70 border border-emerald-100">
+            <div className="flex items-start gap-2">
+              <CheckCircle2 className="w-4 h-4 text-emerald-600 mt-0.5 flex-shrink-0" />
+              <div>
+                <p className="text-xs font-bold text-emerald-900">Sua conta Mercado Pago está vinculada.</p>
+                <p className="text-[11px] text-emerald-800 mt-1">
+                  {mpAccount ? `Conta vinculada: ${mpAccount}. ` : ''}A conexão está pronta para a próxima etapa de ativação do checkout online.
+                </p>
+              </div>
+            </div>
+          </div>
+        ) : (
+          <p className="text-xs text-stone-600 leading-relaxed">
+            Autorize o acesso diretamente pelo Mercado Pago. O dinheiro das vendas será recebido na conta do próprio estabelecimento.
+          </p>
+        )}
+
+        {mpMessage && (
+          <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-100 text-xs text-emerald-800 font-medium">
+            {mpMessage}
+          </div>
+        )}
+        {mpError && (
+          <div className="p-3 rounded-xl bg-red-50 border border-red-100 text-xs text-red-700">
+            {mpError}
+          </div>
+        )}
+
+        <div className="flex flex-col sm:flex-row sm:items-center gap-3">
+          <button
+            type="button"
+            onClick={handleConnectMercadoPago}
+            disabled={mpConnectLoading || mpStatusLoading || !restaurante}
+            className="w-full sm:w-auto px-5 py-2.5 bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold rounded-xl transition-all inline-flex items-center justify-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
+          >
+            {mpConnectLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Wallet className="w-4 h-4" />}
+            <span>{mpConnected ? 'Reconectar Mercado Pago' : 'Conectar minha conta Mercado Pago'}</span>
+          </button>
+          <p className="text-[11px] text-stone-500 leading-relaxed">
+            O MenuJunior cobra 0% de comissão por pedido. O Mercado Pago pode aplicar suas próprias tarifas de processamento.
+          </p>
+        </div>
       </div>
 
       {/* Save Button */}
