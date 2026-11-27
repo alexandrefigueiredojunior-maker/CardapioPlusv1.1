@@ -369,7 +369,7 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
   const [addressCep, setAddressCep] = useState('');
   const [paymentMethod, setPaymentMethod] = useState<
     'pix' | 'cartao_credito' | 'cartao_debito' | 'dinheiro' | 'mercado_pago_online'
-  >('mercado_pago_online');
+  >('pix');
   const [changeFor, setChangeFor] = useState('');
   const [orderNotes, setOrderNotes] = useState('');
   const [isSubmittingOrder, setIsSubmittingOrder] = useState(false);
@@ -6075,23 +6075,121 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
                     )}
                   </div>
 
-                  {/* Pagamento Pix direto pelo Mercado Pago */}
+                  {/* Formas de pagamento: opções na entrega + Pix online */}
                   <div className="space-y-2 pt-1">
-                    <label className="block text-xs font-bold text-stone-800">Forma de pagamento</label>
-                    {isMercadoPagoConnected ? (
-                      <div className="flex items-center gap-3 rounded-xl border border-emerald-200 bg-emerald-50 p-3">
-                        <QrCode className="h-6 w-6 shrink-0 text-emerald-700" />
-                        <div>
-                          <p className="text-sm font-bold text-emerald-900">Pix</p>
-                          <p className="text-[11px] text-emerald-800">
-                            O QR Code será gerado nesta tela. O pedido só será enviado após a confirmação do pagamento.
-                          </p>
-                        </div>
-                      </div>
-                    ) : (
-                      <p className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-800">
-                        O pagamento via Pix online está temporariamente indisponível neste restaurante.
+                    <label className="block text-xs font-bold text-stone-800">
+                      Escolha a Forma de Pagamento
+                    </label>
+                    <div className="grid grid-cols-2 gap-2">
+                      {restaurante.aceita_pix !== false && (
+                        <button
+                          type="button"
+                          onClick={() => setPaymentMethod('pix')}
+                          className={`p-2.5 rounded-xl border text-left transition cursor-pointer flex items-center gap-2 ${
+                            paymentMethod === 'pix'
+                              ? 'bg-emerald-50 border-emerald-500 text-emerald-950 font-bold'
+                              : 'bg-stone-50 border-stone-200 text-stone-700'
+                          }`}
+                        >
+                          <QrCode className="w-4 h-4 text-emerald-600" />
+                          <span className="text-xs">Pix na entrega</span>
+                        </button>
+                      )}
+
+                      {restaurante.aceita_cartao_credito !== false && (
+                        <button
+                          type="button"
+                          onClick={() => setPaymentMethod('cartao_credito')}
+                          className={`p-2.5 rounded-xl border text-left transition cursor-pointer flex items-center gap-2 ${
+                            paymentMethod === 'cartao_credito'
+                              ? 'bg-purple-50 border-purple-500 text-purple-950 font-bold'
+                              : 'bg-stone-50 border-stone-200 text-stone-700'
+                          }`}
+                        >
+                          <CreditCard className="w-4 h-4 text-purple-600" />
+                          <span className="text-xs">Crédito na entrega</span>
+                        </button>
+                      )}
+
+                      {restaurante.aceita_cartao_debito !== false && (
+                        <button
+                          type="button"
+                          onClick={() => setPaymentMethod('cartao_debito')}
+                          className={`p-2.5 rounded-xl border text-left transition cursor-pointer flex items-center gap-2 ${
+                            paymentMethod === 'cartao_debito'
+                              ? 'bg-blue-50 border-blue-500 text-blue-950 font-bold'
+                              : 'bg-stone-50 border-stone-200 text-stone-700'
+                          }`}
+                        >
+                          <CreditCard className="w-4 h-4 text-blue-600" />
+                          <span className="text-xs">Débito na entrega</span>
+                        </button>
+                      )}
+
+                      {isMercadoPagoConnected && (
+                        <button
+                          type="button"
+                          disabled={Boolean(appliedReward) || (deliveryType === 'delivery' && Boolean(restaurante.usar_taxa_distancia))}
+                          title={
+                            appliedReward
+                              ? 'Remova a recompensa de fidelidade para usar o Pix online.'
+                              : deliveryType === 'delivery' && restaurante.usar_taxa_distancia
+                              ? 'Para delivery com taxa por distância, selecione outra forma de pagamento ou retirada/mesa.'
+                              : 'Gere um QR Code Pix nesta tela e aguarde a confirmação.'
+                          }
+                          onClick={() => setPaymentMethod('mercado_pago_online')}
+                          className={`col-span-2 p-3 rounded-xl border text-left transition cursor-pointer flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed ${
+                            paymentMethod === 'mercado_pago_online'
+                              ? 'bg-emerald-50 border-emerald-500 text-emerald-950 font-bold'
+                              : 'bg-stone-50 border-stone-200 text-stone-700'
+                          }`}
+                        >
+                          <Wallet className="w-4 h-4 text-emerald-600" />
+                          <span className="text-xs">Pix online (Mercado Pago)</span>
+                        </button>
+                      )}
+
+                      {isMercadoPagoConnected && deliveryType === 'delivery' && restaurante.usar_taxa_distancia && (
+                        <p className="col-span-2 text-[11px] text-amber-700 bg-amber-50 border border-amber-100 rounded-xl p-2.5">
+                          Para delivery com taxa calculada pela distância, o Pix online não está disponível. Selecione outra forma de pagamento ou retirada/mesa.
+                        </p>
+                      )}
+
+                      {restaurante.aceita_dinheiro !== false && (
+                        <button
+                          type="button"
+                          onClick={() => setPaymentMethod('dinheiro')}
+                          className={`p-2.5 rounded-xl border text-left transition cursor-pointer flex items-center gap-2 ${
+                            paymentMethod === 'dinheiro'
+                              ? 'bg-amber-50 border-amber-500 text-amber-950 font-bold'
+                              : 'bg-stone-50 border-stone-200 text-stone-700'
+                          }`}
+                        >
+                          <DollarSign className="w-4 h-4 text-amber-600" />
+                          <span className="text-xs">Dinheiro na entrega</span>
+                        </button>
+                      )}
+                    </div>
+
+                    {paymentMethod === 'mercado_pago_online' && (
+                      <p className="text-[11px] text-emerald-700 bg-emerald-50 border border-emerald-100 rounded-xl p-2.5">
+                        O QR Code Pix será gerado nesta tela. O pedido só será enviado ao restaurante após a confirmação do pagamento.
                       </p>
+                    )}
+
+                    {paymentMethod === 'dinheiro' && (
+                      <div className="pt-1">
+                        <label className="block text-[11px] font-semibold text-stone-700 mb-1">
+                          Precisa de troco para quanto? (Opcional)
+                        </label>
+                        <input
+                          type="text"
+                          value={changeFor}
+                          onChange={(e) => setChangeFor(e.target.value)}
+                          placeholder="Ex: 50,00 ou 100,00"
+                          className="w-full p-2.5 bg-stone-50 border border-stone-200 rounded-xl text-xs focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500"
+                        />
+                      </div>
                     )}
                   </div>
 
