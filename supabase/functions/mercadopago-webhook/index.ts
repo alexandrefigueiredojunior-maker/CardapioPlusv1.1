@@ -104,7 +104,7 @@ async function getSellerAccess(restauranteId: string) {
   const refreshToken = await decryptSecret(integration.refresh_token_encrypted);
   const expiresAt = integration.token_expires_at ? new Date(integration.token_expires_at).getTime() : 0;
 
-  if (expiresAt > 0 && expiresAt <= Date.now() + 10 * 60 * 1000) {
+  if (expiresAt <= Date.now() + 10 * 60 * 1000) {
     const { clientId, clientSecret } = getMercadoPagoCredentials();
     const refreshResponse = await fetch("https://api.mercadopago.com/oauth/token", {
       method: "POST",
@@ -225,16 +225,28 @@ Deno.serve(async (req: Request) => {
       return new Response("Invalid signature", { status: 401 });
     }
 
-    const seller = await getSellerAccess(restauranteId);
-    const paymentResponse = await fetch(
-      `https://api.mercadopago.com/v1/payments/${encodeURIComponent(dataId)}`,
-      {
+    let seller = await getSellerAccess(restauranteId);
+    const paymentUrl = `https://api.mercadopago.com/v1/payments/${encodeURIComponent(dataId)}`;
+    let paymentResponse = await fetch(paymentUrl, {
+      headers: {
+        "Authorization": `Bearer ${seller.accessToken}`,
+        "Accept": "application/json",
+      },
+    });
+
+    if (paymentResponse.status === 401) {
+      await supabaseAdmin
+        .from("integracoes_mercado_pago")
+        .update({ token_expires_at: new Date(0).toISOString(), updated_at: new Date().toISOString() })
+        .eq("restaurante_id", restauranteId);
+      seller = await getSellerAccess(restauranteId);
+      paymentResponse = await fetch(paymentUrl, {
         headers: {
           "Authorization": `Bearer ${seller.accessToken}`,
           "Accept": "application/json",
         },
-      },
-    );
+      });
+    }
 
     const payment = await paymentResponse.json().catch(() => ({}));
     if (!paymentResponse.ok || !payment?.id) {
