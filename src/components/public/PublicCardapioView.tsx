@@ -5913,8 +5913,14 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
                       {isMercadoPagoConnected && (
                         <button
                           type="button"
-                          disabled={Boolean(appliedReward)}
-                          title={appliedReward ? 'Remova a recompensa de fidelidade para usar o pagamento online.' : 'Pague com Pix ou cartão no ambiente seguro do Mercado Pago.'}
+                          disabled={Boolean(appliedReward) || (deliveryType === 'delivery' && Boolean(restaurante.usar_taxa_distancia))}
+                          title={
+                            appliedReward
+                              ? 'Remova a recompensa de fidelidade para usar o pagamento online.'
+                              : deliveryType === 'delivery' && restaurante.usar_taxa_distancia
+                              ? 'Para delivery com taxa por distância, use outra forma de pagamento ou selecione retirada/mesa.'
+                              : 'Pague com Pix ou cartão no ambiente seguro do Mercado Pago.'
+                          }
                           onClick={() => setPaymentMethod('mercado_pago_online')}
                           className={`col-span-2 p-3 rounded-xl border text-left transition cursor-pointer flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed ${
                             paymentMethod === 'mercado_pago_online'
@@ -5925,6 +5931,12 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
                           <Wallet className="w-4 h-4 text-blue-600" />
                           <span className="text-xs">Pagamento online (Pix ou cartão)</span>
                         </button>
+                      )}
+
+                      {isMercadoPagoConnected && deliveryType === 'delivery' && restaurante.usar_taxa_distancia && (
+                        <p className="col-span-2 text-[11px] text-amber-700 bg-amber-50 border border-amber-100 rounded-xl p-2.5">
+                          Para delivery com taxa calculada pela distância, o pagamento online ainda não está disponível. Selecione retirada/mesa ou outra forma de pagamento.
+                        </p>
                       )}
 
                       {restaurante.aceita_dinheiro !== false && (
