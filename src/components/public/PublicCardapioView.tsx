@@ -2286,7 +2286,7 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
     // Se o cliente ainda não tem e-mail salvo, solicita uma única vez antes de abrir o Mercado Pago.
     if (
       paymentMethod === 'mercado_pago_online' &&
-      (!/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(emailForCheckout) || emailForCheckout.length > 150)
+      (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailForCheckout) || emailForCheckout.length > 150)
     ) {
       setEmailInput(emailForCheckout);
       setEmailModalError(null);
@@ -2588,7 +2588,7 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
     const normalizedEmail = emailInput.trim().toLowerCase();
     if (
       normalizedEmail.length > 150 ||
-      !/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(normalizedEmail)
+      !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)
     ) {
       setEmailModalError('Informe um e-mail válido para continuar.');
       return;
