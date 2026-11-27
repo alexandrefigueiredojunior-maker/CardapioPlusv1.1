@@ -185,6 +185,7 @@ Deno.serve(async (req: Request) => {
     authorizationUrl.searchParams.set("client_id", clientId);
     authorizationUrl.searchParams.set("response_type", "code");
     authorizationUrl.searchParams.set("platform_id", "mp");
+    authorizationUrl.searchParams.set("scope", "offline_access");
     authorizationUrl.searchParams.set("state", state);
     authorizationUrl.searchParams.set("redirect_uri", MP_REDIRECT_URI);
     authorizationUrl.searchParams.set("code_challenge", codeChallenge);
