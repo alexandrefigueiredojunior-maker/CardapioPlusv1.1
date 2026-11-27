@@ -426,7 +426,7 @@ begin
       'endereco_detalhes', v_endereco_detalhes,
       'observacao', v_observacao,
       'itens', v_itens_snapshot,
-      'cupom_id', v_cupom.id,
+      'cupom_id', v_cupom_id,
       'cupom_codigo', v_cupom_codigo_final
     ),
     now() + interval '60 minutes'
