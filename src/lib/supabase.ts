@@ -5274,10 +5274,29 @@ export async function logoutCustomer(restauranteId: string): Promise<void> {
 // ============================================================================
 
 /**
- * Busca os cupons ativos disponíveis para o restaurante
+ * Busca cupons públicos e, quando houver telefone válido, também os cupons
+ * atribuídos individualmente à conta do cliente.
  */
-export async function fetchPublicCoupons(restauranteId: string): Promise<Cupom[]> {
+export async function fetchPublicCoupons(restauranteId: string, clienteTelefone?: string): Promise<Cupom[]> {
   if (!supabase || !restauranteId) return [];
+
+  const mapCoupon = (c: any): Cupom => ({
+    id: c.id,
+    empresa_id: c.empresa_id,
+    restaurante_id: c.restaurante_id,
+    codigo: c.codigo,
+    descricao: c.descricao,
+    tipo_desconto: c.tipo_desconto || 'porcentagem',
+    valor_desconto: Number(c.valor_desconto || 0),
+    valor_minimo_pedido: Number(c.valor_minimo_pedido || 0),
+    limite_uso_total: c.limite_uso_total,
+    limite_uso_por_cliente: Number(c.limite_uso_por_cliente || 1),
+    valido_ate: c.valido_ate,
+    visivel_no_cardapio: Boolean(c.visivel_no_cardapio),
+    status: c.status || 'ativo',
+    created_at: c.created_at,
+    updated_at: c.updated_at,
+  });
 
   try {
     const { data, error } = await supabase
@@ -5293,23 +5312,33 @@ export async function fetchPublicCoupons(restauranteId: string): Promise<Cupom[]
       return [];
     }
 
-    return (data || []).map((c: any) => ({
-      id: c.id,
-      empresa_id: c.empresa_id,
-      restaurante_id: c.restaurante_id,
-      codigo: c.codigo,
-      descricao: c.descricao,
-      tipo_desconto: c.tipo_desconto || 'porcentagem',
-      valor_desconto: Number(c.valor_desconto || 0),
-      valor_minimo_pedido: Number(c.valor_minimo_pedido || 0),
-      limite_uso_total: c.limite_uso_total,
-      limite_uso_por_cliente: c.limite_uso_por_cliente || 1,
-      valido_ate: c.valido_ate,
-      visivel_no_cardapio: Boolean(c.visivel_no_cardapio),
-      status: c.status || 'ativo',
-      created_at: c.created_at,
-      updated_at: c.updated_at,
-    }));
+    const publicCoupons = (data || []).map(mapCoupon);
+    const cleanPhone = String(clienteTelefone || '').replace(/\\D/g, '');
+
+    if (cleanPhone.length < 10) return publicCoupons;
+
+    // A lista exclusiva é consultada pelo servidor, pois cupom_clientes não tem SELECT público.
+    try {
+      const params = new URLSearchParams({
+        restauranteId,
+        telefone: cleanPhone,
+      });
+      const response = await fetch(`/api/public/cupons-do-cliente?${params.toString()}`);
+      if (response.ok) {
+        const result = await response.json();
+        if (result?.success && Array.isArray(result.cupons)) {
+          const merged = new Map<string, Cupom>(publicCoupons.map((cupom) => [cupom.id, cupom]));
+          result.cupons.forEach((cupom: any) => {
+            if (cupom?.id) merged.set(cupom.id, mapCoupon(cupom));
+          });
+          return Array.from(merged.values());
+        }
+      }
+    } catch (err: any) {
+      console.warn('Aviso ao buscar cupons exclusivos do cliente:', err?.message || err);
+    }
+
+    return publicCoupons;
   } catch (err: any) {
     console.warn('Aviso ao buscar cupons públicos:', err?.message || err);
     return [];
@@ -5322,9 +5351,52 @@ export async function fetchPublicCoupons(restauranteId: string): Promise<Cupom[]
 export async function validateCoupon(params: {
   restauranteId: string;
   clienteId?: string;
+  clienteTelefone?: string;
   codigo: string;
   subtotal: number;
 }): Promise<{ valid: boolean; cupom?: Cupom; discountAmount: number; message: string }> {
+  const customerPhone = String(params.clienteTelefone || '').replace(/\\D/g, '');
+
+  // Usa o backend para validar também os cupons exclusivos, sem expor cupom_clientes ao navegador.
+  if (supabase && params.restauranteId && customerPhone.length >= 10) {
+    try {
+      const response = await fetch('/api/public/validar-cupom', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          restauranteId: params.restauranteId,
+          telefone: customerPhone,
+          codigo: params.codigo,
+          subtotal: params.subtotal,
+        }),
+      });
+
+      if (response.ok) {
+        const result = await response.json();
+        if (typeof result?.valid === 'boolean') {
+          const coupon = result.cupom
+            ? {
+                ...result.cupom,
+                valor_desconto: Number(result.cupom.valor_desconto || 0),
+                valor_minimo_pedido: Number(result.cupom.valor_minimo_pedido || 0),
+                limite_uso_por_cliente: Number(result.cupom.limite_uso_por_cliente || 1),
+                visivel_no_cardapio: Boolean(result.cupom.visivel_no_cardapio),
+              } as Cupom
+            : undefined;
+
+          return {
+            valid: result.valid,
+            cupom: coupon,
+            discountAmount: Number(result.discountAmount || 0),
+            message: String(result.message || (result.valid ? 'Cupom aplicado com sucesso.' : 'Cupom inválido.')),
+          };
+        }
+      }
+    } catch (err: any) {
+      console.warn('Aviso ao validar cupom pelo backend; tentando validação pública:', err?.message || err);
+    }
+  }
+
   if (!supabase) {
     const cleanCode = params.codigo.trim().toUpperCase();
     if (cleanCode === 'BEMVINDO10') {
