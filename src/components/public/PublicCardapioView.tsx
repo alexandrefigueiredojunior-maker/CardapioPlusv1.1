@@ -46,7 +46,6 @@ import {
   Star,
   Eye,
   EyeOff,
-  Wallet,
 } from 'lucide-react';
 import {
   Restaurante,
@@ -362,7 +361,7 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
   const [addressCity, setAddressCity] = useState('');
   const [addressComplement, setAddressComplement] = useState('');
   const [addressCep, setAddressCep] = useState('');
-  const [paymentMethod, setPaymentMethod] = useState<
+  const [paymentMethod] = useState<
     'pix' | 'cartao_credito' | 'cartao_debito' | 'dinheiro' | 'mercado_pago_online'
   >('mercado_pago_online');
   const [changeFor, setChangeFor] = useState('');
@@ -593,17 +592,18 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
           if (cancelled) return;
 
           if (result.status === 'pending' && result.qr_code && result.qr_code_base64) {
-            setPixCheckout((current) => current?.session_id === activePixSessionId
-              ? current
-              : {
-                  session_id: activePixSessionId,
-                  qr_code: result.qr_code || '',
-                  qr_code_base64: result.qr_code_base64 || '',
-                  amount: Number(result.amount || 0),
-                  expires_at: result.expires_at,
-                });
-            setIsPixModalOpen(true);
-            setMpReturnNotice(null);
+            const alreadyLoaded = pixCheckout?.session_id === activePixSessionId;
+            if (!alreadyLoaded) {
+              setPixCheckout({
+                session_id: activePixSessionId,
+                qr_code: result.qr_code,
+                qr_code_base64: result.qr_code_base64,
+                amount: Number(result.amount || 0),
+                expires_at: result.expires_at,
+              });
+              setIsPixModalOpen(true);
+              setMpReturnNotice(null);
+            }
           }
 
           if (result.status === 'approved') {
@@ -654,7 +654,7 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [restaurante?.id, activePixSessionId, clearCartAfterSuccessfulOrder]);
+  }, [restaurante?.id, activePixSessionId, pixCheckout?.session_id, clearCartAfterSuccessfulOrder]);
 
   const buildPixelUserData = useCallback(() => {
     return {
