@@ -1,6 +1,6 @@
--- Checkout Pro do Mercado Pago por restaurante.
--- Tokens permanecem no armazenamento OAuth criptografado.
--- Pedidos reais só são criados após o backend validar o pagamento aprovado.
+-- Mercado Pago Checkout Pro por restaurante.
+-- Tokens ficam no armazenamento OAuth criptografado da primeira migração.
+-- Esta migração adiciona sessões privadas, recalcula preços no servidor e só cria pedidos após aprovação confirmada.
 
 begin;
 
@@ -81,6 +81,8 @@ declare
   v_adicional jsonb;
   v_produto record;
   v_adicional_db record;
+  v_grupo record;
+  v_selecionados_grupo integer;
   v_quantidade integer;
   v_subtotal numeric(12,2) := 0;
   v_taxa_entrega numeric(12,2) := 0;
@@ -153,10 +155,12 @@ begin
 
   -- Reutiliza o cliente apenas quando o vínculo pertence a este restaurante.
   if nullif(p_dados->>'cliente_id','') is not null then
+    -- A ID do perfil enviada pelo navegador também precisa corresponder ao telefone informado.
     select id into v_cliente_id
     from public.clientes
     where id = (p_dados->>'cliente_id')::uuid
-      and restaurante_id = v_restaurante_id;
+      and restaurante_id = v_restaurante_id
+      and regexp_replace(coalesce(telefone,''), '[^0-9]', '', 'g') = v_telefone_limpo;
   end if;
 
   if v_cliente_id is null then
@@ -231,7 +235,56 @@ begin
       ));
     end loop;
 
+
+    -- Verifica limites e obrigatoriedade exatamente como no modal de adicionais do cardápio.
+    for v_grupo in
+      select
+        g.id,
+        g.nome,
+        coalesce(g.obrigatorio, false) as obrigatorio,
+        case
+          when coalesce(g.minimo, '') ~ '^[0-9]+$' then g.minimo::integer
+          else 0
+        end as minimo,
+        case
+          when coalesce(g.maximo, '') ~ '^[0-9]+$' then g.maximo::integer
+          else 1
+        end as maximo
+      from public.grupos_adicionais g
+      where g.restaurante_id = v_restaurante_id
+        and coalesce(g.status, 'ativo') = 'ativo'
+        and exists (
+          select 1
+          from public.adicionais a
+          where a.grupo_id = g.id
+            and a.restaurante_id = v_restaurante_id
+            and a.id = any(coalesce(v_produto.adicionais_ids, '{}'::uuid[]))
+            and coalesce(a.ativo, true) = true
+        )
+    loop
+      select count(*)::integer
+        into v_selecionados_grupo
+      from jsonb_array_elements(coalesce(v_item->'adicionais','[]'::jsonb)) s
+      join public.adicionais a
+        on a.id = (s->>'adicional_id')::uuid
+       and a.grupo_id = v_grupo.id
+       and a.restaurante_id = v_restaurante_id
+       and coalesce(a.ativo, true) = true;
+
+      if v_grupo.obrigatorio
+         and v_selecionados_grupo < greatest(v_grupo.minimo, 1) then
+        raise exception 'O grupo "%" é obrigatório. Selecione pelo menos % opção(ões).',
+          v_grupo.nome, greatest(v_grupo.minimo, 1);
+      end if;
+
+      if v_selecionados_grupo > v_grupo.maximo then
+        raise exception 'O grupo "%" permite no máximo % opção(ões).',
+          v_grupo.nome, v_grupo.maximo;
+      end if;
+    end loop;
+
     v_subtotal := v_subtotal + ((v_unit_base + v_total_adicionais) * v_quantidade);
+
     v_item_snapshot := jsonb_build_object(
       'produto_id', v_produto.id,
       'nome_produto', v_produto.nome,
@@ -290,7 +343,25 @@ begin
       raise exception 'O pedido não atingiu o mínimo para utilizar este cupom.';
     end if;
 
+
+    -- Cupons vinculados a clientes em cupom_clientes são restritos.
+    if exists (
+      select 1
+      from public.cupom_clientes cc
+      where cc.cupom_id = v_cupom.id
+        and cc.restaurante_id = v_restaurante_id
+    ) and not exists (
+      select 1
+      from public.cupom_clientes cc
+      where cc.cupom_id = v_cupom.id
+        and cc.restaurante_id = v_restaurante_id
+        and cc.cliente_id = v_cliente_id
+    ) then
+      raise exception 'Este cupom é exclusivo para outro cliente.';
+    end if;
+
     perform pg_advisory_xact_lock(hashtext(v_cupom.id::text));
+
 
     select count(*) into v_uso_total
     from public.cupons_usos
