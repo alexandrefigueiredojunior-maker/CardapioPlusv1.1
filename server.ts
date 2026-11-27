@@ -1785,6 +1785,242 @@ app.get('/api/public/cliente-por-telefone', async (req, res) => {
   }
 });
 
+// Helper interno: localizar um cadastro existente pelo telefone, sempre isolado por restaurante.
+async function findPublicCustomerByPhoneForCoupons(
+  supabaseClient: any,
+  restauranteId: string,
+  telefone: string
+) {
+  const cleanPhone = String(telefone || '').replace(/\D/g, '');
+  if (!restauranteId || cleanPhone.length < 10) return null;
+
+  // Primeiro tenta a RPC já utilizada pela consulta pública de clientes.
+  try {
+    const { data, error } = await supabaseClient.rpc('consultar_cliente_por_telefone', {
+      p_restaurante_id: restauranteId,
+      p_telefone: cleanPhone,
+    });
+    if (!error && data?.id) return data;
+  } catch {}
+
+  const { data: clientes, error } = await supabaseClient
+    .from('clientes')
+    .select('id, telefone')
+    .eq('restaurante_id', restauranteId)
+    .order('created_at', { ascending: true });
+
+  if (error) throw error;
+
+  return (clientes || []).find((cliente: any) => {
+    const candidate = String(cliente.telefone || '').replace(/\D/g, '');
+    if (!candidate) return false;
+    if (candidate === cleanPhone || candidate === `55${cleanPhone}` || cleanPhone === `55${candidate}`) {
+      return true;
+    }
+    return candidate.length >= 10 && cleanPhone.length >= 10 &&
+      (candidate.slice(-9) === cleanPhone.slice(-9) || candidate.slice(-8) === cleanPhone.slice(-8));
+  }) || null;
+}
+
+// Cupons públicos atribuídos especificamente ao cliente identificado pelo telefone.
+// A tabela cupom_clientes não possui leitura pública; a consulta fica no servidor.
+app.get('/api/public/cupons-do-cliente', async (req, res) => {
+  res.setHeader('Content-Type', 'application/json');
+  try {
+    const restauranteId = String(req.query.restauranteId || '');
+    const telefone = String(req.query.telefone || '').replace(/\D/g, '');
+
+    if (!restauranteId) {
+      return res.status(200).json({ success: true, cupons: [], cuponsRestritosIds: [] });
+    }
+
+    const supabaseClient = getBackendSupabase();
+
+    // Qualquer cupom associado a clientes deixa de ser exibido como cupom público genérico.
+    const { data: atribuicoes, error: atribuicoesError } = await supabaseClient
+      .from('cupom_clientes')
+      .select('cupom_id, cliente_id')
+      .eq('restaurante_id', restauranteId);
+
+    if (atribuicoesError) throw atribuicoesError;
+
+    const cuponsRestritosIds = Array.from(new Set(
+      (atribuicoes || []).map((item: any) => item.cupom_id).filter(Boolean)
+    ));
+
+    const cliente = telefone.length >= 10
+      ? await findPublicCustomerByPhoneForCoupons(supabaseClient, restauranteId, telefone)
+      : null;
+
+    const cupomIds = cliente?.id
+      ? Array.from(new Set(
+          (atribuicoes || [])
+            .filter((item: any) => item.cliente_id === cliente.id)
+            .map((item: any) => item.cupom_id)
+            .filter(Boolean)
+        ))
+      : [];
+
+    if (cupomIds.length === 0) {
+      return res.status(200).json({ success: true, cupons: [], cuponsRestritosIds });
+    }
+
+    const { data: cupons, error: cuponsError } = await supabaseClient
+      .from('cupons')
+      .select('*')
+      .eq('restaurante_id', restauranteId)
+      .eq('status', 'ativo')
+      .in('id', cupomIds);
+
+    if (cuponsError) throw cuponsError;
+
+    const now = Date.now();
+    const cuponsAtivos = (cupons || []).filter((cupom: any) =>
+      !cupom.valido_ate || new Date(cupom.valido_ate).getTime() >= now
+    );
+
+    return res.status(200).json({ success: true, cupons: cuponsAtivos, cuponsRestritosIds });
+  } catch (err: any) {
+    console.error('[API /api/public/cupons-do-cliente Error]:', err);
+    return res.status(500).json({ success: false, error: err?.message || 'Erro ao buscar cupons do cliente.' });
+  }
+});
+
+// Valida cupons no servidor para respeitar também as atribuições individuais de clientes.
+app.post('/api/public/validar-cupom', async (req, res) => {
+  res.setHeader('Content-Type', 'application/json');
+  try {
+    const restauranteId = String(req.body?.restauranteId || '');
+    const telefone = String(req.body?.telefone || '').replace(/\D/g, '');
+    const codigo = String(req.body?.codigo || '').trim().toUpperCase();
+    const subtotal = Number(req.body?.subtotal);
+
+    if (!restauranteId || !codigo || !Number.isFinite(subtotal) || subtotal < 0) {
+      return res.status(400).json({
+        valid: false,
+        discountAmount: 0,
+        message: 'Dados insuficientes para validar o cupom.',
+      });
+    }
+
+    const supabaseClient = getBackendSupabase();
+    const { data: cupom, error: cupomError } = await supabaseClient
+      .from('cupons')
+      .select('*')
+      .eq('restaurante_id', restauranteId)
+      .eq('codigo', codigo)
+      .maybeSingle();
+
+    if (cupomError) throw cupomError;
+    if (!cupom) {
+      return res.status(200).json({
+        valid: false,
+        discountAmount: 0,
+        message: 'Cupom inválido ou não encontrado para este restaurante.',
+      });
+    }
+
+    if (cupom.status !== 'ativo') {
+      return res.status(200).json({ valid: false, discountAmount: 0, message: 'Este cupom não está mais ativo.' });
+    }
+
+    if (cupom.valido_ate && new Date(cupom.valido_ate).getTime() < Date.now()) {
+      return res.status(200).json({ valid: false, discountAmount: 0, message: 'Este cupom expirou.' });
+    }
+
+    const minSubtotal = Number(cupom.valor_minimo_pedido || 0);
+    if (subtotal < minSubtotal) {
+      return res.status(200).json({
+        valid: false,
+        discountAmount: 0,
+        message: `O pedido mínimo para este cupom é de R$ ${minSubtotal.toFixed(2).replace('.', ',')}.`,
+      });
+    }
+
+    const cliente = telefone.length >= 10
+      ? await findPublicCustomerByPhoneForCoupons(supabaseClient, restauranteId, telefone)
+      : null;
+
+    const { data: atribuicoes, error: atribuicoesError } = await supabaseClient
+      .from('cupom_clientes')
+      .select('cliente_id')
+      .eq('restaurante_id', restauranteId)
+      .eq('cupom_id', cupom.id);
+
+    if (atribuicoesError) throw atribuicoesError;
+
+    const clientesElegiveis = (atribuicoes || []).map((item: any) => item.cliente_id);
+    if (clientesElegiveis.length > 0) {
+      if (!cliente?.id || !clientesElegiveis.includes(cliente.id)) {
+        return res.status(200).json({
+          valid: false,
+          discountAmount: 0,
+          message: 'Este cupom é exclusivo para outra conta de cliente.',
+        });
+      }
+    } else if (cupom.visivel_no_cardapio !== true) {
+      return res.status(200).json({
+        valid: false,
+        discountAmount: 0,
+        message: 'Este cupom não está disponível para esta conta.',
+      });
+    }
+
+    if (cliente?.id && Number(cupom.limite_uso_por_cliente || 0) > 0) {
+      const { count, error: usosError } = await supabaseClient
+        .from('cupons_usos')
+        .select('id', { count: 'exact', head: true })
+        .eq('cupom_id', cupom.id)
+        .eq('cliente_id', cliente.id);
+
+      if (usosError) throw usosError;
+      if (count !== null && count >= Number(cupom.limite_uso_por_cliente)) {
+        return res.status(200).json({
+          valid: false,
+          discountAmount: 0,
+          message: 'Você já utilizou este cupom o limite de vezes permitido.',
+        });
+      }
+    }
+
+    const discountAmount = cupom.tipo_desconto === 'porcentagem'
+      ? Math.round(((subtotal * Number(cupom.valor_desconto)) / 100) * 100) / 100
+      : Math.min(subtotal, Number(cupom.valor_desconto));
+
+    const cupomPublico = {
+      id: cupom.id,
+      empresa_id: cupom.empresa_id,
+      restaurante_id: cupom.restaurante_id,
+      codigo: cupom.codigo,
+      descricao: cupom.descricao,
+      tipo_desconto: cupom.tipo_desconto || 'porcentagem',
+      valor_desconto: Number(cupom.valor_desconto || 0),
+      valor_minimo_pedido: Number(cupom.valor_minimo_pedido || 0),
+      limite_uso_total: cupom.limite_uso_total,
+      limite_uso_por_cliente: Number(cupom.limite_uso_por_cliente || 1),
+      valido_ate: cupom.valido_ate,
+      visivel_no_cardapio: Boolean(cupom.visivel_no_cardapio),
+      status: cupom.status,
+      created_at: cupom.created_at,
+      updated_at: cupom.updated_at,
+    };
+
+    return res.status(200).json({
+      valid: true,
+      cupom: cupomPublico,
+      discountAmount,
+      message: `Cupom ${codigo} aplicado: desconto de R$ ${discountAmount.toFixed(2).replace('.', ',')}!`,
+    });
+  } catch (err: any) {
+    console.error('[API /api/public/validar-cupom Error]:', err);
+    return res.status(500).json({
+      valid: false,
+      discountAmount: 0,
+      message: err?.message || 'Erro ao validar cupom.',
+    });
+  }
+});
+
 // Helper para recalcular a nota média e o total de avaliações do restaurante
 async function recalcularNotaRestauranteBackend(supabaseClient: any, restauranteId: string) {
   try {
