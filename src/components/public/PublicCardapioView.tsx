@@ -6007,7 +6007,7 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
                   {availableCoupons.length > 0 && (
                     <div className="space-y-2">
                       <p className="text-xs font-bold text-stone-700 uppercase tracking-wide">
-                        Cupons Ativos no Restaurante
+                        Cupons disponíveis para você
                       </p>
                       <div className="space-y-2 max-h-48 overflow-y-auto pr-0.5">
                         {availableCoupons.map((c) => {
@@ -6053,6 +6053,14 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
                           );
                         })}
                       </div>
+                    </div>
+                  )}
+
+                  {!isLoadingCoupons && availableCoupons.length === 0 && (
+                    <div className="p-4 rounded-2xl bg-stone-50 border border-dashed border-stone-300 text-center">
+                      <Ticket className="w-6 h-6 text-stone-400 mx-auto mb-2" />
+                      <p className="text-xs font-semibold text-stone-700">Nenhum cupom disponível para esta conta no momento.</p>
+                      <p className="text-[11px] text-stone-500 mt-1">Você ainda pode digitar um código de cupom, caso tenha recebido algum.</p>
                     </div>
                   )}
                 </div>
