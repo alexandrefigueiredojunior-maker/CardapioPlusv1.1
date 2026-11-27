@@ -430,6 +430,7 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
   // Refs para controle de sincronização e prevenção de loops/duplicações
   const isSyncingCustomerRef = useRef(false);
   const lastSyncedKeyRef = useRef<string | null>(null);
+  const couponFetchRequestRef = useRef(0);
 
   // Sincronizar customerAddress com campos de endereço do checkout
   useEffect(() => {
@@ -1173,16 +1174,17 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
   useEffect(() => {
     if (!restaurante?.id) return;
     let isMounted = true;
+    const requestId = ++couponFetchRequestRef.current;
     setIsLoadingCoupons(true);
     setIsLoadingRecompensas(true);
 
     fetchPublicCoupons(restaurante.id)
       .then((coupons) => {
-        if (isMounted) setAvailableCoupons(coupons);
+        if (isMounted && requestId === couponFetchRequestRef.current) setAvailableCoupons(coupons);
       })
       .catch((err) => console.warn('Erro ao carregar cupons:', err))
       .finally(() => {
-        if (isMounted) setIsLoadingCoupons(false);
+        if (isMounted && requestId === couponFetchRequestRef.current) setIsLoadingCoupons(false);
       });
 
     fetchFidelidadeRecompensas(restaurante.id)
@@ -1728,14 +1730,15 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
 
   const loadRestaurantCoupons = useCallback(async () => {
     if (!restaurante?.id) return;
+    const requestId = ++couponFetchRequestRef.current;
     setIsLoadingCoupons(true);
     try {
       const c = await fetchPublicCoupons(restaurante.id, customerPhone);
-      setAvailableCoupons(c);
+      if (requestId === couponFetchRequestRef.current) setAvailableCoupons(c);
     } catch (e) {
       console.warn('Erro ao carregar cupons:', e);
     } finally {
-      setIsLoadingCoupons(false);
+      if (requestId === couponFetchRequestRef.current) setIsLoadingCoupons(false);
     }
   }, [restaurante?.id, customerPhone]);
 
@@ -5573,7 +5576,7 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
                           const nextPhone = normalizePhone(formatted);
 
                           // Não manter nome/endereço de outra conta quando o telefone for trocado.
-                          if (customerProfile && previousPhone !== nextPhone) {
+                          if (previousPhone !== nextPhone) {
                             setCustomerProfile(null);
                             setCustomerName('');
                             setIsCustomerNameLocked(false);
@@ -5584,6 +5587,12 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
                             setAddressCity('');
                             setAddressComplement('');
                             setAddressCep('');
+                            setAppliedCoupon(null);
+                            setCouponInput('');
+                            setCouponValidationMsg(null);
+                            setAvailableCoupons([]);
+                            setIsLoadingCoupons(false);
+                            couponFetchRequestRef.current += 1;
                             try {
                               localStorage.removeItem('public_customer_name');
                               if (restaurante?.id) {
