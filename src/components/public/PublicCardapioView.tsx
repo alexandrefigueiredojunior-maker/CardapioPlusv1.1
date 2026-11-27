@@ -498,6 +498,28 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
   const horarios = menuData?.horarios || [];
   const faixasEntrega = menuData?.faixasEntrega || [];
 
+  // Limpa o carrinho somente depois que o pedido foi confirmado ou o pagamento aprovado.
+  const clearCartAfterSuccessfulOrder = useCallback(() => {
+    if (restaurante?.id) {
+      try {
+        localStorage.removeItem(`public_cart_${restaurante.id}`);
+        localStorage.removeItem(`public_applied_reward_${restaurante.id}`);
+      } catch (error) {
+        console.warn('Não foi possível limpar os dados persistidos do carrinho:', error);
+      }
+    }
+
+    setCart([]);
+    setAppliedCoupon(null);
+    setAppliedReward(null);
+    setCouponInput('');
+    setCouponValidationMsg(null);
+    setCartStep('items');
+    setIsConfirmAddressModalOpen(false);
+    setIsCheckoutModalOpen(false);
+    setIsCartOpen(false);
+  }, [restaurante?.id]);
+
   // Exibe a opção online somente quando o restaurante concluiu a conexão OAuth.
   useEffect(() => {
     let cancelled = false;
@@ -556,6 +578,8 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
                   ? `Pedido #${String(result.order_code).replace(/^#+/, '')} confirmado. O restaurante já recebeu seu pedido.`
                   : 'Pagamento aprovado. O restaurante já recebeu seu pedido.',
               });
+              clearCartAfterSuccessfulOrder();
+              setCheckoutError(null);
               clearReturnParameters();
             }
             return;
@@ -601,7 +625,7 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [restaurante?.id]);
+  }, [restaurante?.id, clearCartAfterSuccessfulOrder]);
 
   const buildPixelUserData = useCallback(() => {
     return {
@@ -2482,19 +2506,8 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
         });
       }
 
-      // Limpar carrinho, cupom, recompensa e fechar todos os modais
-      setCart([]);
-      setAppliedCoupon(null);
-      setAppliedReward(null);
-      try {
-        localStorage.removeItem(`public_applied_reward_${restaurante.id}`);
-      } catch {}
-      setCouponInput('');
-      setCouponValidationMsg(null);
-      setCartStep('items');
-      setIsConfirmAddressModalOpen(false);
-      setIsCheckoutModalOpen(false);
-      setIsCartOpen(false);
+      // Remove o carrinho do estado e do localStorage após a criação confirmada do pedido.
+      clearCartAfterSuccessfulOrder();
 
       // Atualizar pedidos do cliente em background (somente se autenticado com senha) e recarregar saldo de pontos
       if (isCustomerAuthenticated) {
@@ -3102,28 +3115,54 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
     <div className="min-h-screen bg-stone-100 text-stone-900 pb-28 sm:pb-32 flex justify-center selection:bg-orange-500 selection:text-white">
       <div className="w-full max-w-xl bg-white shadow-xl min-h-screen flex flex-col relative overflow-x-hidden">
         {mpReturnNotice && (
-          <div className={`mx-4 mt-4 p-3.5 rounded-xl border text-xs ${
-            mpReturnNotice.kind === 'success'
-              ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
-              : mpReturnNotice.kind === 'error'
-              ? 'bg-rose-50 border-rose-200 text-rose-900'
-              : mpReturnNotice.kind === 'loading'
-              ? 'bg-blue-50 border-blue-200 text-blue-900'
-              : 'bg-amber-50 border-amber-200 text-amber-900'
-          }`}>
-            <p className="font-bold">{mpReturnNotice.title}</p>
-            <p className="mt-1 leading-relaxed">{mpReturnNotice.message}</p>
+          <div
+            role="status"
+            aria-live="polite"
+            className={`fixed bottom-24 sm:bottom-6 left-1/2 -translate-x-1/2 z-[100] w-[calc(100%-2rem)] max-w-md rounded-2xl border p-4 text-sm shadow-2xl ${
+              mpReturnNotice.kind === 'success'
+                ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                : mpReturnNotice.kind === 'error'
+                ? 'bg-rose-50 border-rose-200 text-rose-900'
+                : mpReturnNotice.kind === 'loading'
+                ? 'bg-blue-50 border-blue-200 text-blue-900'
+                : 'bg-amber-50 border-amber-200 text-amber-900'
+            }`}
+          >
+            <div className="flex items-start gap-3">
+              {mpReturnNotice.kind === 'success' ? (
+                <CheckCircle2 className="w-5 h-5 shrink-0 text-emerald-600 mt-0.5" />
+              ) : mpReturnNotice.kind === 'error' ? (
+                <AlertCircle className="w-5 h-5 shrink-0 text-rose-600 mt-0.5" />
+              ) : mpReturnNotice.kind === 'loading' ? (
+                <Loader2 className="w-5 h-5 shrink-0 animate-spin mt-0.5" />
+              ) : (
+                <Info className="w-5 h-5 shrink-0 mt-0.5" />
+              )}
+              <div className="min-w-0 flex-1">
+                <p className="font-bold">{mpReturnNotice.title}</p>
+                <p className="mt-1 leading-relaxed">{mpReturnNotice.message}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setMpReturnNotice(null)}
+                aria-label="Fechar aviso de pagamento"
+                className="shrink-0 rounded-lg p-1 hover:bg-black/5 transition"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
             {mpReturnNotice.kind === 'pending' && (
               <button
                 type="button"
                 onClick={() => window.location.reload()}
-                className="mt-2 text-[11px] font-bold underline underline-offset-2"
+                className="mt-3 text-xs font-bold underline underline-offset-2"
               >
                 Atualizar status do pagamento
               </button>
             )}
           </div>
         )}
+
 
         {/* CABEÇALHO COMPACTO PARA PÁGINAS INTERNAS (COM BOTÃO VOLTAR) */}
         {activeNavTab !== 'inicio' && (
