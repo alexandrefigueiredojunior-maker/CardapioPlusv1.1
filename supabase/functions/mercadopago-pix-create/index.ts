@@ -39,7 +39,7 @@ function jsonResponse(origin: string | null, body: Record<string, unknown>, stat
 function toBase64Url(bytes: Uint8Array): string {
   let binary = "";
   for (const byte of bytes) binary += String.fromCharCode(byte);
-  return btoa(binary).replace(/\\+/g, "-").replace(/\\//g, "_").replace(/=+$/g, "");
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
 }
 
 function fromBase64Url(encoded: string): Uint8Array {
@@ -239,8 +239,8 @@ Deno.serve(async (req: Request) => {
     const checkoutSessionUrl = new URL(`${SUPABASE_URL}/functions/v1/mercadopago-webhook`);
     checkoutSessionUrl.searchParams.set("restaurante_id", restauranteId);
 
-    const nameParts = String(body?.cliente_nome || "Cliente").trim().split(/\\s+/).filter(Boolean);
-    const phoneDigits = String(body?.cliente_telefone || "").replace(/\\D/g, "");
+    const nameParts = String(body?.cliente_nome || "Cliente").trim().split(/\s+/).filter(Boolean);
+    const phoneDigits = String(body?.cliente_telefone || "").replace(/\D/g, "");
     const payer: Record<string, unknown> = {
       email: PAYER_EMAIL,
       first_name: (nameParts[0] || "Cliente").slice(0, 100),
