@@ -3244,6 +3244,102 @@ export async function syncAndReconcileCustomerFidelidade(
  * garantindo que o cliente pertença estritamente ao restaurante do pedido.
  * Utiliza prioritariamente a RPC SECURITY DEFINER 'criar_pedido_publico' para permitir checkout 100% anônimo.
  */
+export interface MercadoPagoPublicCheckoutStatus {
+  status: 'pending' | 'approved' | 'rejected' | 'cancelled' | 'expired' | 'failed' | string;
+  order_id?: string | null;
+  order_code?: string | null;
+  amount?: number;
+  expires_at?: string;
+}
+
+export async function isMercadoPagoConnectedPublic(restauranteId: string): Promise<boolean> {
+  if (!supabase || !restauranteId) return false;
+  const { data, error } = await supabase.functions.invoke('mercadopago-public-status', {
+    body: { restaurante_id: restauranteId },
+  });
+  if (error) {
+    console.warn('[Mercado Pago] Não foi possível consultar status público da conexão:', error);
+    return false;
+  }
+  return Boolean(data?.connected && data?.status === 'connected');
+}
+
+export async function createMercadoPagoCheckout(params: {
+  restaurante_id: string;
+  cliente_id?: string;
+  cliente_nome: string;
+  cliente_telefone: string;
+  tipo_entrega: 'delivery' | 'retirada' | 'mesa';
+  mesa_numero?: string;
+  distancia_km?: number;
+  endereco_entrega?: string;
+  endereco_detalhes?: {
+    logradouro: string;
+    numero: string;
+    complemento?: string;
+    bairro: string;
+    cidade: string;
+    estado: string;
+    cep?: string;
+    referencia?: string;
+  };
+  observacao?: string;
+  cupom_codigo?: string;
+  recompensa_id?: string;
+  itens: {
+    produto_id: string;
+    nome_produto?: string;
+    quantidade: number;
+    observacao?: string;
+    adicionais?: { adicional_id: string }[];
+  }[];
+}): Promise<{ init_point: string; session_id: string; amount: number }> {
+  if (!supabase) throw new Error('Supabase não configurado');
+
+  const { data, error } = await supabase.functions.invoke('mercadopago-checkout-create', {
+    body: params,
+  });
+
+  if (error) {
+    let serverMessage = '';
+    try {
+      const response = (error as any).context;
+      if (response && typeof response.json === 'function') {
+        const body = await response.json();
+        serverMessage = body?.message || body?.error || '';
+      }
+    } catch {}
+    throw new Error(serverMessage || error.message || 'Não foi possível iniciar o pagamento online.');
+  }
+
+  if (!data?.success || typeof data?.init_point !== 'string' || !data?.session_id) {
+    throw new Error(data?.message || data?.error || 'O Mercado Pago não retornou o link de pagamento.');
+  }
+
+  return {
+    init_point: data.init_point,
+    session_id: String(data.session_id),
+    amount: Number(data.amount || 0),
+  };
+}
+
+export async function fetchMercadoPagoCheckoutStatus(
+  restauranteId: string,
+  sessionId: string
+): Promise<MercadoPagoPublicCheckoutStatus> {
+  if (!supabase) throw new Error('Supabase não configurado');
+
+  const { data, error } = await supabase.functions.invoke('mercadopago-checkout-status', {
+    body: { restaurante_id: restauranteId, session_id: sessionId },
+  });
+
+  if (error) throw new Error(error.message || 'Não foi possível consultar o pagamento.');
+  if (!data || typeof data.status !== 'string') {
+    throw new Error('Resposta inválida ao consultar o pagamento.');
+  }
+  return data as MercadoPagoPublicCheckoutStatus;
+}
+
 export async function createPublicOrder(params: CreatePublicOrderParams): Promise<Order> {
   if (!supabase) throw new Error('Supabase não configurado');
 
