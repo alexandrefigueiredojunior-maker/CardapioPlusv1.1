@@ -5313,7 +5313,7 @@ export async function fetchPublicCoupons(restauranteId: string, clienteTelefone?
     }
 
     const publicCoupons = (data || []).map(mapCoupon);
-    const cleanPhone = String(clienteTelefone || '').replace(/\\D/g, '');
+    const cleanPhone = String(clienteTelefone || '').replace(/\D/g, '');
 
     if (cleanPhone.length < 10) return publicCoupons;
 
@@ -5355,7 +5355,7 @@ export async function validateCoupon(params: {
   codigo: string;
   subtotal: number;
 }): Promise<{ valid: boolean; cupom?: Cupom; discountAmount: number; message: string }> {
-  const customerPhone = String(params.clienteTelefone || '').replace(/\\D/g, '');
+  const customerPhone = String(params.clienteTelefone || '').replace(/\D/g, '');
 
   // Usa o backend para validar também os cupons exclusivos, sem expor cupom_clientes ao navegador.
   if (supabase && params.restauranteId && customerPhone.length >= 10) {
