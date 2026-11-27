@@ -104,7 +104,7 @@ async function getSellerAccess(restauranteId: string) {
   const refreshToken = await decryptSecret(integration.refresh_token_encrypted);
   const expiresAt = integration.token_expires_at ? new Date(integration.token_expires_at).getTime() : 0;
 
-  if (expiresAt > 0 && expiresAt <= Date.now() + 10 * 60 * 1000) {
+  if (expiresAt <= Date.now() + 10 * 60 * 1000) {
     const { clientId, clientSecret } = getMercadoPagoCredentials();
     const refreshResponse = await fetch("https://api.mercadopago.com/oauth/token", {
       method: "POST",
