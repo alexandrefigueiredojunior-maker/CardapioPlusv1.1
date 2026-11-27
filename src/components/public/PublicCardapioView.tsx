@@ -46,6 +46,7 @@ import {
   Star,
   Eye,
   EyeOff,
+  Wallet,
 } from 'lucide-react';
 import {
   Restaurante,
@@ -104,6 +105,9 @@ import {
   syncAndReconcileCustomerFidelidade,
   submitClienteAvaliacao,
   fetchRestauranteAvaliacoes,
+  isMercadoPagoConnectedPublic,
+  createMercadoPagoCheckout,
+  fetchMercadoPagoCheckoutStatus,
   requestCustomerPasswordReset,
   verifyCustomerResetCodeAndSetPassword,
 } from '../../lib/supabase';
@@ -348,12 +352,18 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
   const [addressComplement, setAddressComplement] = useState('');
   const [addressCep, setAddressCep] = useState('');
   const [paymentMethod, setPaymentMethod] = useState<
-    'pix' | 'cartao_credito' | 'cartao_debito' | 'dinheiro'
+    'pix' | 'cartao_credito' | 'cartao_debito' | 'dinheiro' | 'mercado_pago_online'
   >('pix');
   const [changeFor, setChangeFor] = useState('');
   const [orderNotes, setOrderNotes] = useState('');
   const [isSubmittingOrder, setIsSubmittingOrder] = useState(false);
   const [checkoutError, setCheckoutError] = useState<string | null>(null);
+  const [isMercadoPagoConnected, setIsMercadoPagoConnected] = useState(false);
+  const [mpReturnNotice, setMpReturnNotice] = useState<{
+    kind: 'loading' | 'success' | 'pending' | 'error';
+    title: string;
+    message: string;
+  } | null>(null);
 
   // Meus Pedidos State
   const [customerOrdersList, setCustomerOrdersList] = useState<Order[]>([]);
@@ -487,6 +497,111 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
   const gruposAdicionais = menuData?.gruposAdicionais || [];
   const horarios = menuData?.horarios || [];
   const faixasEntrega = menuData?.faixasEntrega || [];
+
+  // Exibe a opção online somente quando o restaurante concluiu a conexão OAuth.
+  useEffect(() => {
+    let cancelled = false;
+    if (!restaurante?.id) {
+      setIsMercadoPagoConnected(false);
+      return;
+    }
+
+    isMercadoPagoConnectedPublic(restaurante.id)
+      .then((connected) => {
+        if (!cancelled) setIsMercadoPagoConnected(connected);
+      })
+      .catch(() => {
+        if (!cancelled) setIsMercadoPagoConnected(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [restaurante?.id]);
+
+  // O retorno do Checkout Pro não é prova de pagamento; a confirmação vem do backend/webhook.
+  useEffect(() => {
+    if (!restaurante?.id) return;
+    const returnUrl = new URL(window.location.href);
+    const sessionId = returnUrl.searchParams.get('mp_session_id');
+    const returnResult = returnUrl.searchParams.get('mp_result');
+    if (!sessionId) return;
+
+    const clearReturnParameters = () => {
+      const cleanUrl = new URL(window.location.href);
+      cleanUrl.searchParams.delete('mp_session_id');
+      cleanUrl.searchParams.delete('mp_result');
+      window.history.replaceState({}, '', `${cleanUrl.pathname}${cleanUrl.search}${cleanUrl.hash}`);
+    };
+
+    let cancelled = false;
+    setMpReturnNotice({
+      kind: 'loading',
+      title: 'Conferindo seu pagamento',
+      message: 'Estamos aguardando a confirmação segura do Mercado Pago.',
+    });
+
+    const checkPayment = async () => {
+      try {
+        for (let attempt = 0; attempt < 8; attempt++) {
+          if (cancelled) return;
+          const result = await fetchMercadoPagoCheckoutStatus(restaurante.id, sessionId);
+
+          if (result.status === 'approved') {
+            if (!cancelled) {
+              setMpReturnNotice({
+                kind: 'success',
+                title: 'Pagamento aprovado!',
+                message: result.order_code
+                  ? `Pedido #${String(result.order_code).replace(/^#+/, '')} confirmado. O restaurante já recebeu seu pedido.`
+                  : 'Pagamento aprovado. O restaurante já recebeu seu pedido.',
+              });
+              clearReturnParameters();
+            }
+            return;
+          }
+
+          if (result.status === 'expired' || result.status === 'failed' || result.status === 'cancelled') {
+            if (!cancelled) {
+              setMpReturnNotice({
+                kind: 'error',
+                title: 'Pagamento não concluído',
+                message: 'O pagamento não foi aprovado. Volte ao cardápio para tentar novamente.',
+              });
+              clearReturnParameters();
+            }
+            return;
+          }
+
+          if (attempt < 7) await new Promise((resolve) => setTimeout(resolve, 2500));
+        }
+
+        if (!cancelled) {
+          setMpReturnNotice({
+            kind: 'pending',
+            title: 'Pagamento em processamento',
+            message: returnResult === 'failure'
+              ? 'O Mercado Pago ainda não confirmou o pagamento. Confira o status antes de realizar outra tentativa.'
+              : 'Ainda não recebemos a confirmação. O pedido só será enviado ao restaurante quando o Mercado Pago aprovar o pagamento.',
+          });
+        }
+      } catch (error) {
+        console.error('[Mercado Pago] Erro ao consultar retorno do checkout:', error);
+        if (!cancelled) {
+          setMpReturnNotice({
+            kind: 'pending',
+            title: 'Aguardando confirmação',
+            message: 'Não foi possível consultar o status agora. O pedido só será confirmado após a aprovação do Mercado Pago.',
+          });
+        }
+      }
+    };
+
+    void checkPayment();
+    return () => {
+      cancelled = true;
+    };
+  }, [restaurante?.id]);
 
   const buildPixelUserData = useCallback(() => {
     return {
@@ -2170,6 +2285,55 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
         })),
       }));
 
+      if (paymentMethod === 'mercado_pago_online') {
+        if (!isMercadoPagoConnected) {
+          throw new Error('Este restaurante ainda não conectou o Mercado Pago para pagamentos online.');
+        }
+        if (appliedReward) {
+          throw new Error('Para usar o pagamento online, remova a recompensa de fidelidade do pedido.');
+        }
+
+        const checkout = await createMercadoPagoCheckout({
+          restaurante_id: restaurante.id,
+          cliente_id: customerProfile?.id,
+          cliente_nome: nameVal.cleanName,
+          cliente_telefone: phoneVal.cleanPhone,
+          tipo_entrega: deliveryType,
+          mesa_numero: deliveryType === 'mesa' ? tableNumber.trim() : undefined,
+          distancia_km: distanceKm ?? undefined,
+          endereco_entrega: fullDeliveryAddress,
+          endereco_detalhes:
+            deliveryType === 'delivery' && customerAddress
+              ? {
+                  logradouro: customerAddress.rua,
+                  numero: customerAddress.numero,
+                  complemento: customerAddress.complemento || undefined,
+                  bairro: customerAddress.bairro,
+                  cidade: customerAddress.cidade,
+                  estado: customerAddress.estado,
+                  cep: customerAddress.cep || undefined,
+                  referencia: customerAddress.referencia || undefined,
+                }
+              : undefined,
+          observacao: orderNotes.trim() || undefined,
+          cupom_codigo: appliedCoupon?.cupom?.codigo || undefined,
+          recompensa_id: appliedReward?.recompensa?.id,
+          itens: cart.map((item) => ({
+            produto_id: item.produto.id,
+            nome_produto: item.produto.nome,
+            quantidade: item.quantity,
+            observacao: item.observacao || undefined,
+            adicionais: item.selectedAdicionais.map((a) => ({
+              adicional_id: a.adicional.id,
+            })),
+          })),
+        });
+
+        // O pedido só será inserido no painel após o webhook confirmar o pagamento.
+        window.location.assign(checkout.init_point);
+        return;
+      }
+
       const created = await createPublicOrder({
         empresaId: restaurante.empresa_id,
         restauranteId: restaurante.id,
@@ -2937,6 +3101,29 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
   return (
     <div className="min-h-screen bg-stone-100 text-stone-900 pb-28 sm:pb-32 flex justify-center selection:bg-orange-500 selection:text-white">
       <div className="w-full max-w-xl bg-white shadow-xl min-h-screen flex flex-col relative overflow-x-hidden">
+        {mpReturnNotice && (
+          <div className={`mx-4 mt-4 p-3.5 rounded-xl border text-xs ${
+            mpReturnNotice.kind === 'success'
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+              : mpReturnNotice.kind === 'error'
+              ? 'bg-rose-50 border-rose-200 text-rose-900'
+              : mpReturnNotice.kind === 'loading'
+              ? 'bg-blue-50 border-blue-200 text-blue-900'
+              : 'bg-amber-50 border-amber-200 text-amber-900'
+          }`}>
+            <p className="font-bold">{mpReturnNotice.title}</p>
+            <p className="mt-1 leading-relaxed">{mpReturnNotice.message}</p>
+            {mpReturnNotice.kind === 'pending' && (
+              <button
+                type="button"
+                onClick={() => window.location.reload()}
+                className="mt-2 text-[11px] font-bold underline underline-offset-2"
+              >
+                Atualizar status do pagamento
+              </button>
+            )}
+          </div>
+        )}
 
         {/* CABEÇALHO COMPACTO PARA PÁGINAS INTERNAS (COM BOTÃO VOLTAR) */}
         {activeNavTab !== 'inicio' && (
@@ -5723,6 +5910,35 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
                         </button>
                       )}
 
+                      {isMercadoPagoConnected && (
+                        <button
+                          type="button"
+                          disabled={Boolean(appliedReward) || (deliveryType === 'delivery' && Boolean(restaurante.usar_taxa_distancia))}
+                          title={
+                            appliedReward
+                              ? 'Remova a recompensa de fidelidade para usar o pagamento online.'
+                              : deliveryType === 'delivery' && restaurante.usar_taxa_distancia
+                              ? 'Para delivery com taxa por distância, use outra forma de pagamento ou selecione retirada/mesa.'
+                              : 'Pague com Pix ou cartão no ambiente seguro do Mercado Pago.'
+                          }
+                          onClick={() => setPaymentMethod('mercado_pago_online')}
+                          className={`col-span-2 p-3 rounded-xl border text-left transition cursor-pointer flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed ${
+                            paymentMethod === 'mercado_pago_online'
+                              ? 'bg-blue-50 border-blue-500 text-blue-950 font-bold'
+                              : 'bg-stone-50 border-stone-200 text-stone-700'
+                          }`}
+                        >
+                          <Wallet className="w-4 h-4 text-blue-600" />
+                          <span className="text-xs">Pagamento online (Pix ou cartão)</span>
+                        </button>
+                      )}
+
+                      {isMercadoPagoConnected && deliveryType === 'delivery' && restaurante.usar_taxa_distancia && (
+                        <p className="col-span-2 text-[11px] text-amber-700 bg-amber-50 border border-amber-100 rounded-xl p-2.5">
+                          Para delivery com taxa calculada pela distância, o pagamento online ainda não está disponível. Selecione retirada/mesa ou outra forma de pagamento.
+                        </p>
+                      )}
+
                       {restaurante.aceita_dinheiro !== false && (
                         <button
                           type="button"
@@ -5738,6 +5954,12 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
                         </button>
                       )}
                     </div>
+
+                    {paymentMethod === 'mercado_pago_online' && (
+                      <p className="text-[11px] text-blue-700 bg-blue-50 border border-blue-100 rounded-xl p-2.5">
+                        Você será redirecionado ao Mercado Pago para escolher Pix ou cartão. O pedido só será enviado ao restaurante depois da confirmação do pagamento.
+                      </p>
+                    )}
 
                     {paymentMethod === 'dinheiro' && (
                       <div className="pt-1">
