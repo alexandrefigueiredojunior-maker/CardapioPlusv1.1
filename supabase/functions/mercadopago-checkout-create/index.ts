@@ -179,12 +179,19 @@ Deno.serve(async (req: Request) => {
 
     const { data: restaurante, error: restauranteError } = await supabaseAdmin
       .from("restaurantes")
-      .select("id, nome, slug, status, aceita_pedidos")
+      .select("id, nome, slug, status, aceita_pedidos, usar_taxa_distancia")
       .eq("id", restauranteId)
       .maybeSingle();
 
     if (restauranteError || !restaurante || restaurante.status !== "ativo" || restaurante.aceita_pedidos === false) {
       return jsonResponse(origin, { error: "RESTAURANT_UNAVAILABLE" }, 400);
+    }
+
+    if (String(body?.tipo_entrega || "delivery") === "delivery" && restaurante.usar_taxa_distancia === true) {
+      return jsonResponse(origin, {
+        error: "DISTANCE_FEE_ONLINE_CHECKOUT_NOT_SUPPORTED",
+        message: "Para delivery com taxa calculada por distância, use outra forma de pagamento. O pagamento online está disponível para retirada ou consumo no local.",
+      }, 409);
     }
 
     const seller = await getSellerAccess(restauranteId);
