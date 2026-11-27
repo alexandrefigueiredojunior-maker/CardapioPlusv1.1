@@ -11,6 +11,7 @@ const supabaseAdmin = createClient(SUPABASE_URL, SERVICE_ROLE_KEY, {
 const ALLOWED_ORIGINS = [
   "https://menujunior.com",
   "https://www.menujunior.com",
+  "https://cardapio-plus-git-feature-p-bd4222-alexandres-projects-e9a29cc1.vercel.app",
   "capacitor://localhost",
   "http://localhost:5173",
   "http://localhost:3000",
@@ -218,7 +219,7 @@ Deno.serve(async (req: Request) => {
     const sessionId = String(session.session_id);
     const { data: checkoutSession, error: checkoutSessionError } = await supabaseAdmin
       .from("mercadopago_checkout_sessions")
-      .select("order_data")
+      .select("order_data, cliente_id")
       .eq("id", sessionId)
       .eq("restaurante_id", restauranteId)
       .single();
@@ -239,12 +240,24 @@ Deno.serve(async (req: Request) => {
     const checkoutSessionUrl = new URL(`${SUPABASE_URL}/functions/v1/mercadopago-webhook`);
     checkoutSessionUrl.searchParams.set("restaurante_id", restauranteId);
 
+    const { data: customerData } = await supabaseAdmin
+      .from("clientes")
+      .select("documento")
+      .eq("id", checkoutSession.cliente_id)
+      .eq("restaurante_id", restauranteId)
+      .maybeSingle();
     const nameParts = String(body?.cliente_nome || "Cliente").trim().split(/\s+/).filter(Boolean);
     const phoneDigits = String(body?.cliente_telefone || "").replace(/\D/g, "");
     const payer: Record<string, unknown> = {
       email: PAYER_EMAIL,
       first_name: (nameParts[0] || "Cliente").slice(0, 100),
     };
+    const documentDigits = String(customerData?.documento || "").replace(/\D/g, "");
+    if (documentDigits.length === 11) {
+      payer.identification = { type: "CPF", number: documentDigits };
+    } else if (documentDigits.length === 14) {
+      payer.identification = { type: "CNPJ", number: documentDigits };
+    }
     if (nameParts.length > 1) payer.last_name = nameParts.slice(1).join(" ").slice(0, 100);
     if (phoneDigits.length >= 10) {
       const localPhone = phoneDigits.startsWith("55") && phoneDigits.length > 11 ? phoneDigits.slice(2) : phoneDigits;
