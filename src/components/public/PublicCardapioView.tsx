@@ -1366,6 +1366,7 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
       if (isCustomerNameLocked) {
         setIsCustomerNameLocked(false);
       }
+      setIsCheckingCustomerPhone(false);
       setCustomerPhoneStatus('idle');
       return;
     }
@@ -5574,13 +5575,17 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
                           // Não manter nome/endereço de outra conta quando o telefone for trocado.
                           if (customerProfile && previousPhone !== nextPhone) {
                             setCustomerProfile(null);
-                            if (isCustomerNameLocked) {
-                              setCustomerName('');
-                              try { localStorage.removeItem('public_customer_name'); } catch {}
-                            }
+                            setCustomerName('');
                             setIsCustomerNameLocked(false);
                             setCustomerAddress(null);
+                            setAddressStreet('');
+                            setAddressNumber('');
+                            setAddressBairro('');
+                            setAddressCity('');
+                            setAddressComplement('');
+                            setAddressCep('');
                             try {
+                              localStorage.removeItem('public_customer_name');
                               if (restaurante?.id) {
                                 localStorage.removeItem(`public_delivery_customer_address_${restaurante.id}`);
                               }
