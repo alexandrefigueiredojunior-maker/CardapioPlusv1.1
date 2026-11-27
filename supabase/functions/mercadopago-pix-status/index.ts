@@ -10,6 +10,7 @@ const supabaseAdmin = createClient(SUPABASE_URL, SERVICE_ROLE_KEY, {
 const ALLOWED_ORIGINS = [
   "https://menujunior.com",
   "https://www.menujunior.com",
+  "https://cardapio-plus-git-feature-p-bd4222-alexandres-projects-e9a29cc1.vercel.app",
   "capacitor://localhost",
   "http://localhost:5173",
   "http://localhost:3000",
@@ -188,18 +189,20 @@ Deno.serve(async (req: Request) => {
       });
     }
 
-    if (status === "pending" && new Date(session.expires_at).getTime() <= Date.now()) {
-      await supabaseAdmin.from("mercadopago_checkout_sessions")
-        .update({ payment_status: "expired", updated_at: new Date().toISOString() })
-        .eq("id", sessionId)
-        .eq("payment_status", "pending");
-      status = "expired";
-    } else if (status === "pending" && session.payment_id) {
-      const seller = await getSellerAccess(restauranteId);
-      const paymentResponse = await fetch(
+    if (status === "pending" && session.payment_id) {
+      let seller = await getSellerAccess(restauranteId);
+      const requestPayment = async () => await fetch(
         `https://api.mercadopago.com/v1/payments/${encodeURIComponent(String(session.payment_id))}`,
         { headers: { "Authorization": `Bearer ${seller.accessToken}`, "Accept": "application/json" } },
       );
+      let paymentResponse = await requestPayment();
+      if (paymentResponse.status === 401) {
+        await supabaseAdmin.from("integracoes_mercado_pago")
+          .update({ token_expires_at: new Date(0).toISOString(), updated_at: new Date().toISOString() })
+          .eq("restaurante_id", restauranteId);
+        seller = await getSellerAccess(restauranteId);
+        paymentResponse = await requestPayment();
+      }
       const payment = await paymentResponse.json().catch(() => ({}));
       if (!paymentResponse.ok || !payment?.id) {
         console.error("Mercado Pago Pix status lookup failed:", paymentResponse.status, payment?.error || null);
@@ -245,9 +248,21 @@ Deno.serve(async (req: Request) => {
           .update({ payment_status: "cancelled", updated_at: new Date().toISOString() })
           .eq("id", sessionId)
           .eq("payment_status", "pending");
+      } else if (new Date(session.expires_at).getTime() <= Date.now()) {
+        status = "expired";
+        await supabaseAdmin.from("mercadopago_checkout_sessions")
+          .update({ payment_status: "expired", updated_at: new Date().toISOString() })
+          .eq("id", sessionId)
+          .eq("payment_status", "pending");
       } else {
         status = "pending";
       }
+    } else if (status === "pending" && new Date(session.expires_at).getTime() <= Date.now()) {
+      await supabaseAdmin.from("mercadopago_checkout_sessions")
+        .update({ payment_status: "expired", updated_at: new Date().toISOString() })
+        .eq("id", sessionId)
+        .eq("payment_status", "pending");
+      status = "expired";
     }
 
     const pixData = session.order_data?.mp_pix || {};
