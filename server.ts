@@ -1701,6 +1701,63 @@ app.post(['/api/whatsapp/send-message', '/api/dapi/messages/send'], async (req, 
   }
 });
 
+// Endpoint público de leitura das modalidades habilitadas pelo restaurante.
+// A tabela configuracoes_empresas é protegida por RLS (somente authenticated),
+// então o navegador anônimo consulta esta rota, que retorna apenas três flags públicas.
+app.get('/api/public/modalidades', async (req, res) => {
+  res.setHeader('Content-Type', 'application/json');
+  res.setHeader('Cache-Control', 'no-store');
+
+  try {
+    const restauranteId = String(req.query.restauranteId || req.query.restaurante_id || '').trim();
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(restauranteId)) {
+      return res.status(400).json({ success: false, error: 'restauranteId inválido.' });
+    }
+
+    const serviceDb = getServiceRoleSupabase();
+    if (!serviceDb) {
+      return res.status(503).json({ success: false, error: 'Banco de dados indisponível.' });
+    }
+
+    const { data: restaurant, error: restaurantError } = await serviceDb
+      .from('restaurantes')
+      .select('id, status')
+      .eq('id', restauranteId)
+      .maybeSingle();
+
+    if (restaurantError) {
+      console.error('[API public modalidades] Falha ao consultar restaurante:', restaurantError.message);
+      return res.status(500).json({ success: false, error: 'Não foi possível consultar o restaurante.' });
+    }
+    if (!restaurant || restaurant.status !== 'ativo') {
+      return res.status(404).json({ success: false, error: 'Restaurante inativo ou não encontrado.' });
+    }
+
+    const { data: config, error: configError } = await serviceDb
+      .from('configuracoes_empresas')
+      .select('aceita_delivery, aceita_retirada, aceita_mesa')
+      .eq('restaurante_id', restauranteId)
+      .maybeSingle();
+
+    if (configError) {
+      console.error('[API public modalidades] Falha ao consultar configuração:', configError.message);
+      return res.status(500).json({ success: false, error: 'Não foi possível consultar as modalidades.' });
+    }
+
+    return res.status(200).json({
+      success: true,
+      modalidades: {
+        aceita_delivery: typeof config?.aceita_delivery === 'boolean' ? config.aceita_delivery : true,
+        aceita_retirada: config?.aceita_retirada === true,
+        aceita_mesa: config?.aceita_mesa === true,
+      },
+    });
+  } catch (error: any) {
+    console.error('[API public modalidades] Erro:', error);
+    return res.status(500).json({ success: false, error: 'Falha ao carregar modalidades.' });
+  }
+});
+
 // Endpoint público de LEITURA: Consulta se o telefone já possui cadastro no restaurante
 // Executado no servidor para não ser barrado por RLS anônimo e sem gerar NENHUMA escrita no banco
 app.get('/api/public/cliente-por-telefone', async (req, res) => {
