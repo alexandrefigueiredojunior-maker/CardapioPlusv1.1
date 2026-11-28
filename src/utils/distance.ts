@@ -311,7 +311,7 @@ export async function geocodeAddressDetailed(
             const normalizedCity = normalizeLocationText(cidadeNorm);
             const normalizedUf = normalizeLocationText(estadoNorm);
             const normalizedStateName = normalizeLocationText(expectedStateName);
-            const resultPostcode = String(addressDetails.postcode || '').replace(/\\D/g, '');
+            const resultPostcode = String(addressDetails.postcode || '').replace(/\D/g, '');
             const countryCode = normalizeLocationText(addressDetails.country_code || '');
             const cityMatches =
               !normalizedCity || cityCandidates.some((candidate) => candidate === normalizedCity);
