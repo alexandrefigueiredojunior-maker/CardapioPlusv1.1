@@ -427,6 +427,8 @@ export interface CustomerAddress {
   estado: string;
   complemento?: string;
   referencia?: string;
+  latitude?: number;
+  longitude?: number;
 }
 
 export interface Cliente {
