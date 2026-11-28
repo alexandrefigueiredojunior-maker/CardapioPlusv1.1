@@ -3926,6 +3926,8 @@ export function parseCustomerAddress(addr: any): CustomerAddress | null {
     estado,
     complemento: complemento || undefined,
     referencia: referencia || undefined,
+    latitude: typeof addr.latitude === 'number' ? addr.latitude : undefined,
+    longitude: typeof addr.longitude === 'number' ? addr.longitude : undefined,
   };
 }
 
