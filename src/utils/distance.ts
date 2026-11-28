@@ -199,7 +199,7 @@ export async function geocodeAddressDetailed(
   const estadoNorm = (address.estado || '').trim();
 
   // Chave de cache
-  const cacheKey = `geo_${ruaNorm}_${numNorm}_${bairroNorm}_${cidadeNorm}_${estadoNorm}_${cleanCep}`.toLowerCase();
+  const cacheKey = `geo_v2_${ruaNorm}_${numNorm}_${bairroNorm}_${cidadeNorm}_${estadoNorm}_${cleanCep}`.toLowerCase();
 
   if (geoCache.has(cacheKey)) {
     const cached = geoCache.get(cacheKey)!;
@@ -230,30 +230,108 @@ export async function geocodeAddressDetailed(
     }
   } catch {}
 
-  // Helper para consultar o Nominatim
-  const queryNominatim = async (query: string): Promise<{ lat: number; lng: number; displayName: string; type?: string; class?: string } | null> => {
+  // Normaliza textos para conferir se o resultado pertence à cidade/UF informadas.
+  const normalizeLocationText = (value: unknown): string =>
+    String(value || '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, ' ')
+      .trim();
+
+  const stateNamesByUf: Record<string, string> = {
+    AC: 'Acre', AL: 'Alagoas', AP: 'Amapá', AM: 'Amazonas', BA: 'Bahia',
+    CE: 'Ceará', DF: 'Distrito Federal', ES: 'Espírito Santo', GO: 'Goiás',
+    MA: 'Maranhão', MT: 'Mato Grosso', MS: 'Mato Grosso do Sul', MG: 'Minas Gerais',
+    PA: 'Pará', PB: 'Paraíba', PR: 'Paraná', PE: 'Pernambuco', PI: 'Piauí',
+    RJ: 'Rio de Janeiro', RN: 'Rio Grande do Norte', RS: 'Rio Grande do Sul',
+    RO: 'Rondônia', RR: 'Roraima', SC: 'Santa Catarina', SP: 'São Paulo',
+    SE: 'Sergipe', TO: 'Tocantins',
+  };
+  const expectedStateName = stateNamesByUf[estadoNorm.toUpperCase()] || estadoNorm;
+
+  // Helper para consultar o Nominatim. Não aceita um resultado de outra cidade/UF.
+  const queryNominatim = async (query: string): Promise<{
+    lat: number;
+    lng: number;
+    displayName: string;
+    type?: string;
+    class?: string;
+    address?: Record<string, string>;
+  } | null> => {
     try {
-      const resp = await fetch(
-        `https://nominatim.openstreetmap.org/search?format=json&countrycodes=br&limit=1&q=${encodeURIComponent(query)}`,
-        {
-          headers: {
-            'Accept-Language': 'pt-BR,pt;q=0.9',
-          },
-        }
-      );
+      const url = new URL('https://nominatim.openstreetmap.org/search');
+      url.searchParams.set('format', 'jsonv2');
+      url.searchParams.set('countrycodes', 'br');
+      url.searchParams.set('limit', '5');
+      url.searchParams.set('addressdetails', '1');
+      url.searchParams.set('q', query);
+
+      const resp = await fetch(url.toString(), {
+        headers: {
+          'Accept-Language': 'pt-BR,pt;q=0.9',
+        },
+      });
       if (resp.ok) {
         const results = await resp.json();
         if (Array.isArray(results) && results.length > 0) {
-          const item = results[0];
-          const lat = parseFloat(item.lat);
-          const lng = parseFloat(item.lon);
-          if (!isNaN(lat) && !isNaN(lng) && (lat !== 0 || lng !== 0)) {
+          for (const item of results) {
+            const lat = parseFloat(item.lat);
+            const lng = parseFloat(item.lon);
+            if (
+              isNaN(lat) ||
+              isNaN(lng) ||
+              lat < -90 || lat > 90 ||
+              lng < -180 || lng > 180 ||
+              (lat === 0 && lng === 0)
+            ) {
+              continue;
+            }
+
+            const addressDetails: Record<string, string> =
+              item.address && typeof item.address === 'object' ? item.address : {};
+            const cityText = normalizeLocationText([
+              item.display_name,
+              addressDetails.city,
+              addressDetails.town,
+              addressDetails.municipality,
+              addressDetails.village,
+              addressDetails.county,
+              addressDetails.state_district,
+            ].filter(Boolean).join(' '));
+            const stateText = normalizeLocationText([
+              item.display_name,
+              addressDetails.state,
+              addressDetails.state_code,
+              addressDetails['ISO3166-2-lvl4'],
+            ].filter(Boolean).join(' '));
+
+            const cityMatches =
+              !cidadeNorm || cityText.includes(normalizeLocationText(cidadeNorm));
+            const normalizedUf = normalizeLocationText(estadoNorm);
+            const normalizedStateName = normalizeLocationText(expectedStateName);
+            const stateMatches =
+              !estadoNorm ||
+              stateText.includes(normalizedUf) ||
+              stateText.includes(normalizedStateName);
+
+            if (!cityMatches || !stateMatches) {
+              console.warn('[Geocoding] Resultado descartado por divergência de cidade/UF:', {
+                query,
+                resultado: item.display_name,
+                cidadeEsperada: cidadeNorm,
+                estadoEsperado: estadoNorm,
+              });
+              continue;
+            }
+
             return {
               lat,
               lng,
               displayName: item.display_name || query,
               type: item.type,
               class: item.class,
+              address: addressDetails,
             };
           }
         }
@@ -267,6 +345,10 @@ export async function geocodeAddressDetailed(
   // 1. Tentar busca de máxima precisão (Rua + Número + Bairro + Cidade + Estado + Brasil)
   if (ruaNorm && cidadeNorm) {
     const queries = [
+      // O CEP identifica melhor o logradouro quando há ruas com nomes semelhantes em outras cidades.
+      cleanCep.length === 8
+        ? `${cleanCep}, ${cidadeNorm}, ${estadoNorm ? `${estadoNorm}, ` : ''}Brasil`
+        : null,
       hasNum
         ? `${ruaNorm}, ${numNorm}, ${bairroNorm ? `${bairroNorm}, ` : ''}${cidadeNorm}, ${estadoNorm ? `${estadoNorm}, ` : ''}Brasil`
         : null,
