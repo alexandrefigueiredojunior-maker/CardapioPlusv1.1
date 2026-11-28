@@ -199,9 +199,9 @@ export async function geocodeAddressDetailed(
   const estadoNorm = (address.estado || '').trim();
 
   // Chave de cache
-  const cacheKey = `geo_v2_${ruaNorm}_${numNorm}_${bairroNorm}_${cidadeNorm}_${estadoNorm}_${cleanCep}`.toLowerCase();
+  const cacheKey = `geo_v3_${ruaNorm}_${numNorm}_${bairroNorm}_${cidadeNorm}_${estadoNorm}_${cleanCep}`.toLowerCase();
 
-  if (geoCache.has(cacheKey)) {
+  if (geoCache.has(cacheKey) && (!hasNum || geoCache.get(cacheKey)!.precision === 'exact')) {
     const cached = geoCache.get(cacheKey)!;
     return {
       lat: cached.lat,
@@ -217,7 +217,7 @@ export async function geocodeAddressDetailed(
     const saved = localStorage.getItem(`geocode_${cacheKey}`);
     if (saved) {
       const parsed = JSON.parse(saved);
-      if (parsed && typeof parsed.lat === 'number' && typeof parsed.lng === 'number') {
+      if (parsed && typeof parsed.lat === 'number' && typeof parsed.lng === 'number' && (!hasNum || parsed.precision === 'exact')) {
         geoCache.set(cacheKey, parsed);
         return {
           lat: parsed.lat,
