@@ -289,7 +289,7 @@ export const InformacoesLojaTab: React.FC<InformacoesLojaTabProps> = ({
 
       // Se houver endereço preenchido e não temos coordenadas válidas, tenta geocodificar agora
       if (
-        (!latFinal || !lngFinal || endereco !== restaurante.endereco || cep !== restaurante.cep || numero !== restaurante.numero) &&
+        (geocodeInfo.precision !== 'manual' && (!latFinal || !lngFinal || endereco !== restaurante.endereco || cep !== restaurante.cep || numero !== restaurante.numero)) &&
         (endereco.trim() || cep.trim() || cidade.trim())
       ) {
         const geoResult = await geocodeAddressDetailed({
@@ -653,7 +653,7 @@ export const InformacoesLojaTab: React.FC<InformacoesLojaTabProps> = ({
         {/* 3. Ponto de Origem Encontrado (Visual Box Claro e Explícito) */}
         <div
           className={`p-4 rounded-2xl border transition-all ${
-            latitude && longitude
+            latitude && longitude && geocodeInfo.status !== 'warning'
               ? 'bg-emerald-50/80 border-emerald-200 text-emerald-950'
               : geocodeInfo.status === 'warning'
               ? 'bg-amber-50/80 border-amber-200 text-amber-950'
@@ -664,7 +664,7 @@ export const InformacoesLojaTab: React.FC<InformacoesLojaTabProps> = ({
             <div className="flex items-start gap-3">
               <div
                 className={`p-2 rounded-xl mt-0.5 ${
-                  latitude && longitude
+                  latitude && longitude && geocodeInfo.status !== 'warning'
                     ? 'bg-emerald-500 text-white'
                     : geocodeInfo.status === 'warning'
                     ? 'bg-amber-500 text-white'
@@ -673,7 +673,7 @@ export const InformacoesLojaTab: React.FC<InformacoesLojaTabProps> = ({
               >
                 {isGeocoding ? (
                   <Loader2 className="w-5 h-5 animate-spin" />
-                ) : latitude && longitude ? (
+                 ) : latitude && longitude && geocodeInfo.status !== 'warning' ? (
                   <Compass className="w-5 h-5" />
                 ) : (
                   <MapPin className="w-5 h-5" />
@@ -689,7 +689,7 @@ export const InformacoesLojaTab: React.FC<InformacoesLojaTabProps> = ({
                       ? 'Atenção: Localização Pendente de Confirmação'
                       : 'Ponto de Origem para Cálculo de Entrega'}
                   </span>
-                  {latitude && longitude && (
+                  {latitude && longitude && geocodeInfo.status !== 'warning' && (
                     <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-300">
                       <CheckCircle2 className="w-3 h-3" />
                       {geocodeInfo.precision === 'exact'
