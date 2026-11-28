@@ -2003,7 +2003,6 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
     return Boolean(
       addr.rua && addr.rua.trim().length > 0 &&
       addr.numero && addr.numero.trim().length > 0 &&
-      addr.bairro && addr.bairro.trim().length > 0 &&
       addr.cidade && addr.cidade.trim().length > 0
     );
   };
