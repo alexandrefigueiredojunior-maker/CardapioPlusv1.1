@@ -195,7 +195,7 @@ function getBackendSupabase(authHeader?: string) {
 }
 
 // Health check endpoint
-app.get('/api/address-search', async (req, res) => {
+app.get(['/api/address-search', '/address-search'], async (req, res) => {
   const q = String(req.query.q || '').trim();
   if (q.length < 3) return res.status(400).json({ features: [], error: 'Digite pelo menos 3 letras.' });
   if (q.length > 180) return res.status(400).json({ features: [], error: 'Busca muito longa.' });
