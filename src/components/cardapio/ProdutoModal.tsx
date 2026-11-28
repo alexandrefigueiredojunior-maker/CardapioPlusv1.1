@@ -57,22 +57,31 @@ export const ProdutoModal: React.FC<ProdutoModalProps> = ({
   }, [isOpen, restauranteId]);
 
   useEffect(() => {
+    if (!isOpen) return;
+
     if (editingProduct) {
-      setName(editingProduct.nome);
+      setName(editingProduct.nome || '');
       setDescription(editingProduct.descricao || '');
-      setCategoryId(editingProduct.categoria_id);
-      setPriceStr(editingProduct.preco ? editingProduct.preco.toFixed(2) : '');
+      setCategoryId(editingProduct.categoria_id || (categories.length > 0 ? categories[0].id : ''));
+      setPriceStr(
+        editingProduct.preco !== null && editingProduct.preco !== undefined
+          ? Number(editingProduct.preco).toFixed(2)
+          : ''
+      );
       setPromoPriceStr(
-        editingProduct.preco_promocional !== null && editingProduct.preco_promocional !== undefined
-          ? editingProduct.preco_promocional.toFixed(2)
+        editingProduct.preco_promocional !== null &&
+          editingProduct.preco_promocional !== undefined &&
+          Number(editingProduct.preco_promocional) > 0
+          ? Number(editingProduct.preco_promocional).toFixed(2)
           : ''
       );
       setImageUrl(editingProduct.imagem_url || '');
-      setStatus(editingProduct.status);
-      setOrder(editingProduct.ordem || 0);
+      setStatus(editingProduct.status || 'ativo');
+      setOrder(editingProduct.ordem ?? 0);
       setSelectedAdicionaisIds(
         Array.isArray(editingProduct.adicionais_ids) ? editingProduct.adicionais_ids : []
       );
+    } else {
       const targetCatId = categories.length > 0 ? categories[0].id : '';
       setName('');
       setDescription('');
@@ -88,7 +97,7 @@ export const ProdutoModal: React.FC<ProdutoModalProps> = ({
       setSelectedAdicionaisIds([]);
     }
     setErrorMsg(null);
-  }, [editingProduct, categories, isOpen, existingProducts]);
+  }, [editingProduct, isOpen]);
 
   if (!isOpen) return null;
 
