@@ -236,6 +236,9 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
     referencia: '',
   });
   const [isSearchingCep, setIsSearchingCep] = useState(false);
+  const [streetSuggestions, setStreetSuggestions] = useState<any[]>([]);
+  const [isSearchingStreet, setIsSearchingStreet] = useState(false);
+  const [selectedStreetCoords, setSelectedStreetCoords] = useState<{lat:number; lng:number} | null>(null);
   const [addressFormError, setAddressFormError] = useState<string | null>(null);
 
   // Perfil do Cliente no Cardápio Público (Isolado por Restaurante)
@@ -2021,8 +2024,43 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
         referencia: '',
       });
     }
+    setSelectedStreetCoords(customerAddress?.latitude && customerAddress?.longitude ? {lat:customerAddress.latitude,lng:customerAddress.longitude} : null);
+    setStreetSuggestions([]);
     setAddressFormError(null);
     setIsAddressModalOpen(true);
+  };
+
+  // Autocomplete de ruas usando Photon/OpenStreetMap.
+  useEffect(() => {
+    const query = tempAddress.rua.trim();
+    if (query.length < 3 || selectedStreetCoords) { setStreetSuggestions([]); return; }
+    const timer = window.setTimeout(async () => {
+      setIsSearchingStreet(true);
+      try {
+        const context = [tempAddress.cidade, tempAddress.estado, 'Brasil'].filter(Boolean).join(', ');
+        const response = await fetch(`https://photon.komoot.io/api/?q=${encodeURIComponent(query + ', ' + context)}&limit=6&lang=pt`);
+        if (!response.ok) throw new Error('Busca falhou');
+        const data = await response.json();
+        setStreetSuggestions(Array.isArray(data.features) ? data.features : []);
+      } catch { setStreetSuggestions([]); }
+      finally { setIsSearchingStreet(false); }
+    }, 450);
+    return () => window.clearTimeout(timer);
+  }, [tempAddress.rua, tempAddress.cidade, tempAddress.estado, selectedStreetCoords]);
+
+  const selectStreetSuggestion = (feature: any) => {
+    const p = feature?.properties || {};
+    const coords = feature?.geometry?.coordinates;
+    if (!Array.isArray(coords) || coords.length < 2) return;
+    setTempAddress(prev => ({
+      ...prev, rua: p.street || p.name || prev.rua,
+      bairro: p.district || p.suburb || p.neighbourhood || p.locality || prev.bairro,
+      cidade: p.city || p.town || p.village || p.county || prev.cidade,
+      estado: p.state || prev.estado, cep: p.postcode || prev.cep || '',
+    }));
+    setSelectedStreetCoords({lat:Number(coords[1]),lng:Number(coords[0])});
+    setStreetSuggestions([]);
+    setAddressFormError(null);
   };
 
   // Busca Automática de CEP com máscara e ViaCEP
@@ -2110,25 +2148,14 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
   const handleSaveAddress = async (e: React.FormEvent) => {
     e.preventDefault();
     setAddressFormError(null);
-    if (!tempAddress.rua.trim() || !tempAddress.numero.trim() || !tempAddress.bairro.trim() || !tempAddress.cidade.trim() || !tempAddress.estado.trim()) {
-      setAddressFormError('Preencha rua, número, bairro, cidade e UF.');
-      return;
+    if (!tempAddress.rua.trim() || !tempAddress.numero.trim() || !tempAddress.cidade.trim() || !tempAddress.estado.trim()) {
+      setAddressFormError('Selecione uma rua nas sugestões e informe número, cidade e UF.'); return;
     }
+    if (!selectedStreetCoords) { setAddressFormError('Escolha uma rua nas sugestões para localizar no mapa.'); return; }
     setMapLoading(true);
     try {
-      const approximate = await geocodeAddressDetailed({
-        cep: tempAddress.cep,
-        rua: tempAddress.rua,
-        bairro: tempAddress.bairro,
-        cidade: tempAddress.cidade,
-        estado: tempAddress.estado,
-      });
-      if (!approximate || !approximate.lat || !approximate.lng) {
-        setAddressFormError('Não encontramos esse endereço no mapa. Confira CEP, rua, bairro, cidade e UF.');
-        return;
-      }
-      setMapStartPoint({lat: approximate.lat, lng: approximate.lng});
-      setMapSelectedPoint({lat: approximate.lat, lng: approximate.lng});
+      setMapStartPoint(selectedStreetCoords);
+      setMapSelectedPoint(selectedStreetCoords);
       setIsAddressModalOpen(false);
       setIsMapConfirmOpen(true);
     } catch (err) {
@@ -7311,8 +7338,24 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
                 </div>
               )}
 
-              {/* CEP com busca automática */}
-              <div>
+              {/* Autocomplete de rua */}
+              <div className="relative">
+                <div className="flex justify-between items-center mb-1">
+                  <label className="block text-xs font-bold text-stone-800">Rua / Avenida *</label>
+                  {isSearchingStreet && <span className="text-[11px] text-orange-600 flex gap-1"><Loader2 className="w-3 h-3 animate-spin"/>Pesquisando...</span>}
+                </div>
+                <input type="text" required autoComplete="off" value={tempAddress.rua}
+                  onChange={e => {setTempAddress(prev=>({...prev,rua:e.target.value}));setSelectedStreetCoords(null);}}
+                  placeholder="Digite o nome da rua" className="w-full p-2.5 bg-stone-50 border border-stone-200 rounded-xl text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500"/>
+                {streetSuggestions.length>0 && <div className="absolute z-[100] left-0 right-0 mt-1 bg-white border border-stone-200 rounded-xl shadow-lg max-h-56 overflow-y-auto">
+                  {streetSuggestions.map((feature,index)=>{const p=feature.properties||{};const title=p.street||p.name||'Local encontrado';const sub=[p.district||p.suburb||p.city,p.city||p.state].filter(Boolean).join(' — ');return <button type="button" key={index} onClick={()=>selectStreetSuggestion(feature)} className="w-full text-left p-3 hover:bg-orange-50 border-b last:border-b-0 border-stone-100 text-xs"><div className="font-semibold text-stone-800">{title}</div><div className="text-stone-500 mt-0.5">{sub}</div></button>;})}
+                </div>}
+                {selectedStreetCoords && <p className="text-[10px] text-green-600 mt-1">Localização aproximada encontrada. Ajuste no mapa na próxima etapa.</p>}
+                <p className="text-[10px] text-stone-400 mt-1">Digite 3 letras ou mais e escolha uma sugestão.</p>
+              </div>
+
+              {/* CEP oculto; mantido no objeto por compatibilidade */}
+              <div className="hidden">
                 <div className="flex items-center justify-between mb-1">
                   <label className="block text-xs font-bold text-stone-800">
                     CEP (Opcional - busca automática)
@@ -7340,20 +7383,13 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
                 </p>
               </div>
 
-              {/* Rua e Número */}
+              {/* Rua selecionada e número */}
               <div className="grid grid-cols-3 gap-2.5">
                 <div className="col-span-2">
                   <label className="block text-xs font-bold text-stone-800 mb-1">
-                    Rua / Avenida *
+                    Rua selecionada
                   </label>
-                  <input
-                    type="text"
-                    required
-                    value={tempAddress.rua}
-                    onChange={(e) => setTempAddress((prev) => ({ ...prev, rua: e.target.value }))}
-                    placeholder="Ex: Rua das Palmeiras"
-                    className="w-full p-2.5 bg-stone-50 border border-stone-200 rounded-xl text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500"
-                  />
+                  <input type="text" value={tempAddress.rua} readOnly placeholder="Selecione acima" className="w-full p-2.5 bg-stone-50 border border-stone-200 rounded-xl text-xs sm:text-sm" />
                 </div>
                 <div>
                   <label className="block text-xs font-bold text-stone-800 mb-1">
@@ -7373,11 +7409,10 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
               {/* Bairro */}
               <div>
                 <label className="block text-xs font-bold text-stone-800 mb-1">
-                  Bairro *
+                  Bairro (opcional)
                 </label>
                 <input
                   type="text"
-                  required
                   value={tempAddress.bairro}
                   onChange={(e) => setTempAddress((prev) => ({ ...prev, bairro: e.target.value }))}
                   placeholder="Ex: Centro"
