@@ -267,12 +267,21 @@ export async function geocodeAddressDetailed(
 
   // 1. Buscar coordenadas pelo nome do logradouro e bairro/cidade.
   // CEP é usado apenas para preencher os dados via ViaCEP, não como parte da geocodificação.
+  // Alguns mapas cadastram bairros sem prefixos como "Residencial", "Jardim" ou "Parque".
+  const bairroSemPrefixo = bairroNorm.replace(
+    /^(residencial|jardim|jd\.?|parque|conjunto|conj\.?|vila|loteamento|bairro)\s+/i,
+    ''
+  ).trim();
+
   if (ruaNorm && cidadeNorm) {
     const queries = [
       hasNum
         ? `${ruaNorm}, ${numNorm}, ${bairroNorm ? `${bairroNorm}, ` : ''}${cidadeNorm}, ${estadoNorm ? `${estadoNorm}, ` : ''}Brasil`
         : null,
       bairroNorm ? `${ruaNorm}, ${bairroNorm}, ${cidadeNorm}, ${estadoNorm ? `${estadoNorm}, ` : ''}Brasil` : null,
+      bairroSemPrefixo && bairroSemPrefixo !== bairroNorm
+        ? `${ruaNorm}, ${bairroSemPrefixo}, ${cidadeNorm}, ${estadoNorm ? `${estadoNorm}, ` : ''}Brasil`
+        : null,
       hasNum ? `${ruaNorm}, ${numNorm}, ${cidadeNorm}, ${estadoNorm ? `${estadoNorm}, ` : ''}Brasil` : null,
       `${ruaNorm}, ${cidadeNorm}, ${estadoNorm ? `${estadoNorm}, ` : ''}Brasil`,
     ].filter(Boolean) as string[];
