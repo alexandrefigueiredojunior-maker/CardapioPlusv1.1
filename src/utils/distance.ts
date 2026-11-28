@@ -265,24 +265,13 @@ export async function geocodeAddressDetailed(
     return null;
   };
 
-  // 1. Buscar coordenadas pelo nome do logradouro e bairro/cidade.
-  // CEP é usado apenas para preencher os dados via ViaCEP, não como parte da geocodificação.
-  // Alguns mapas cadastram bairros sem prefixos como "Residencial", "Jardim" ou "Parque".
-  const bairroSemPrefixo = bairroNorm.replace(
-    /^(residencial|jardim|jd\.?|parque|conjunto|conj\.?|vila|loteamento|bairro)\s+/i,
-    ''
-  ).trim();
-
+  // TESTE: geocodificar somente pelo logradouro e cidade/UF.
+  // CEP e bairro não são enviados ao Nominatim.
   if (ruaNorm && cidadeNorm) {
     const queries = [
       hasNum
-        ? `${ruaNorm}, ${numNorm}, ${bairroNorm ? `${bairroNorm}, ` : ''}${cidadeNorm}, ${estadoNorm ? `${estadoNorm}, ` : ''}Brasil`
+        ? `${ruaNorm}, ${numNorm}, ${cidadeNorm}, ${estadoNorm ? `${estadoNorm}, ` : ''}Brasil`
         : null,
-      bairroNorm ? `${ruaNorm}, ${bairroNorm}, ${cidadeNorm}, ${estadoNorm ? `${estadoNorm}, ` : ''}Brasil` : null,
-      bairroSemPrefixo && bairroSemPrefixo !== bairroNorm
-        ? `${ruaNorm}, ${bairroSemPrefixo}, ${cidadeNorm}, ${estadoNorm ? `${estadoNorm}, ` : ''}Brasil`
-        : null,
-      hasNum ? `${ruaNorm}, ${numNorm}, ${cidadeNorm}, ${estadoNorm ? `${estadoNorm}, ` : ''}Brasil` : null,
       `${ruaNorm}, ${cidadeNorm}, ${estadoNorm ? `${estadoNorm}, ` : ''}Brasil`,
     ].filter(Boolean) as string[];
 
@@ -361,30 +350,7 @@ export async function geocodeAddressDetailed(
     };
   }
 
-  // 2. Se informou bairro e cidade, tenta localizar pelo Bairro + Cidade
-  if (bairroNorm && cidadeNorm) {
-    const queryBairro = `${bairroNorm}, ${cidadeNorm}, ${estadoNorm ? `${estadoNorm}, ` : ''}Brasil`;
-    const match = await queryNominatim(queryBairro);
-    if (match) {
-      const resObj = {
-        lat: match.lat,
-        lng: match.lng,
-        displayName: match.displayName,
-        precision: 'neighborhood',
-      };
-      geoCache.set(cacheKey, resObj);
-      try {
-        localStorage.setItem(`geocode_${cacheKey}`, JSON.stringify(resObj));
-      } catch {}
-      return {
-        lat: match.lat,
-        lng: match.lng,
-        isPrecise: true,
-        precision: 'neighborhood',
-        displayName: match.displayName,
-      };
-    }
-  }
+  // TESTE: não fazer busca alternativa pelo bairro.
 
   // 3. Se nenhuma rua ou bairro foi encontrado, mas foi informada uma rua específica
   if (ruaNorm) {
