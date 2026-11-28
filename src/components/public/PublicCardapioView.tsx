@@ -431,6 +431,8 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
   const isSyncingCustomerRef = useRef(false);
   const lastSyncedKeyRef = useRef<string | null>(null);
   const couponFetchRequestRef = useRef(0);
+  // Evita que a consulta assíncrona do telefone substitua um endereço que o cliente começou a informar.
+  const customerAddressEditStartedRef = useRef(false);
 
   // Sincronizar customerAddress com campos de endereço do checkout
   useEffect(() => {
@@ -1423,7 +1425,11 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
 
           // Carregar endereço previamente cadastrado se houver e o cliente ainda não selecionou outro
           const profileAddr = parseCustomerAddress(existingCustomer.endereco_entrega || existingCustomer.enderecoEntrega);
-          if (profileAddr && isAddressValid(profileAddr)) {
+          if (
+            profileAddr &&
+            isAddressValid(profileAddr) &&
+            !customerAddressEditStartedRef.current
+          ) {
             setCustomerAddress(profileAddr);
             try {
               localStorage.setItem(`public_delivery_customer_address_${restaurante!.id}`, JSON.stringify(profileAddr));
@@ -1997,6 +2003,8 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
 
   // Abrir Modal de Endereço
   const handleOpenAddressModal = () => {
+    // A partir daqui, uma digitação manual deve prevalecer sobre uma busca de telefone ainda em andamento.
+    customerAddressEditStartedRef.current = true;
     if (customerAddress) {
       setTempAddress({ ...customerAddress });
     } else {
@@ -5577,6 +5585,7 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
 
                           // Não manter nome/endereço de outra conta quando o telefone for trocado.
                           if (previousPhone !== nextPhone) {
+                            customerAddressEditStartedRef.current = false;
                             setCustomerProfile(null);
                             setCustomerName('');
                             setIsCustomerNameLocked(false);
