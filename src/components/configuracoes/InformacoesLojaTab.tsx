@@ -683,7 +683,7 @@ export const InformacoesLojaTab: React.FC<InformacoesLojaTabProps> = ({
               <div>
                 <div className="flex items-center gap-2 flex-wrap">
                   <span className="text-xs font-bold uppercase tracking-wider">
-                    {latitude && longitude
+                    {latitude && longitude && geocodeInfo.status !== 'warning'
                       ? 'Ponto de Origem Definido com Sucesso'
                       : geocodeInfo.status === 'warning'
                       ? 'Atenção: Localização Pendente de Confirmação'
@@ -712,7 +712,19 @@ export const InformacoesLojaTab: React.FC<InformacoesLojaTabProps> = ({
                           {geocodeInfo.displayName}
                         </p>
                       )}
-                      <div className="mt-3 grid grid-cols-1 sm:grid-cols-2 gap-2 max-w-xl">
+
+                    </>
+                  ) : (
+                    <p className="text-[11px] text-stone-600">
+                      {geocodeInfo.message ||
+                        'Informe o CEP, rua e número da loja acima. O sistema calculará as coordenadas exatas da sua loja para servir como ponto de partida das entregas.'}
+                    </p>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            <div className="mt-3 grid grid-cols-1 sm:grid-cols-2 gap-2 max-w-xl">
                         <div>
                           <label className="block text-[10px] font-semibold mb-1">Latitude (ajuste manual)</label>
                           <input
@@ -754,16 +766,6 @@ export const InformacoesLojaTab: React.FC<InformacoesLojaTabProps> = ({
                           Conferir / ajustar localização no Google Maps ↗
                         </a>
                       )}
-                    </>
-                  ) : (
-                    <p className="text-[11px] text-stone-600">
-                      {geocodeInfo.message ||
-                        'Informe o CEP, rua e número da loja acima. O sistema calculará as coordenadas exatas da sua loja para servir como ponto de partida das entregas.'}
-                    </p>
-                  )}
-                </div>
-              </div>
-            </div>
 
             <button
               type="button"
