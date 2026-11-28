@@ -217,6 +217,7 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
   });
 
   const [isAddressModalOpen, setIsAddressModalOpen] = useState(false);
+  const [addressEntryStep, setAddressEntryStep] = useState<'cep' | 'form'>('cep');
   const [isMapConfirmOpen, setIsMapConfirmOpen] = useState(false);
   const [mapStartPoint, setMapStartPoint] = useState<{lat:number; lng:number} | null>(null);
   const [mapSelectedPoint, setMapSelectedPoint] = useState<{lat:number; lng:number} | null>(null);
@@ -2012,7 +2013,9 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
   const handleOpenAddressModal = () => {
     if (customerAddress) {
       setTempAddress({ ...customerAddress });
+      setAddressEntryStep('form');
     } else {
+      setAddressEntryStep('cep');
       setTempAddress({
         cep: '',
         rua: '',
@@ -2088,6 +2091,7 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
             // Preserva o complemento digitado pelo usuário (Apto, Bloco, etc.) sem injetar a faixa postal do ViaCEP
             complemento: sanitizeComplemento(prev.complemento),
           }));
+          setAddressEntryStep('form');
         } else {
           setAddressFormError('CEP não encontrado. Por favor, preencha o endereço manualmente.');
         }
@@ -7330,7 +7334,30 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
               </button>
             </div>
 
-            {/* Formulário */}
+            {addressEntryStep === 'cep' ? (
+              <div className="p-5 space-y-4">
+                {addressFormError && (
+                  <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs flex items-center gap-2">
+                    <AlertCircle className="w-4 h-4 flex-shrink-0" />
+                    <span>{addressFormError}</span>
+                  </div>
+                )}
+                <div>
+                  <label className="block text-sm font-bold text-stone-800 mb-2">Informe seu CEP</label>
+                  <div className="relative">
+                    <input type="text" inputMode="numeric" autoFocus value={tempAddress.cep}
+                      onChange={handleCepChange} placeholder="00000-000" maxLength={9}
+                      className="w-full p-3 bg-stone-50 border border-stone-200 rounded-xl text-base font-medium focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500"/>
+                    {isSearchingCep && <Loader2 className="w-4 h-4 animate-spin text-orange-600 absolute right-3 top-1/2 -translate-y-1/2"/>}
+                  </div>
+                  <p className="text-xs text-stone-500 mt-2">Vamos preencher seu endereço automaticamente.</p>
+                </div>
+                <button type="button" onClick={() => {setAddressEntryStep('form'); setTempAddress(prev => ({...prev, cep: ''})); setAddressFormError(null);}}
+                  className="w-full py-3.5 px-4 rounded-xl border border-stone-200 bg-white hover:bg-stone-50 text-stone-800 font-semibold text-sm">
+                  Não sei meu CEP
+                </button>
+              </div>
+            ) : (
             <form onSubmit={handleSaveAddress} className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-3.5">
               {addressFormError && (
                 <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs flex items-center gap-2">
@@ -7356,8 +7383,8 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
                 <p className="text-[10px] text-stone-400 mt-1">Digite 3 letras ou mais e escolha uma sugestão.</p>
               </div>
 
-              {/* CEP oculto; mantido no objeto por compatibilidade */}
-              <div className="hidden">
+              {/* CEP visível para edição e nova consulta */}
+              <div>
                 <div className="flex items-center justify-between mb-1">
                   <label className="block text-xs font-bold text-stone-800">
                     CEP (Opcional - busca automática)
@@ -7494,6 +7521,7 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
                 </button>
               </div>
             </form>
+            )}
           </div>
         </div>
       )}
