@@ -269,11 +269,11 @@ export async function geocodeAddressDetailed(
   if (ruaNorm && cidadeNorm) {
     const queries = [
       hasNum
-        ? `${ruaNorm}, ${numNorm}, ${bairroNorm ? `${bairroNorm}, ` : ''}${cidadeNorm}, ${estadoNorm ? `${estadoNorm}, ` : ''}Brasil`
+        ? `${ruaNorm}, ${numNorm}, ${bairroNorm ? `${bairroNorm}, ` : ''}${cidadeNorm}, ${estadoNorm ? `${estadoNorm}, ` : ''}${cleanCep ? `CEP ${cleanCep}, ` : ''}Brasil`
         : null,
-      hasNum ? `${ruaNorm}, ${numNorm}, ${cidadeNorm}, ${estadoNorm ? `${estadoNorm}, ` : ''}Brasil` : null,
-      bairroNorm ? `${ruaNorm}, ${bairroNorm}, ${cidadeNorm}, ${estadoNorm ? `${estadoNorm}, ` : ''}Brasil` : null,
-      `${ruaNorm}, ${cidadeNorm}, ${estadoNorm ? `${estadoNorm}, ` : ''}Brasil`,
+      hasNum ? `${ruaNorm}, ${numNorm}, ${cidadeNorm}, ${estadoNorm ? `${estadoNorm}, ` : ''}${cleanCep ? `CEP ${cleanCep}, ` : ''}Brasil` : null,
+      bairroNorm ? `${ruaNorm}, ${bairroNorm}, ${cidadeNorm}, ${estadoNorm ? `${estadoNorm}, ` : ''}${cleanCep ? `CEP ${cleanCep}, ` : ''}Brasil` : null,
+      `${ruaNorm}, ${cidadeNorm}, ${estadoNorm ? `${estadoNorm}, ` : ''}${cleanCep ? `CEP ${cleanCep}, ` : ''}Brasil`,
     ].filter(Boolean) as string[];
 
     for (const q of queries) {
@@ -285,10 +285,30 @@ export async function geocodeAddressDetailed(
         const requestedCity = cidadeNorm.toLowerCase();
         const requestedState = estadoNorm.toLowerCase();
 
-        // Rejeita resultados de outra cidade/UF e evita classificar número como exato
-        // apenas porque ele foi incluído na consulta.
-        if (returnedCity && !returnedCity.includes(requestedCity) && !requestedCity.includes(returnedCity)) continue;
-        if (returnedState && requestedState && !returnedState.includes(requestedState)) continue;
+        // Validação rigorosa: nunca aceitar resultado de outra cidade/UF.
+        // Quando o Nominatim não fornece os campos estruturados, exige que o nome
+        // retornado ao menos contenha a cidade e a UF solicitadas.
+        const normalizedState = (value: string) => value.normalize('NFD').replace(/[\\u0300-\\u036f]/g, '').toLowerCase().trim();
+        const normalizedCity = normalizedState(requestedCity);
+        const normalizedReturnedCity = normalizedState(returnedCity);
+        const normalizedRequestedState = normalizedState(requestedState);
+        const normalizedReturnedState = normalizedState(returnedState);
+        const displayNormalized = normalizedState(match.displayName || '');
+
+        if (requestedCity) {
+          if (returnedCity) {
+            if (normalizedReturnedCity !== normalizedCity) continue;
+          } else if (!displayNormalized.includes(normalizedCity)) {
+            continue;
+          }
+        }
+        if (requestedState) {
+          if (returnedState) {
+            if (normalizedReturnedState !== normalizedRequestedState) continue;
+          } else if (!displayNormalized.includes(normalizedRequestedState)) {
+            continue;
+          }
+        }
 
         const returnedNumber = (returnedAddress.house_number || '').trim();
         const numberMatched = !!hasNum && returnedNumber === numNorm;
@@ -608,6 +628,23 @@ export async function calculateDeliveryForOrder(
       maxDistanciaKm: 0,
       matchedFaixa: null,
       errorMessage: 'Não foi possível localizar o endereço de entrega informado no mapa. Verifique o CEP, rua, número e bairro digitados.',
+    };
+  }
+
+  // Proteção contra geocodificação errada: se o mapa devolver um ponto muito distante,
+  // não exibir isso como distância real nem bloquear o pedido por um falso fora-raio.
+  const preliminaryDistance = calculateDistanceMeters(restCoords.lat, restCoords.lng, clientCoords.lat, clientCoords.lng);
+  if (preliminaryDistance > 100000) {
+    return {
+      distanceKm: null,
+      distanceMeters: null,
+      taxaEntrega: fallbackTaxa,
+      tempoMinimo: fallbackMinTime,
+      tempoMaximo: fallbackMaxTime,
+      isOutOfRange: false,
+      maxDistanciaKm: 0,
+      matchedFaixa: null,
+      errorMessage: 'Não foi possível confirmar a localização do endereço no mapa. Confira cidade, estado e CEP e tente novamente.',
     };
   }
 
