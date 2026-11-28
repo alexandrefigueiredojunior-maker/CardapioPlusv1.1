@@ -265,15 +265,16 @@ export async function geocodeAddressDetailed(
     return null;
   };
 
-  // 1. Tentar busca de máxima precisão (Rua + Número + Bairro + Cidade + Estado + Brasil)
+  // 1. Buscar coordenadas pelo nome do logradouro e bairro/cidade.
+  // CEP é usado apenas para preencher os dados via ViaCEP, não como parte da geocodificação.
   if (ruaNorm && cidadeNorm) {
     const queries = [
       hasNum
-        ? `${ruaNorm}, ${numNorm}, ${bairroNorm ? `${bairroNorm}, ` : ''}${cidadeNorm}, ${estadoNorm ? `${estadoNorm}, ` : ''}${cleanCep ? `CEP ${cleanCep}, ` : ''}Brasil`
+        ? `${ruaNorm}, ${numNorm}, ${bairroNorm ? `${bairroNorm}, ` : ''}${cidadeNorm}, ${estadoNorm ? `${estadoNorm}, ` : ''}Brasil`
         : null,
-      hasNum ? `${ruaNorm}, ${numNorm}, ${cidadeNorm}, ${estadoNorm ? `${estadoNorm}, ` : ''}${cleanCep ? `CEP ${cleanCep}, ` : ''}Brasil` : null,
-      bairroNorm ? `${ruaNorm}, ${bairroNorm}, ${cidadeNorm}, ${estadoNorm ? `${estadoNorm}, ` : ''}${cleanCep ? `CEP ${cleanCep}, ` : ''}Brasil` : null,
-      `${ruaNorm}, ${cidadeNorm}, ${estadoNorm ? `${estadoNorm}, ` : ''}${cleanCep ? `CEP ${cleanCep}, ` : ''}Brasil`,
+      bairroNorm ? `${ruaNorm}, ${bairroNorm}, ${cidadeNorm}, ${estadoNorm ? `${estadoNorm}, ` : ''}Brasil` : null,
+      hasNum ? `${ruaNorm}, ${numNorm}, ${cidadeNorm}, ${estadoNorm ? `${estadoNorm}, ` : ''}Brasil` : null,
+      `${ruaNorm}, ${cidadeNorm}, ${estadoNorm ? `${estadoNorm}, ` : ''}Brasil`,
     ].filter(Boolean) as string[];
 
     for (const q of queries) {
