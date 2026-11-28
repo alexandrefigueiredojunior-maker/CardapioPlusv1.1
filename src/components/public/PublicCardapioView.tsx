@@ -7382,14 +7382,8 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
                 </p>
               </div>
 
-              {/* Rua selecionada e número */}
-              <div className="grid grid-cols-3 gap-2.5">
-                <div className="col-span-2">
-                  <label className="block text-xs font-bold text-stone-800 mb-1">
-                    Rua selecionada
-                  </label>
-                  <input type="text" value={tempAddress.rua} readOnly placeholder="Selecione acima" className="w-full p-2.5 bg-stone-50 border border-stone-200 rounded-xl text-xs sm:text-sm" />
-                </div>
+              {/* Número do endereço */}
+              <div>
                 <div>
                   <label className="block text-xs font-bold text-stone-800 mb-1">
                     Número *
