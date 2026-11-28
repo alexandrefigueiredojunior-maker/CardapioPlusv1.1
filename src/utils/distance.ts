@@ -251,7 +251,7 @@ export async function geocodeAddressDetailed(
   const expectedStateName = stateNamesByUf[estadoNorm.toUpperCase()] || estadoNorm;
 
   // Helper para consultar o Nominatim. Não aceita um resultado de outra cidade/UF.
-  const queryNominatim = async (query: string): Promise<{
+  const queryNominatim = async (query: string, useStructuredCep = false): Promise<{
     lat: number;
     lng: number;
     displayName: string;
@@ -265,7 +265,14 @@ export async function geocodeAddressDetailed(
       url.searchParams.set('countrycodes', 'br');
       url.searchParams.set('limit', '5');
       url.searchParams.set('addressdetails', '1');
-      url.searchParams.set('q', query);
+      if (useStructuredCep && cleanCep.length === 8) {
+        url.searchParams.set('postalcode', cleanCep);
+        url.searchParams.set('city', cidadeNorm);
+        if (expectedStateName) url.searchParams.set('state', expectedStateName);
+        url.searchParams.set('country', 'Brazil');
+      } else {
+        url.searchParams.set('q', query);
+      }
 
       const resp = await fetch(url.toString(), {
         headers: {
@@ -290,32 +297,36 @@ export async function geocodeAddressDetailed(
 
             const addressDetails: Record<string, string> =
               item.address && typeof item.address === 'object' ? item.address : {};
-            const cityText = normalizeLocationText([
-              item.display_name,
+            const cityCandidates = [
               addressDetails.city,
               addressDetails.town,
               addressDetails.municipality,
               addressDetails.village,
-              addressDetails.county,
-              addressDetails.state_district,
-            ].filter(Boolean).join(' '));
-            const stateText = normalizeLocationText([
-              item.display_name,
+            ].map(normalizeLocationText).filter(Boolean);
+            const stateCandidates = [
               addressDetails.state,
               addressDetails.state_code,
               addressDetails['ISO3166-2-lvl4'],
-            ].filter(Boolean).join(' '));
-
-            const cityMatches =
-              !cidadeNorm || cityText.includes(normalizeLocationText(cidadeNorm));
+            ].map(normalizeLocationText).filter(Boolean);
+            const normalizedCity = normalizeLocationText(cidadeNorm);
             const normalizedUf = normalizeLocationText(estadoNorm);
             const normalizedStateName = normalizeLocationText(expectedStateName);
+            const resultPostcode = String(addressDetails.postcode || '').replace(/\\D/g, '');
+            const countryCode = normalizeLocationText(addressDetails.country_code || '');
+            const cityMatches =
+              !normalizedCity || cityCandidates.some((candidate) => candidate === normalizedCity);
             const stateMatches =
               !estadoNorm ||
-              stateText.includes(normalizedUf) ||
-              stateText.includes(normalizedStateName);
+              stateCandidates.some((candidate) =>
+                candidate === normalizedUf ||
+                candidate === normalizedStateName ||
+                candidate.endsWith(` ${normalizedUf}`)
+              );
+            const countryMatches = !countryCode || countryCode === 'br';
+            const postcodeMatches =
+              !cleanCep || !resultPostcode || resultPostcode === cleanCep;
 
-            if (!cityMatches || !stateMatches) {
+            if (!cityMatches || !stateMatches || !countryMatches || !postcodeMatches) {
               console.warn('[Geocoding] Resultado descartado por divergência de cidade/UF:', {
                 query,
                 resultado: item.display_name,
@@ -357,8 +368,27 @@ export async function geocodeAddressDetailed(
       `${ruaNorm}, ${cidadeNorm}, ${estadoNorm ? `${estadoNorm}, ` : ''}Brasil`,
     ].filter(Boolean) as string[];
 
-    for (const q of queries) {
-      const match = await queryNominatim(q);
+    // Primeiro tenta uma consulta estruturada pelo CEP, cidade e estado.
+    const cepMatch = cleanCep.length === 8
+      ? await queryNominatim(`CEP ${cleanCep}, ${cidadeNorm}, ${estadoNorm}`, true)
+      : null;
+    const candidates = cepMatch
+      ? [{ query: `CEP ${cleanCep}`, match: cepMatch }]
+      : await (async () => {
+          const found: Array<{ query: string; match: NonNullable<Awaited<ReturnType<typeof queryNominatim>>> }> = [];
+          for (const query of queries) {
+            const result = await queryNominatim(query);
+            if (result) {
+              found.push({ query, match: result });
+              break;
+            }
+          }
+          return found;
+        })();
+
+    for (const candidate of candidates) {
+      const q = candidate.query;
+      const match = candidate.match;
       if (match) {
         const precision = hasNum && q.includes(numNorm) ? 'exact' : 'street';
         const resObj = {
