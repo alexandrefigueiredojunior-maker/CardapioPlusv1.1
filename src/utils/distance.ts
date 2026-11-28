@@ -292,6 +292,11 @@ export async function geocodeAddressDetailed(
 
         const returnedNumber = (returnedAddress.house_number || '').trim();
         const numberMatched = !!hasNum && returnedNumber === numNorm;
+
+        // Se o usuário informou número, não aceita localização aproximada da rua/CEP.
+        // Nominatim frequentemente ignora o número e retorna o centro do logradouro.
+        if (hasNum && !numberMatched) continue;
+
         const precision = numberMatched ? 'exact' : 'street';
         const resObj = {
           lat: match.lat,
@@ -306,12 +311,24 @@ export async function geocodeAddressDetailed(
         return {
           lat: match.lat,
           lng: match.lng,
-          isPrecise: true,
+          isPrecise: !hasNum || numberMatched,
           precision,
           displayName: match.displayName,
         };
       }
     }
+  }
+
+  // Quando há número informado, não usar fallback para rua, bairro ou cidade:
+  // isso poderia salvar um ponto aproximado e cobrar taxa de entrega incorreta.
+  if (hasNum) {
+    return {
+      lat: 0,
+      lng: 0,
+      isPrecise: false,
+      precision: 'failed',
+      errorMessage: `Não foi possível confirmar o número ${numNorm} no mapa. O serviço de mapas encontrou apenas uma localização aproximada. Ajuste o ponto manualmente ou tente novamente sem alterar o número.`,
+    };
   }
 
   // 2. Se informou bairro e cidade, tenta localizar pelo Bairro + Cidade
