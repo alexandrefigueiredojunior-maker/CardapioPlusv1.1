@@ -2063,41 +2063,6 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
   // Salva endereço somente depois do cliente confirmar o ponto no mapa.
   const persistConfirmedAddress = (cleanedAddress: CustomerAddress) => {
     setAddressFormError(null);
-
-    if (!tempAddress.rua.trim()) {
-      setAddressFormError('Informe o nome da Rua / Avenida.');
-      return;
-    }
-    if (!tempAddress.numero.trim()) {
-      setAddressFormError('Informe o número da residência.');
-      return;
-    }
-    if (!tempAddress.bairro.trim()) {
-      setAddressFormError('Informe o bairro de entrega.');
-      return;
-    }
-    if (!tempAddress.cidade.trim()) {
-      setAddressFormError('Informe a cidade.');
-      return;
-    }
-    if (!tempAddress.estado.trim()) {
-      setAddressFormError('Informe o estado (UF).');
-      return;
-    }
-
-    const cleanedAddress: CustomerAddress = {
-      cep: tempAddress.cep.trim(),
-      rua: tempAddress.rua.trim(),
-      numero: tempAddress.numero.trim(),
-      bairro: tempAddress.bairro.trim(),
-      cidade: tempAddress.cidade.trim(),
-      estado: tempAddress.estado.trim().toUpperCase().substring(0, 2),
-      complemento: sanitizeComplemento(tempAddress.complemento),
-      referencia: tempAddress.referencia?.trim() || '',
-      latitude: mapSelectedPoint?.lat,
-      longitude: mapSelectedPoint?.lng,
-    };
-
     setCustomerAddress(cleanedAddress);
     if (restaurante?.id) {
       try {
@@ -7514,6 +7479,7 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
               <button type="button" onClick={() => {setIsMapConfirmOpen(false); setIsAddressModalOpen(true);}} className="p-2 rounded-full hover:bg-stone-100"><X className="w-4 h-4"/></button>
             </div>
             <div className="p-3 text-xs text-orange-800 bg-orange-50">O número do endereço é usado para o entregador. Para calcular a distância, confirme o ponto exato no mapa.</div>
+            {addressFormError && <div className="mx-3 mt-2 p-2 rounded-lg bg-red-50 text-red-700 text-xs">{addressFormError}</div>}
             <div ref={mapContainerRef} className="w-full h-[min(55vh,420px)] min-h-[300px] bg-stone-100"/>
             <div className="p-4 flex gap-2">
               <button type="button" onClick={() => {setIsMapConfirmOpen(false);setIsAddressModalOpen(true);}} className="flex-1 py-3 rounded-xl bg-stone-100 text-stone-700 font-semibold">Voltar</button>
