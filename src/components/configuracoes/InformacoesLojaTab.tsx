@@ -29,6 +29,109 @@ interface InformacoesLojaTabProps {
   onRefresh: () => void;
 }
 
+
+
+// Mapa interativo para definir o ponto exato do estabelecimento (Leaflet + OpenStreetMap)
+const LocationMapPicker: React.FC<{
+  latitude: number | null;
+  longitude: number | null;
+  addressQuery: string;
+  onSelect: (lat: number, lng: number) => void;
+}> = ({ latitude, longitude, addressQuery, onSelect }) => {
+  const mapElement = useRef<HTMLDivElement>(null);
+  const mapInstance = useRef<any>(null);
+  const markerInstance = useRef<any>(null);
+  const onSelectRef = useRef(onSelect);
+  onSelectRef.current = onSelect;
+
+  useEffect(() => {
+    let cancelled = false;
+    const loadLeaflet = async () => {
+      if (!(window as any).L) {
+        if (!document.querySelector('link[data-leaflet-css]')) {
+          const link = document.createElement('link');
+          link.rel = 'stylesheet';
+          link.href = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.css';
+          link.dataset.leafletCss = 'true';
+          document.head.appendChild(link);
+        }
+        await new Promise<void>((resolve, reject) => {
+          const existing = document.querySelector('script[data-leaflet-js]') as HTMLScriptElement | null;
+          if ((window as any).L) return resolve();
+          if (existing) {
+            existing.addEventListener('load', () => resolve(), { once: true });
+            existing.addEventListener('error', () => reject(new Error('Falha ao carregar mapa')), { once: true });
+            return;
+          }
+          const script = document.createElement('script');
+          script.src = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.js';
+          script.async = true;
+          script.dataset.leafletJs = 'true';
+          script.onload = () => resolve();
+          script.onerror = () => reject(new Error('Falha ao carregar mapa'));
+          document.head.appendChild(script);
+        });
+      }
+      if (cancelled || !mapElement.current) return;
+      const L = (window as any).L;
+      let start: [number, number] = latitude != null && longitude != null
+        ? [latitude, longitude]
+        : [-18.9743, -49.4621]; // centro aproximado de Ituiutaba, caso o endereço não seja encontrado
+      let zoom = latitude != null && longitude != null ? 18 : 13;
+
+      // Se não houver coordenadas salvas, tenta centralizar na rua/CEP (sem usar o número como garantia).
+      if ((latitude == null || longitude == null) && addressQuery.trim()) {
+        try {
+          const response = await fetch(
+            `https://nominatim.openstreetmap.org/search?format=json&countrycodes=br&limit=1&q=${encodeURIComponent(addressQuery)}`,
+            { headers: { 'Accept-Language': 'pt-BR,pt;q=0.9' } }
+          );
+          const results = await response.json();
+          if (Array.isArray(results) && results[0] && !cancelled) {
+            start = [Number(results[0].lat), Number(results[0].lon)];
+            zoom = 17;
+          }
+        } catch (e) { console.warn('[LocationMapPicker] Não foi possível centralizar pelo endereço:', e); }
+      }
+      if (cancelled || !mapElement.current) return;
+      const map = L.map(mapElement.current, { scrollWheelZoom: true }).setView(start, zoom);
+      mapInstance.current = map;
+      L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+        attribution: '&copy; OpenStreetMap contributors', maxZoom: 19,
+      }).addTo(map);
+      const marker = L.marker(start, { draggable: true }).addTo(map);
+      markerInstance.current = marker;
+      const update = (point: any) => onSelectRef.current(Number(point.lat), Number(point.lng));
+      marker.on('dragend', () => update(marker.getLatLng()));
+      map.on('click', (event: any) => {
+        marker.setLatLng(event.latlng);
+        update(event.latlng);
+      });
+      // Atualiza coordenadas para a posição inicial do marcador aproximado, sem tratá-la como confirmação.
+      if (latitude == null || longitude == null) {
+        onSelectRef.current(start[0], start[1]);
+      }
+      setTimeout(() => map.invalidateSize(), 150);
+    };
+    loadLeaflet().catch((error) => console.error('[LocationMapPicker] Erro ao carregar mapa:', error));
+    return () => {
+      cancelled = true;
+      if (mapInstance.current) {
+        mapInstance.current.remove();
+        mapInstance.current = null;
+        markerInstance.current = null;
+      }
+    };
+  // Remonta quando o endereço muda; mudanças nas coordenadas durante arraste não recriam o mapa.
+  }, [addressQuery]);
+
+  return <div className="space-y-2">
+    <div ref={mapElement} className="w-full h-[320px] sm:h-[400px] rounded-xl border border-stone-300 overflow-hidden z-0" />
+    <p className="text-xs text-stone-600">Arraste o marcador 📍 até a entrada do estabelecimento ou clique diretamente no mapa para posicioná-lo.</p>
+    {latitude != null && longitude != null && <p className="text-[11px] font-mono text-stone-600">Ponto selecionado: {latitude.toFixed(6)}, {longitude.toFixed(6)}</p>}
+  </div>;
+};
+
 export const InformacoesLojaTab: React.FC<InformacoesLojaTabProps> = ({
   restaurante,
   isLoading,
@@ -732,54 +835,20 @@ export const InformacoesLojaTab: React.FC<InformacoesLojaTabProps> = ({
               </div>
             </div>
 
-            <div className="mt-3 grid grid-cols-1 sm:grid-cols-2 gap-2 max-w-xl">
-                        <div>
-                          <label className="block text-[10px] font-semibold mb-1">Latitude (ajuste manual)</label>
-                          <input
-                            type="number"
-                            step="any"
-                            value={latitude ?? ''}
-                            onChange={(e) => {
-                              const value = e.target.value === '' ? null : Number(e.target.value);
-                              setLatitude(value);
-                              setGeocodeInfo({ status: 'warning', precision: 'manual', message: 'Coordenadas ajustadas manualmente. Confira o ponto no mapa antes de salvar.' });
-                            }}
-                            className="w-full px-2 py-1.5 rounded-lg border border-emerald-200 bg-white text-xs font-mono"
-                            placeholder="Latitude"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-[10px] font-semibold mb-1">Longitude (ajuste manual)</label>
-                          <input
-                            type="number"
-                            step="any"
-                            value={longitude ?? ''}
-                            onChange={(e) => {
-                              const value = e.target.value === '' ? null : Number(e.target.value);
-                              setLongitude(value);
-                              setGeocodeInfo({ status: 'warning', precision: 'manual', message: 'Coordenadas ajustadas manualmente. Confira o ponto no mapa antes de salvar.' });
-                            }}
-                            className="w-full px-2 py-1.5 rounded-lg border border-emerald-200 bg-white text-xs font-mono"
-                            placeholder="Longitude"
-                          />
-                        </div>
-                      </div>
-                      {latitude !== null && longitude !== null && (
-                        <a
-                          href={`https://www.google.com/maps?q=${latitude},${longitude}`}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex mt-2 text-[11px] font-bold text-emerald-700 underline"
-                        >
-                          Conferir / ajustar localização no Google Maps ↗
-                        </a>
-                      )}
+            <div className="mt-4 w-full">
+              <h4 className="text-xs font-bold text-stone-800 mb-2">Ajuste a localização no mapa</h4>
+              <LocationMapPicker
+                latitude={latitude}
+                longitude={longitude}
+                addressQuery={[endereco, bairro, cidade, estado, cep, 'Brasil'].filter(Boolean).join(', ')}
+                onSelect={(lat, lng) => {
+                  setLatitude(lat);
+                  setLongitude(lng);
+                  setGeocodeInfo({ status: 'warning', precision: 'manual', message: 'Ponto selecionado/ajustado no mapa. Confira antes de salvar.' });
+                }}
+              />
+            </div>
 
-            {geocodeInfo.precision === 'manual' && (
-              <p className="mt-2 text-[11px] text-amber-700">
-                Para ajustar: abra o Google Maps, clique com o botão direito no ponto correto, copie as coordenadas e cole nos campos acima.
-              </p>
-            )}
             <button
               type="button"
               disabled={isGeocoding || isSearchingCep}
