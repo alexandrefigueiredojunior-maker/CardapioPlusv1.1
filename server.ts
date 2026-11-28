@@ -2516,7 +2516,6 @@ app.put('/api/admin/avaliacoes-config', async (req, res) => {
 // ==============================================================================
 /* Consulta o status da conexão sem expor token, webhook ou dados sensíveis. */
 // Saipos Sandbox: valida credenciais e reutiliza token em memória para evitar excesso de autenticações.
-const saiposSandboxTokenCache: { token: string; expiresAt: number; idPartner: string } | null = null;
 let saiposSandboxTokenState: { token: string; expiresAt: number; idPartner: string } | null = null;
 
 function getJwtExpirationMs(token: string): number | null {
