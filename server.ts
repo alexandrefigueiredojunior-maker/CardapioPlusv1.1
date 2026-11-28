@@ -194,23 +194,96 @@ function getBackendSupabase(authHeader?: string) {
   });
 }
 
-// Health check endpoint
+// Autocomplete de endereços (Photon com fallback para Nominatim)
 app.get(['/api/address-search', '/address-search'], async (req, res) => {
+  res.setHeader('Content-Type', 'application/json');
+  res.setHeader('Cache-Control', 'no-store');
+
   const q = String(req.query.q || '').trim();
   if (q.length < 3) return res.status(400).json({ features: [], error: 'Digite pelo menos 3 letras.' });
   if (q.length > 180) return res.status(400).json({ features: [], error: 'Busca muito longa.' });
+
+  const headers = {
+    Accept: 'application/json',
+    'Accept-Language': 'pt-BR,pt;q=0.9',
+    'User-Agent': 'MenuJunior/1.0 (address autocomplete)',
+  };
+
+  let hadTimeout = false;
+
+  // 1. Tenta Photon (sem lang=pt, pois o Photon só aceita default/de/en/fr)
   try {
-    const upstream = await fetch(`https://photon.komoot.io/api/?q=${encodeURIComponent(q)}&limit=6&lang=pt`, {
-      headers: { 'Accept': 'application/json', 'User-Agent': 'MenuJunior/1.0 (address autocomplete)' },
-      signal: AbortSignal.timeout(10000),
+    const upstream = await fetch(`https://photon.komoot.io/api/?q=${encodeURIComponent(q)}&limit=8`, {
+      headers,
+      signal: AbortSignal.timeout(8000),
     });
-    if (!upstream.ok) return res.status(502).json({ features: [], error: 'Serviço de endereços indisponível.' });
-    const data = await upstream.json();
-    return res.json({ features: Array.isArray(data.features) ? data.features : [] });
+
+    if (upstream.ok) {
+      const data: any = await upstream.json().catch(() => null);
+      const rawFeatures = Array.isArray(data?.features) ? data.features : [];
+      const brFeatures = rawFeatures.filter(
+        (f: any) => !f?.properties?.countrycode || String(f.properties.countrycode).toUpperCase() === 'BR'
+      );
+      const features = (brFeatures.length > 0 ? brFeatures : rawFeatures).slice(0, 6);
+      if (features.length > 0) {
+        return res.json({ features });
+      }
+    } else {
+      console.warn('[API /address-search] Photon retornou status:', upstream.status);
+    }
   } catch (err: any) {
-    console.error('[API /address-search]', err?.message || err);
-    return res.status(504).json({ features: [], error: 'Tempo limite na busca de endereço.' });
+    if (err?.name === 'TimeoutError' || err?.name === 'AbortError') {
+      hadTimeout = true;
+    }
+    console.warn('[API /address-search] Falha no Photon, tentando Nominatim:', err?.message || err);
   }
+
+  // 2. Fallback resiliente via OpenStreetMap Nominatim (mapeado no formato GeoJSON esperado pelo front)
+  try {
+    const nomUrl = `https://nominatim.openstreetmap.org/search?format=json&addressdetails=1&countrycodes=br&limit=6&q=${encodeURIComponent(q)}`;
+    const nomResp = await fetch(nomUrl, {
+      headers,
+      signal: AbortSignal.timeout(8000),
+    });
+
+    if (nomResp.ok) {
+      const nomData: any = await nomResp.json().catch(() => []);
+      if (Array.isArray(nomData)) {
+        const features = nomData
+          .filter((item: any) => item && item.lat && item.lon)
+          .map((item: any) => {
+            const addr = item.address || {};
+            return {
+              type: 'Feature',
+              properties: {
+                street: addr.road || addr.pedestrian || addr.footway || addr.street || item.name || q.split(',')[0]?.trim(),
+                name: item.name || addr.road || item.display_name,
+                district: addr.suburb || addr.neighbourhood || addr.quarter || addr.city_district || '',
+                city: addr.city || addr.town || addr.village || addr.municipality || '',
+                state: addr.state || '',
+                postcode: addr.postcode || '',
+                countrycode: 'BR',
+              },
+              geometry: {
+                type: 'Point',
+                coordinates: [Number(item.lon), Number(item.lat)],
+              },
+            };
+          });
+        return res.json({ features });
+      }
+    }
+  } catch (nomErr: any) {
+    if (nomErr?.name === 'TimeoutError' || nomErr?.name === 'AbortError') {
+      hadTimeout = true;
+    }
+    console.error('[API /address-search] Falha no fallback Nominatim:', nomErr?.message || nomErr);
+  }
+
+  return res.status(hadTimeout ? 504 : 502).json({
+    features: [],
+    error: hadTimeout ? 'Tempo limite na busca de endereço.' : 'Serviço de endereços indisponível.',
+  });
 });
 
 app.get('/api/health', (req, res) => {

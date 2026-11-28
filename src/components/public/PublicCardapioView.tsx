@@ -220,6 +220,7 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
   const [addressEntryStep, setAddressEntryStep] = useState<'cep' | 'form'>('cep');
   const [isMapConfirmOpen, setIsMapConfirmOpen] = useState(false);
   const [mapStartPoint, setMapStartPoint] = useState<{lat:number; lng:number} | null>(null);
+  const [mapStartZoom, setMapStartZoom] = useState<number>(17);
   const [mapSelectedPoint, setMapSelectedPoint] = useState<{lat:number; lng:number} | null>(null);
   const [mapLoading, setMapLoading] = useState(false);
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
@@ -241,6 +242,7 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
   const [isSearchingStreet, setIsSearchingStreet] = useState(false);
   const [streetSearchError, setStreetSearchError] = useState<string | null>(null);
   const [selectedStreetCoords, setSelectedStreetCoords] = useState<{lat:number; lng:number} | null>(null);
+  const skipAutoStreetSearchRef = useRef(false);
   const [addressFormError, setAddressFormError] = useState<string | null>(null);
 
   // Perfil do Cliente no Cardápio Público (Isolado por Restaurante)
@@ -2009,10 +2011,41 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
     );
   };
 
+  const normalizeBrazilianStateToUf = (rawState?: string, fallback?: string): string => {
+    const clean = (rawState || '').trim();
+    if (!clean) return (fallback || '').trim().toUpperCase().substring(0, 2);
+    if (/^[a-zA-Z]{2}$/.test(clean)) return clean.toUpperCase();
+    const normalized = clean
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase();
+    const stateMap: Record<string, string> = {
+      acre: 'AC', alagoas: 'AL', amapa: 'AP', amazonas: 'AM', bahia: 'BA',
+      ceara: 'CE', 'distrito federal': 'DF', 'espirito santo': 'ES', goias: 'GO',
+      maranhao: 'MA', 'mato grosso': 'MT', 'mato grosso do sul': 'MS',
+      'minas gerais': 'MG', para: 'PA', paraiba: 'PB', parana: 'PR',
+      pernambuco: 'PE', piaui: 'PI', 'rio de janeiro': 'RJ',
+      'rio grande do norte': 'RN', 'rio grande do sul': 'RS', rondonia: 'RO',
+      roraima: 'RR', 'santa catarina': 'SC', 'sao paulo': 'SP', sergipe: 'SE',
+      tocantins: 'TO',
+    };
+    return stateMap[normalized] || (fallback || clean).trim().toUpperCase().substring(0, 2);
+  };
+
   // Abrir Modal de Endereço
   const handleOpenAddressModal = () => {
     if (customerAddress) {
-      setTempAddress({ ...customerAddress });
+      setTempAddress({
+        ...customerAddress,
+        cep: customerAddress.cep || '',
+        rua: customerAddress.rua || '',
+        numero: customerAddress.numero || '',
+        bairro: customerAddress.bairro || '',
+        cidade: customerAddress.cidade || restaurante?.cidade || '',
+        estado: customerAddress.estado || restaurante?.estado || 'MG',
+        complemento: sanitizeComplemento(customerAddress.complemento) || '',
+        referencia: customerAddress.referencia || '',
+      });
       setAddressEntryStep('form');
     } else {
       setAddressEntryStep('cep');
@@ -2027,8 +2060,10 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
         referencia: '',
       });
     }
+    skipAutoStreetSearchRef.current = Boolean(customerAddress);
     setSelectedStreetCoords(customerAddress?.latitude && customerAddress?.longitude ? {lat:customerAddress.latitude,lng:customerAddress.longitude} : null);
     setStreetSuggestions([]);
+    setStreetSearchError(null);
     setAddressFormError(null);
     setIsAddressModalOpen(true);
   };
@@ -2037,33 +2072,66 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
   useEffect(() => {
     const query = tempAddress.rua.trim();
     setStreetSearchError(null);
-    if (query.length < 3 || selectedStreetCoords) { setStreetSuggestions([]); setIsSearchingStreet(false); return; }
+    if (!isAddressModalOpen || addressEntryStep !== 'form') {
+      setStreetSuggestions([]);
+      setIsSearchingStreet(false);
+      return;
+    }
+    if (skipAutoStreetSearchRef.current) {
+      setStreetSuggestions([]);
+      setIsSearchingStreet(false);
+      return;
+    }
+    if (query.length < 3 || selectedStreetCoords) {
+      setStreetSuggestions([]);
+      setIsSearchingStreet(false);
+      return;
+    }
+
+    const controller = new AbortController();
     const timer = window.setTimeout(async () => {
       setIsSearchingStreet(true);
       try {
         const context = [tempAddress.cidade, tempAddress.estado, 'Brasil'].filter(Boolean).join(', ');
-        const response = await fetch(`/api/address-search?q=${encodeURIComponent(query + ', ' + context)}`);
+        const response = await fetch(`/api/address-search?q=${encodeURIComponent(query + ', ' + context)}`, {
+          signal: controller.signal,
+        });
         if (!response.ok) throw new Error('Busca falhou');
         const data = await response.json();
-        setStreetSuggestions(Array.isArray(data.features) ? data.features : []);
-        if (!Array.isArray(data.features) || data.features.length === 0) setStreetSearchError('Nenhuma sugestão encontrada. Tente completar o nome da rua.');
-      } catch { setStreetSuggestions([]); setStreetSearchError('Não foi possível buscar a rua agora. Tente novamente.'); }
-      finally { setIsSearchingStreet(false); }
+        const features = Array.isArray(data.features) ? data.features : [];
+        setStreetSuggestions(features);
+        if (features.length === 0) setStreetSearchError('Nenhuma sugestão encontrada. Tente completar o nome da rua.');
+      } catch (err: any) {
+        if (err?.name === 'AbortError') return;
+        setStreetSuggestions([]);
+        setStreetSearchError('Não foi possível buscar a rua agora. Tente novamente.');
+      } finally {
+        setIsSearchingStreet(false);
+      }
     }, 450);
-    return () => window.clearTimeout(timer);
-  }, [tempAddress.rua, tempAddress.cidade, tempAddress.estado, selectedStreetCoords]);
+
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [tempAddress.rua, tempAddress.cidade, tempAddress.estado, selectedStreetCoords, isAddressModalOpen, addressEntryStep]);
+
   const selectStreetSuggestion = (feature: any) => {
     const p = feature?.properties || {};
     const coords = feature?.geometry?.coordinates;
     if (!Array.isArray(coords) || coords.length < 2) return;
+    skipAutoStreetSearchRef.current = true;
     setTempAddress(prev => ({
-      ...prev, rua: p.street || p.name || prev.rua,
+      ...prev,
+      rua: p.street || p.name || prev.rua,
       bairro: p.district || p.suburb || p.neighbourhood || p.locality || prev.bairro,
       cidade: p.city || p.town || p.village || p.county || prev.cidade,
-      estado: p.state || prev.estado, cep: p.postcode || prev.cep || '',
+      estado: normalizeBrazilianStateToUf(p.state, prev.estado),
+      cep: prev.cep || p.postcode || '',
     }));
     setSelectedStreetCoords({lat:Number(coords[1]),lng:Number(coords[0])});
     setStreetSuggestions([]);
+    setStreetSearchError(null);
     setAddressFormError(null);
   };
 
@@ -2078,9 +2146,15 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
     if (val.length === 8) {
       setIsSearchingCep(true);
       setAddressFormError(null);
+      setStreetSearchError(null);
       try {
         const addressData = await fetchAddressFromCep(val);
         if (addressData && !addressData.erro) {
+          if (addressData.logradouro) {
+            skipAutoStreetSearchRef.current = true;
+          }
+          setSelectedStreetCoords(null);
+          setStreetSuggestions([]);
           setTempAddress((prev) => ({
             ...prev,
             cep: formattedCep,
@@ -2150,17 +2224,103 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
     setMapSelectedPoint(null);
   };
 
+  const isValidMapCoords = (pt?: { lat?: unknown; lng?: unknown } | null): pt is { lat: number; lng: number } => {
+    if (!pt) return false;
+    const lat = Number(pt.lat);
+    const lng = Number(pt.lng);
+    return Number.isFinite(lat) && Number.isFinite(lng) && (lat !== 0 || lng !== 0) && Math.abs(lat) <= 90 && Math.abs(lng) <= 180;
+  };
+
   const handleSaveAddress = async (e: React.FormEvent) => {
     e.preventDefault();
     setAddressFormError(null);
     if (!tempAddress.rua.trim() || !tempAddress.numero.trim() || !tempAddress.cidade.trim() || !tempAddress.estado.trim()) {
-      setAddressFormError('Selecione uma rua nas sugestões e informe número, cidade e UF.'); return;
+      setAddressFormError('Informe rua, número, cidade e UF para continuar.');
+      return;
     }
-    if (!selectedStreetCoords) { setAddressFormError('Escolha uma rua nas sugestões para localizar no mapa.'); return; }
+
     setMapLoading(true);
     try {
-      setMapStartPoint(selectedStreetCoords);
-      setMapSelectedPoint(selectedStreetCoords);
+      let coordsToUse: { lat: number; lng: number } | null = isValidMapCoords(selectedStreetCoords)
+        ? { lat: Number(selectedStreetCoords.lat), lng: Number(selectedStreetCoords.lng) }
+        : null;
+      let zoomToUse = 17;
+
+      if (!coordsToUse) {
+        const geo = await geocodeAddressDetailed({
+          cep: tempAddress.cep.trim(),
+          rua: tempAddress.rua.trim(),
+          numero: tempAddress.numero.trim(),
+          bairro: tempAddress.bairro.trim(),
+          cidade: tempAddress.cidade.trim(),
+          estado: tempAddress.estado.trim(),
+        });
+        if (geo && geo.precision !== 'failed' && isValidMapCoords(geo)) {
+          coordsToUse = { lat: Number(geo.lat), lng: Number(geo.lng) };
+          zoomToUse = geo.precision === 'city' ? 14 : geo.precision === 'neighborhood' ? 15 : 17;
+        }
+      }
+
+      if (!coordsToUse) {
+        const candidateQueries = [
+          {
+            query: [tempAddress.rua.trim(), tempAddress.cidade.trim(), tempAddress.estado.trim(), 'Brasil']
+              .filter(Boolean)
+              .join(', '),
+            zoom: 17,
+          },
+          tempAddress.bairro.trim()
+            ? {
+                query: [tempAddress.bairro.trim(), tempAddress.cidade.trim(), tempAddress.estado.trim(), 'Brasil']
+                  .filter(Boolean)
+                  .join(', '),
+                zoom: 15,
+              }
+            : null,
+          {
+            query: [tempAddress.cidade.trim(), tempAddress.estado.trim(), 'Brasil']
+              .filter(Boolean)
+              .join(', '),
+            zoom: 14,
+          },
+        ].filter((item): item is { query: string; zoom: number } => Boolean(item && item.query.length >= 3));
+
+        for (const candidate of candidateQueries) {
+          try {
+            const resp = await fetch(`/api/address-search?q=${encodeURIComponent(candidate.query)}`);
+            if (!resp.ok) continue;
+            const data = await resp.json().catch(() => null);
+            const features = Array.isArray(data?.features) ? data.features : [];
+            const match = features.find((f: any) => {
+              const c = f?.geometry?.coordinates;
+              return Array.isArray(c) && c.length >= 2 && isValidMapCoords({ lat: Number(c[1]), lng: Number(c[0]) });
+            });
+            if (match) {
+              const c = match.geometry.coordinates;
+              coordsToUse = { lat: Number(c[1]), lng: Number(c[0]) };
+              zoomToUse = candidate.zoom;
+              break;
+            }
+          } catch {
+            // Tenta próximo fallback
+          }
+        }
+      }
+
+      if (!coordsToUse && isValidMapCoords({ lat: restaurante?.latitude, lng: restaurante?.longitude })) {
+        coordsToUse = { lat: Number(restaurante!.latitude), lng: Number(restaurante!.longitude) };
+        zoomToUse = 14;
+      }
+
+      if (!coordsToUse) {
+        setAddressFormError('Não foi possível localizar esse endereço. Selecione uma rua nas sugestões.');
+        return;
+      }
+
+      setSelectedStreetCoords(coordsToUse);
+      setMapStartPoint(coordsToUse);
+      setMapStartZoom(zoomToUse);
+      setMapSelectedPoint(coordsToUse);
       setIsAddressModalOpen(false);
       setIsMapConfirmOpen(true);
     } catch (err) {
@@ -2172,31 +2332,52 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
 
   // Inicializa o mapa Leaflet e permite ajustar o pin.
   useEffect(() => {
-    if (!isMapConfirmOpen || !mapContainerRef.current || !mapStartPoint) return;
+    if (!isMapConfirmOpen || !mapContainerRef.current || !isValidMapCoords(mapStartPoint)) return;
     let cancelled = false;
+    let cssLinkEl: HTMLLinkElement | null = null;
     const initMap = async () => {
       const w = window as any;
-      if (!w.L) {
-        if (!document.querySelector('link[data-customer-leaflet]')) {
+      const existingCss = (document.querySelector('link[data-customer-leaflet]') || document.querySelector('link[data-leaflet-css]')) as HTMLLinkElement | null;
+      if (!existingCss) {
+        await new Promise<void>((resolve) => {
           const css = document.createElement('link');
           css.rel = 'stylesheet';
           css.href = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.css';
           css.dataset.customerLeaflet = 'true';
+          css.onload = () => resolve();
+          css.onerror = () => resolve();
+          cssLinkEl = css;
           document.head.appendChild(css);
-        }
+          setTimeout(resolve, 1500);
+        });
+      } else {
+        cssLinkEl = existingCss;
+      }
+
+      if (!w.L) {
         await new Promise<void>((resolve, reject) => {
-          const existing = document.querySelector('script[data-customer-leaflet]') as HTMLScriptElement | null;
+          const existing = (document.querySelector('script[data-customer-leaflet]') || document.querySelector('script[data-leaflet-js]')) as HTMLScriptElement | null;
           if (existing) {
-            if (w.L) resolve();
-            else existing.addEventListener('load', () => resolve(), {once:true});
-            existing.addEventListener('error', () => reject(), {once:true});
-            return;
+            if (w.L) {
+              resolve();
+              return;
+            }
+            if (existing.dataset.loadFailed === 'true') {
+              existing.remove();
+            } else {
+              existing.addEventListener('load', () => resolve(), { once: true });
+              existing.addEventListener('error', () => reject(new Error('Falha ao carregar Leaflet')), { once: true });
+              return;
+            }
           }
           const script = document.createElement('script');
           script.src = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.js';
           script.dataset.customerLeaflet = 'true';
           script.onload = () => resolve();
-          script.onerror = () => reject();
+          script.onerror = () => {
+            script.dataset.loadFailed = 'true';
+            reject(new Error('Falha ao carregar Leaflet'));
+          };
           document.head.appendChild(script);
         });
       }
@@ -2205,7 +2386,7 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
         leafletMapRef.current.remove();
         leafletMapRef.current = null;
       }
-      const map = w.L.map(mapContainerRef.current).setView([mapStartPoint.lat, mapStartPoint.lng], 17);
+      const map = w.L.map(mapContainerRef.current).setView([mapStartPoint.lat, mapStartPoint.lng], mapStartZoom);
       w.L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
         attribution: '&copy; OpenStreetMap contributors',
         maxZoom: 19,
@@ -2221,11 +2402,17 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
       });
       leafletMapRef.current = map;
       leafletMarkerRef.current = marker;
-      setTimeout(() => map.invalidateSize(), 150);
+      if (cssLinkEl) {
+        cssLinkEl.addEventListener('load', () => {
+          if (!cancelled && leafletMapRef.current) leafletMapRef.current.invalidateSize();
+        }, { once: true });
+      }
+      setTimeout(() => { if (!cancelled && leafletMapRef.current) leafletMapRef.current.invalidateSize(); }, 150);
+      setTimeout(() => { if (!cancelled && leafletMapRef.current) leafletMapRef.current.invalidateSize(); }, 450);
     };
     initMap().catch(() => setAddressFormError('Não foi possível carregar o mapa. Verifique sua conexão e tente novamente.'));
     return () => { cancelled = true; };
-  }, [isMapConfirmOpen, mapStartPoint]);
+  }, [isMapConfirmOpen, mapStartPoint, mapStartZoom]);
 
   useEffect(() => {
     if (!isMapConfirmOpen && leafletMapRef.current) {
@@ -2415,7 +2602,7 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
     const phoneVal = validateBrazilianPhone(customerPhone);
     if (!phoneVal.isValid) {
       setCheckoutError('Informe um WhatsApp válido com DDD antes de finalizar.');
-      setIsEditingCustomerInPayment(true);
+      setCartStep('delivery');
       return;
     }
 
@@ -3361,7 +3548,7 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
               </div>
               <textarea
                 readOnly
-                value={pixCheckout.qr_code}
+                value={pixCheckout.qr_code || ''}
                 rows={3}
                 aria-label="Código Pix copia e cola"
                 className="w-full resize-none rounded-lg border border-stone-300 bg-stone-50 p-2 text-[11px] text-stone-700"
@@ -7345,7 +7532,7 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
                 <div>
                   <label className="block text-sm font-bold text-stone-800 mb-2">Informe seu CEP</label>
                   <div className="relative">
-                    <input type="text" inputMode="numeric" autoFocus value={tempAddress.cep}
+                    <input type="text" inputMode="numeric" autoFocus value={tempAddress.cep || ''}
                       onChange={handleCepChange} placeholder="00000-000" maxLength={9}
                       className="w-full p-3 bg-stone-50 border border-stone-200 rounded-xl text-base font-medium focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500"/>
                     {isSearchingCep && <Loader2 className="w-4 h-4 animate-spin text-orange-600 absolute right-3 top-1/2 -translate-y-1/2"/>}
@@ -7372,8 +7559,8 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
                   <label className="block text-xs font-bold text-stone-800">Rua / Avenida *</label>
                   {isSearchingStreet && <span className="text-[11px] text-orange-600 flex gap-1"><Loader2 className="w-3 h-3 animate-spin"/>Pesquisando...</span>}
                 </div>
-                <input type="text" required autoComplete="off" value={tempAddress.rua}
-                  onChange={e => {setTempAddress(prev=>({...prev,rua:e.target.value}));setSelectedStreetCoords(null);}}
+                <input type="text" required autoComplete="off" value={tempAddress.rua || ''}
+                  onChange={e => {skipAutoStreetSearchRef.current = false; setTempAddress(prev=>({...prev,rua:e.target.value}));setSelectedStreetCoords(null);}}
                   placeholder="Digite o nome da rua" className="w-full p-2.5 bg-stone-50 border border-stone-200 rounded-xl text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500"/>
                 {streetSuggestions.length>0 && <div className="absolute z-[100] left-0 right-0 mt-1 bg-white border border-stone-200 rounded-xl shadow-lg max-h-56 overflow-y-auto">
                   {streetSuggestions.map((feature,index)=>{const p=feature.properties||{};const title=p.street||p.name||'Local encontrado';const sub=[p.district||p.suburb||p.city,p.city||p.state].filter(Boolean).join(' — ');return <button type="button" key={index} onClick={()=>selectStreetSuggestion(feature)} className="w-full text-left p-3 hover:bg-orange-50 border-b last:border-b-0 border-stone-100 text-xs"><div className="font-semibold text-stone-800">{title}</div><div className="text-stone-500 mt-0.5">{sub}</div></button>;})}
@@ -7399,7 +7586,7 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
                 <div className="relative">
                   <input
                     type="text"
-                    value={tempAddress.cep}
+                    value={tempAddress.cep || ''}
                     onChange={handleCepChange}
                     placeholder="00000-000"
                     maxLength={9}
@@ -7421,7 +7608,7 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
                   <input
                     type="text"
                     required
-                    value={tempAddress.numero}
+                    value={tempAddress.numero || ''}
                     onChange={(e) => setTempAddress((prev) => ({ ...prev, numero: e.target.value }))}
                     placeholder="123"
                     className="w-full p-2.5 bg-stone-50 border border-stone-200 rounded-xl text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500 font-bold"
@@ -7436,7 +7623,7 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
                 </label>
                 <input
                   type="text"
-                  value={tempAddress.bairro}
+                  value={tempAddress.bairro || ''}
                   onChange={(e) => setTempAddress((prev) => ({ ...prev, bairro: e.target.value }))}
                   placeholder="Ex: Centro"
                   className="w-full p-2.5 bg-stone-50 border border-stone-200 rounded-xl text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500"
@@ -7452,7 +7639,7 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
                   <input
                     type="text"
                     required
-                    value={tempAddress.cidade}
+                    value={tempAddress.cidade || ''}
                     onChange={(e) => setTempAddress((prev) => ({ ...prev, cidade: e.target.value }))}
                     placeholder="Ex: Uberlândia"
                     className="w-full p-2.5 bg-stone-50 border border-stone-200 rounded-xl text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500"
@@ -7466,7 +7653,7 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
                     type="text"
                     required
                     maxLength={2}
-                    value={tempAddress.estado}
+                    value={tempAddress.estado || ''}
                     onChange={(e) => setTempAddress((prev) => ({ ...prev, estado: e.target.value.toUpperCase() }))}
                     placeholder="MG"
                     className="w-full p-2.5 bg-stone-50 border border-stone-200 rounded-xl text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500 uppercase font-bold"
@@ -7481,7 +7668,7 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
                 </label>
                 <input
                   type="text"
-                  value={tempAddress.complemento}
+                  value={tempAddress.complemento || ''}
                   onChange={(e) => setTempAddress((prev) => ({ ...prev, complemento: e.target.value }))}
                   placeholder="Ex: Apto 102, Bloco C, Casa 2..."
                   className="w-full p-2.5 bg-stone-50 border border-stone-200 rounded-xl text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500"
@@ -7495,7 +7682,7 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
                 </label>
                 <input
                   type="text"
-                  value={tempAddress.referencia}
+                  value={tempAddress.referencia || ''}
                   onChange={(e) => setTempAddress((prev) => ({ ...prev, referencia: e.target.value }))}
                   placeholder="Ex: Em frente à praça, ao lado do mercado..."
                   className="w-full p-2.5 bg-stone-50 border border-stone-200 rounded-xl text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500"

@@ -833,7 +833,7 @@ export const ImpressoraTab: React.FC = () => {
               </label>
               <input
                 type="text"
-                value={formData.customFooterText}
+                value={formData.customFooterText || ''}
                 onChange={(e) => updateSetting('customFooterText', e.target.value)}
                 placeholder="Ex: Agradecemos a sua preferência! Volte sempre."
                 className="w-full px-3 py-2 text-xs rounded-xl border border-stone-200 bg-stone-50 text-stone-900 focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500"
