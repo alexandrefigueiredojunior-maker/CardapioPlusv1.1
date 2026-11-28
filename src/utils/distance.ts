@@ -287,16 +287,38 @@ export async function geocodeAddressDetailed(
         // Validação rigorosa: nunca aceitar resultado de outra cidade/UF.
         // Quando o Nominatim não fornece os campos estruturados, exige que o nome
         // retornado ao menos contenha a cidade e a UF solicitadas.
-        const normalizedState = (value: string) => value.normalize('NFD').replace(/[\\u0300-\\u036f]/g, '').toLowerCase().trim();
-        const normalizedCity = normalizedState(requestedCity);
-        const normalizedReturnedCity = normalizedState(returnedCity);
-        const normalizedRequestedState = normalizedState(requestedState);
-        const normalizedReturnedState = normalizedState(returnedState);
-        const displayNormalized = normalizedState(match.displayName || '');
+        const normalizeLocation = (value: string) => value
+          .normalize('NFD')
+          .replace(/[\\u0300-\\u036f]/g, '')
+          .toLowerCase()
+          .trim()
+          .replace(/\\s+/g, ' ');
+
+        const stateAliases: Record<string, string> = {
+          ac: 'acre', al: 'alagoas', ap: 'amapa', am: 'amazonas',
+          ba: 'bahia', ce: 'ceara', df: 'distrito federal',
+          es: 'espirito santo', go: 'goias', ma: 'maranhao',
+          mt: 'mato grosso', ms: 'mato grosso do sul', mg: 'minas gerais',
+          pa: 'para', pb: 'paraiba', pr: 'parana', pe: 'pernambuco',
+          pi: 'piaui', rj: 'rio de janeiro', rn: 'rio grande do norte',
+          rs: 'rio grande do sul', ro: 'rondonia', rr: 'roraima',
+          sc: 'santa catarina', sp: 'sao paulo', se: 'sergipe',
+          to: 'tocantins',
+        };
+        const normalizeState = (value: string) => {
+          const normalized = normalizeLocation(value);
+          return stateAliases[normalized] || normalized;
+        };
+
+        const normalizedCity = normalizeLocation(requestedCity);
+        const normalizedReturnedCity = normalizeLocation(returnedCity);
+        const normalizedRequestedState = normalizeState(requestedState);
+        const normalizedReturnedState = normalizeState(returnedState);
+        const displayNormalized = normalizeLocation(match.displayName || '');
 
         if (requestedCity) {
           if (returnedCity) {
-            if (normalizedReturnedCity !== normalizedCity) continue;
+            if (normalizedReturnedCity !== normalizedCity && !displayNormalized.includes(normalizedCity)) continue;
           } else if (!displayNormalized.includes(normalizedCity)) {
             continue;
           }
