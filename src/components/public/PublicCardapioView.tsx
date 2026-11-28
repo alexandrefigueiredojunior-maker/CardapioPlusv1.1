@@ -7724,7 +7724,6 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
               </div>
               <button type="button" onClick={() => {setIsMapConfirmOpen(false); setIsAddressModalOpen(true);}} className="p-2 rounded-full hover:bg-stone-100"><X className="w-4 h-4"/></button>
             </div>
-            <div className="p-3 text-xs text-orange-800 bg-orange-50">O número do endereço é usado para o entregador. Para calcular a distância, confirme o ponto exato no mapa.</div>
             {addressFormError && <div className="mx-3 mt-2 p-2 rounded-lg bg-red-50 text-red-700 text-xs">{addressFormError}</div>}
             <div ref={mapContainerRef} className="w-full h-[min(55vh,420px)] min-h-[300px] bg-stone-100"/>
             <div className="p-4 flex gap-2">
