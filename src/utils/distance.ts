@@ -640,12 +640,30 @@ export async function calculateDeliveryForOrder(
         if (!resp.ok) continue;
         const data = await resp.json().catch(() => null);
         const features = Array.isArray(data?.features) ? data.features : [];
+        const normText = (v?: string | null) =>
+          String(v || '')
+            .normalize('NFD')
+            .replace(/[\u0300-\u036f]/g, '')
+            .toLowerCase()
+            .trim()
+            .replace(/\s+/g, ' ');
+        const expCity = normText(cidadeNorm);
         const match = features.find((f: any) => {
           const c = f?.geometry?.coordinates;
           if (!Array.isArray(c) || c.length < 2) return false;
           const lat = Number(c[1]);
           const lng = Number(c[0]);
-          return Number.isFinite(lat) && Number.isFinite(lng) && (lat !== 0 || lng !== 0);
+          if (!Number.isFinite(lat) || !Number.isFinite(lng) || (lat === 0 && lng === 0)) return false;
+          const p = f?.properties || {};
+          if (expCity) {
+            const cands = [p.city, p.town, p.village, p.municipality, p.county, p.district, p.name]
+              .map((val) => normText(val))
+              .filter(Boolean);
+            if (cands.length === 0 || !cands.some((cand) => cand === expCity || cand.includes(expCity) || expCity.includes(cand))) {
+              return false;
+            }
+          }
+          return calculateDistanceMeters(restCoords.lat, restCoords.lng, lat, lng) <= 100000;
         });
         if (match) {
           const c = match.geometry.coordinates;

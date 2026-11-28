@@ -119,6 +119,7 @@ import {
 } from '../../lib/phoneValidation';
 import {
   calculateDeliveryForOrder,
+  calculateDistanceMeters,
   formatEstimateTime,
   fetchAddressFromCep,
   geocodeAddressDetailed,
@@ -2098,7 +2099,13 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
         });
         if (!response.ok) throw new Error('Busca falhou');
         const data = await response.json();
-        const features = Array.isArray(data.features) ? data.features : [];
+        const rawFeatures = Array.isArray(data.features) ? data.features : [];
+        const cityFilter = tempAddress.cidade.trim() || restaurante?.cidade || '';
+        const stateFilter = tempAddress.estado.trim() || restaurante?.estado || '';
+        const matchingFeatures = rawFeatures.filter((f: any) =>
+          isFeatureMatchingCityAndState(f, cityFilter, stateFilter)
+        );
+        const features = matchingFeatures;
         setStreetSuggestions(features);
         if (features.length === 0) setStreetSearchError('Nenhuma sugestão encontrada. Tente completar o nome da rua.');
       } catch (err: any) {
@@ -2231,6 +2238,66 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
     return Number.isFinite(lat) && Number.isFinite(lng) && (lat !== 0 || lng !== 0) && Math.abs(lat) <= 90 && Math.abs(lng) <= 180;
   };
 
+  const normalizeLocText = (value?: string | null) =>
+    String(value || '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .trim()
+      .replace(/\s+/g, ' ');
+
+  const isFeatureMatchingCityAndState = (
+    feature: any,
+    expectedCity?: string,
+    expectedState?: string
+  ): boolean => {
+    const c = feature?.geometry?.coordinates;
+    if (!Array.isArray(c) || c.length < 2) return false;
+    const lat = Number(c[1]);
+    const lng = Number(c[0]);
+    if (!isValidMapCoords({ lat, lng })) return false;
+
+    const p = feature?.properties || {};
+    const expStateUf = normalizeBrazilianStateToUf(expectedState, '');
+    const featStateUf = p.state ? normalizeBrazilianStateToUf(p.state, '') : '';
+    if (expStateUf && featStateUf && featStateUf !== expStateUf) {
+      return false;
+    }
+
+    const expCity = normalizeLocText(expectedCity);
+    if (expCity) {
+      const candidateCities = [
+        p.city,
+        p.town,
+        p.village,
+        p.municipality,
+        p.county,
+        p.district,
+        p.name,
+      ]
+        .map((v) => normalizeLocText(v))
+        .filter(Boolean);
+
+      if (candidateCities.length === 0) return false;
+      const cityMatched = candidateCities.some(
+        (cand) => cand === expCity || cand.includes(expCity) || expCity.includes(cand)
+      );
+      if (!cityMatched) return false;
+    }
+
+    if (isValidMapCoords({ lat: restaurante?.latitude, lng: restaurante?.longitude })) {
+      const distMeters = calculateDistanceMeters(
+        Number(restaurante!.latitude),
+        Number(restaurante!.longitude),
+        lat,
+        lng
+      );
+      if (distMeters > 100000) return false;
+    }
+
+    return true;
+  };
+
   const handleSaveAddress = async (e: React.FormEvent) => {
     e.preventDefault();
     setAddressFormError(null);
@@ -2245,6 +2312,7 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
         ? { lat: Number(selectedStreetCoords.lat), lng: Number(selectedStreetCoords.lng) }
         : null;
       let zoomToUse = 17;
+      let usedRestaurantFallback = false;
 
       if (!coordsToUse) {
         const geo = await geocodeAddressDetailed({
@@ -2262,28 +2330,31 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
       }
 
       if (!coordsToUse) {
+        const expectedCity = tempAddress.cidade.trim() || restaurante?.cidade || '';
+        const expectedState = tempAddress.estado.trim() || restaurante?.estado || '';
         const candidateQueries = [
           {
-            query: [tempAddress.rua.trim(), tempAddress.cidade.trim(), tempAddress.estado.trim(), 'Brasil']
+            query: [tempAddress.rua.trim(), expectedCity, expectedState, 'Brasil']
               .filter(Boolean)
               .join(', '),
             zoom: 17,
+            city: expectedCity,
+            state: expectedState,
           },
           tempAddress.bairro.trim()
             ? {
-                query: [tempAddress.bairro.trim(), tempAddress.cidade.trim(), tempAddress.estado.trim(), 'Brasil']
+                query: [tempAddress.bairro.trim(), expectedCity, expectedState, 'Brasil']
                   .filter(Boolean)
                   .join(', '),
                 zoom: 15,
+                city: expectedCity,
+                state: expectedState,
               }
             : null,
-          {
-            query: [tempAddress.cidade.trim(), tempAddress.estado.trim(), 'Brasil']
-              .filter(Boolean)
-              .join(', '),
-            zoom: 14,
-          },
-        ].filter((item): item is { query: string; zoom: number } => Boolean(item && item.query.length >= 3));
+        ].filter(
+          (item): item is { query: string; zoom: number; city: string; state: string } =>
+            Boolean(item && item.query.length >= 3)
+        );
 
         for (const candidate of candidateQueries) {
           try {
@@ -2291,10 +2362,9 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
             if (!resp.ok) continue;
             const data = await resp.json().catch(() => null);
             const features = Array.isArray(data?.features) ? data.features : [];
-            const match = features.find((f: any) => {
-              const c = f?.geometry?.coordinates;
-              return Array.isArray(c) && c.length >= 2 && isValidMapCoords({ lat: Number(c[1]), lng: Number(c[0]) });
-            });
+            const match = features.find((f: any) =>
+              isFeatureMatchingCityAndState(f, candidate.city, candidate.state)
+            );
             if (match) {
               const c = match.geometry.coordinates;
               coordsToUse = { lat: Number(c[1]), lng: Number(c[0]) };
@@ -2307,9 +2377,37 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
         }
       }
 
+      // Fallback final: se não conseguiu localizar o endereço do cliente, centraliza na localização/cidade do restaurante
       if (!coordsToUse && isValidMapCoords({ lat: restaurante?.latitude, lng: restaurante?.longitude })) {
         coordsToUse = { lat: Number(restaurante!.latitude), lng: Number(restaurante!.longitude) };
         zoomToUse = 14;
+        usedRestaurantFallback = true;
+      }
+
+      if (!coordsToUse) {
+        const restCity = (restaurante?.cidade || tempAddress.cidade || '').trim();
+        const restState = (restaurante?.estado || tempAddress.estado || '').trim();
+        if (restCity) {
+          try {
+            const cityQuery = [restCity, restState, 'Brasil'].filter(Boolean).join(', ');
+            const resp = await fetch(`/api/address-search?q=${encodeURIComponent(cityQuery)}`);
+            if (resp.ok) {
+              const data = await resp.json().catch(() => null);
+              const features = Array.isArray(data?.features) ? data.features : [];
+              const match = features.find((f: any) =>
+                isFeatureMatchingCityAndState(f, restCity, restState)
+              );
+              if (match) {
+                const c = match.geometry.coordinates;
+                coordsToUse = { lat: Number(c[1]), lng: Number(c[0]) };
+                zoomToUse = 14;
+                usedRestaurantFallback = true;
+              }
+            }
+          } catch {
+            // Ignora erro no fallback de cidade do restaurante
+          }
+        }
       }
 
       if (!coordsToUse) {
@@ -2317,7 +2415,7 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
         return;
       }
 
-      setSelectedStreetCoords(coordsToUse);
+      setSelectedStreetCoords(usedRestaurantFallback ? null : coordsToUse);
       setMapStartPoint(coordsToUse);
       setMapStartZoom(zoomToUse);
       setMapSelectedPoint(coordsToUse);
