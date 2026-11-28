@@ -121,6 +121,7 @@ import {
   calculateDeliveryForOrder,
   formatEstimateTime,
   fetchAddressFromCep,
+  geocodeAddressDetailed,
   sanitizeComplemento,
 } from '../../utils/distance';
 
@@ -204,6 +205,8 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
             estado: parsed.estado || 'MG',
             complemento: sanitizeComplemento(parsed.complemento),
             referencia: parsed.referencia || '',
+            latitude: typeof parsed.latitude === 'number' ? parsed.latitude : undefined,
+            longitude: typeof parsed.longitude === 'number' ? parsed.longitude : undefined,
           };
         }
       }
@@ -214,6 +217,13 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
   });
 
   const [isAddressModalOpen, setIsAddressModalOpen] = useState(false);
+  const [isMapConfirmOpen, setIsMapConfirmOpen] = useState(false);
+  const [mapStartPoint, setMapStartPoint] = useState<{lat:number; lng:number} | null>(null);
+  const [mapSelectedPoint, setMapSelectedPoint] = useState<{lat:number; lng:number} | null>(null);
+  const [mapLoading, setMapLoading] = useState(false);
+  const mapContainerRef = useRef<HTMLDivElement | null>(null);
+  const leafletMapRef = useRef<any>(null);
+  const leafletMarkerRef = useRef<any>(null);
   const [isConfirmAddressModalOpen, setIsConfirmAddressModalOpen] = useState(false);
   const [tempAddress, setTempAddress] = useState<CustomerAddress>({
     cep: '',
@@ -2050,9 +2060,8 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
     }
   };
 
-  // Salvar Endereço Preenchido
-  const handleSaveAddress = (e: React.FormEvent) => {
-    e.preventDefault();
+  // Salva endereço somente depois do cliente confirmar o ponto no mapa.
+  const persistConfirmedAddress = (cleanedAddress: CustomerAddress) => {
     setAddressFormError(null);
 
     if (!tempAddress.rua.trim()) {
@@ -2085,6 +2094,8 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
       estado: tempAddress.estado.trim().toUpperCase().substring(0, 2),
       complemento: sanitizeComplemento(tempAddress.complemento),
       referencia: tempAddress.referencia?.trim() || '',
+      latitude: mapSelectedPoint?.lat,
+      longitude: mapSelectedPoint?.lng,
     };
 
     setCustomerAddress(cleanedAddress);
@@ -2127,6 +2138,117 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
     setAddressCep(cleanedAddress.cep || '');
 
     setIsAddressModalOpen(false);
+    setIsMapConfirmOpen(false);
+    setMapSelectedPoint(null);
+  };
+
+  const handleSaveAddress = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAddressFormError(null);
+    if (!tempAddress.rua.trim() || !tempAddress.numero.trim() || !tempAddress.bairro.trim() || !tempAddress.cidade.trim() || !tempAddress.estado.trim()) {
+      setAddressFormError('Preencha rua, número, bairro, cidade e UF.');
+      return;
+    }
+    setMapLoading(true);
+    try {
+      const approximate = await geocodeAddressDetailed({
+        cep: tempAddress.cep,
+        rua: tempAddress.rua,
+        bairro: tempAddress.bairro,
+        cidade: tempAddress.cidade,
+        estado: tempAddress.estado,
+      });
+      if (!approximate || !approximate.lat || !approximate.lng) {
+        setAddressFormError('Não encontramos esse endereço no mapa. Confira CEP, rua, bairro, cidade e UF.');
+        return;
+      }
+      setMapStartPoint({lat: approximate.lat, lng: approximate.lng});
+      setMapSelectedPoint({lat: approximate.lat, lng: approximate.lng});
+      setIsAddressModalOpen(false);
+      setIsMapConfirmOpen(true);
+    } catch (err) {
+      setAddressFormError('Não foi possível localizar o endereço. Tente novamente.');
+    } finally {
+      setMapLoading(false);
+    }
+  };
+
+  // Inicializa o mapa Leaflet e permite ajustar o pin.
+  useEffect(() => {
+    if (!isMapConfirmOpen || !mapContainerRef.current || !mapStartPoint) return;
+    let cancelled = false;
+    const initMap = async () => {
+      const w = window as any;
+      if (!w.L) {
+        if (!document.querySelector('link[data-customer-leaflet]')) {
+          const css = document.createElement('link');
+          css.rel = 'stylesheet';
+          css.href = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.css';
+          css.dataset.customerLeaflet = 'true';
+          document.head.appendChild(css);
+        }
+        await new Promise<void>((resolve, reject) => {
+          const existing = document.querySelector('script[data-customer-leaflet]') as HTMLScriptElement | null;
+          if (existing) {
+            if (w.L) resolve();
+            else existing.addEventListener('load', () => resolve(), {once:true});
+            existing.addEventListener('error', () => reject(), {once:true});
+            return;
+          }
+          const script = document.createElement('script');
+          script.src = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.js';
+          script.dataset.customerLeaflet = 'true';
+          script.onload = () => resolve();
+          script.onerror = () => reject();
+          document.head.appendChild(script);
+        });
+      }
+      if (cancelled || !mapContainerRef.current || !w.L) return;
+      if (leafletMapRef.current) {
+        leafletMapRef.current.remove();
+        leafletMapRef.current = null;
+      }
+      const map = w.L.map(mapContainerRef.current).setView([mapStartPoint.lat, mapStartPoint.lng], 17);
+      w.L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+        attribution: '&copy; OpenStreetMap contributors',
+        maxZoom: 19,
+      }).addTo(map);
+      const marker = w.L.marker([mapStartPoint.lat, mapStartPoint.lng], {draggable:true}).addTo(map);
+      marker.on('dragend', () => {
+        const p = marker.getLatLng();
+        setMapSelectedPoint({lat:p.lat, lng:p.lng});
+      });
+      map.on('click', (e:any) => {
+        marker.setLatLng(e.latlng);
+        setMapSelectedPoint({lat:e.latlng.lat, lng:e.latlng.lng});
+      });
+      leafletMapRef.current = map;
+      leafletMarkerRef.current = marker;
+      setTimeout(() => map.invalidateSize(), 150);
+    };
+    initMap().catch(() => setAddressFormError('Não foi possível carregar o mapa. Verifique sua conexão e tente novamente.'));
+    return () => { cancelled = true; };
+  }, [isMapConfirmOpen, mapStartPoint]);
+
+  useEffect(() => {
+    if (!isMapConfirmOpen && leafletMapRef.current) {
+      leafletMapRef.current.remove();
+      leafletMapRef.current = null;
+      leafletMarkerRef.current = null;
+    }
+  }, [isMapConfirmOpen]);
+
+  const confirmMapAddress = () => {
+    if (!mapSelectedPoint) return;
+    const cleanedAddress: CustomerAddress = {
+      cep: tempAddress.cep.trim(), rua: tempAddress.rua.trim(), numero: tempAddress.numero.trim(),
+      bairro: tempAddress.bairro.trim(), cidade: tempAddress.cidade.trim(),
+      estado: tempAddress.estado.trim().toUpperCase().substring(0,2),
+      complemento: sanitizeComplemento(tempAddress.complemento),
+      referencia: tempAddress.referencia?.trim() || '',
+      latitude: mapSelectedPoint.lat, longitude: mapSelectedPoint.lng,
+    };
+    persistConfirmedAddress(cleanedAddress);
   };
 
   // --------------------------------------------------------------------------
@@ -7361,10 +7483,11 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
               <div className="pt-2 flex flex-col sm:flex-row gap-2">
                 <button
                   type="submit"
+                  disabled={mapLoading}
                   className="flex-1 py-3.5 px-4 rounded-xl bg-orange-600 hover:bg-orange-700 active:bg-orange-800 text-white font-bold text-sm shadow-md transition cursor-pointer flex items-center justify-center gap-2 min-h-[44px]"
                 >
                   <Check className="w-4 h-4" />
-                  <span>Salvar Endereço</span>
+                  <span>{mapLoading ? 'Localizando no mapa...' : 'Continuar para o mapa'}</span>
                 </button>
                 <button
                   type="button"
@@ -7375,6 +7498,27 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* CONFIRMAÇÃO DO PONTO DE ENTREGA NO MAPA */}
+      {isMapConfirmOpen && (
+        <div className="fixed inset-0 z-[75] bg-black/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
+          <div className="bg-white w-full sm:max-w-lg rounded-t-3xl sm:rounded-2xl max-h-[94vh] flex flex-col shadow-2xl">
+            <div className="p-4 border-b flex items-center justify-between">
+              <div>
+                <h3 className="font-bold text-base text-stone-900">Confirme o local no mapa</h3>
+                <p className="text-xs text-stone-500">Arraste o marcador até sua residência.</p>
+              </div>
+              <button type="button" onClick={() => {setIsMapConfirmOpen(false); setIsAddressModalOpen(true);}} className="p-2 rounded-full hover:bg-stone-100"><X className="w-4 h-4"/></button>
+            </div>
+            <div className="p-3 text-xs text-orange-800 bg-orange-50">O número do endereço é usado para o entregador. Para calcular a distância, confirme o ponto exato no mapa.</div>
+            <div ref={mapContainerRef} className="w-full h-[min(55vh,420px)] min-h-[300px] bg-stone-100"/>
+            <div className="p-4 flex gap-2">
+              <button type="button" onClick={() => {setIsMapConfirmOpen(false);setIsAddressModalOpen(true);}} className="flex-1 py-3 rounded-xl bg-stone-100 text-stone-700 font-semibold">Voltar</button>
+              <button type="button" disabled={!mapSelectedPoint} onClick={confirmMapAddress} className="flex-1 py-3 rounded-xl bg-orange-600 text-white font-bold disabled:opacity-50 flex items-center justify-center gap-2"><Check className="w-4 h-4"/>Confirmar local</button>
+            </div>
           </div>
         </div>
       )}
