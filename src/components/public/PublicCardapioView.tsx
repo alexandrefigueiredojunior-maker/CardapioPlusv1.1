@@ -238,6 +238,7 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
   const [isSearchingCep, setIsSearchingCep] = useState(false);
   const [streetSuggestions, setStreetSuggestions] = useState<any[]>([]);
   const [isSearchingStreet, setIsSearchingStreet] = useState(false);
+  const [streetSearchError, setStreetSearchError] = useState<string | null>(null);
   const [selectedStreetCoords, setSelectedStreetCoords] = useState<{lat:number; lng:number} | null>(null);
   const [addressFormError, setAddressFormError] = useState<string | null>(null);
 
@@ -2029,24 +2030,25 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
     setIsAddressModalOpen(true);
   };
 
-  // Autocomplete de ruas usando Photon/OpenStreetMap.
+  // Autocomplete de ruas via proxy do próprio MenuJunior, com timeout e cancelamento.
   useEffect(() => {
     const query = tempAddress.rua.trim();
-    if (query.length < 3 || selectedStreetCoords) { setStreetSuggestions([]); return; }
+    setStreetSearchError(null);
+    if (query.length < 3 || selectedStreetCoords) { setStreetSuggestions([]); setIsSearchingStreet(false); return; }
     const timer = window.setTimeout(async () => {
       setIsSearchingStreet(true);
       try {
         const context = [tempAddress.cidade, tempAddress.estado, 'Brasil'].filter(Boolean).join(', ');
-        const response = await fetch(`https://photon.komoot.io/api/?q=${encodeURIComponent(query + ', ' + context)}&limit=6&lang=pt`);
+        const response = await fetch(`/api/address-search?q=${encodeURIComponent(query + ', ' + context)}`);
         if (!response.ok) throw new Error('Busca falhou');
         const data = await response.json();
         setStreetSuggestions(Array.isArray(data.features) ? data.features : []);
-      } catch { setStreetSuggestions([]); }
+        if (!Array.isArray(data.features) || data.features.length === 0) setStreetSearchError('Nenhuma sugestão encontrada. Tente completar o nome da rua.');
+      } catch { setStreetSuggestions([]); setStreetSearchError('Não foi possível buscar a rua agora. Tente novamente.'); }
       finally { setIsSearchingStreet(false); }
     }, 450);
     return () => window.clearTimeout(timer);
   }, [tempAddress.rua, tempAddress.cidade, tempAddress.estado, selectedStreetCoords]);
-
   const selectStreetSuggestion = (feature: any) => {
     const p = feature?.properties || {};
     const coords = feature?.geometry?.coordinates;
@@ -7349,6 +7351,7 @@ export const PublicCardapioView: React.FC<PublicCardapioViewProps> = ({
                 {streetSuggestions.length>0 && <div className="absolute z-[100] left-0 right-0 mt-1 bg-white border border-stone-200 rounded-xl shadow-lg max-h-56 overflow-y-auto">
                   {streetSuggestions.map((feature,index)=>{const p=feature.properties||{};const title=p.street||p.name||'Local encontrado';const sub=[p.district||p.suburb||p.city,p.city||p.state].filter(Boolean).join(' — ');return <button type="button" key={index} onClick={()=>selectStreetSuggestion(feature)} className="w-full text-left p-3 hover:bg-orange-50 border-b last:border-b-0 border-stone-100 text-xs"><div className="font-semibold text-stone-800">{title}</div><div className="text-stone-500 mt-0.5">{sub}</div></button>;})}
                 </div>}
+                {streetSearchError && <p className="text-[10px] text-red-600 mt-1">{streetSearchError}</p>}
                 {selectedStreetCoords && <p className="text-[10px] text-green-600 mt-1">Localização aproximada encontrada. Ajuste no mapa na próxima etapa.</p>}
                 <p className="text-[10px] text-stone-400 mt-1">Digite 3 letras ou mais e escolha uma sugestão.</p>
               </div>
