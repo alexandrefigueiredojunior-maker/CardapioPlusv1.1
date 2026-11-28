@@ -287,6 +287,14 @@ export const InformacoesLojaTab: React.FC<InformacoesLojaTabProps> = ({
       let latFinal = latitude;
       let lngFinal = longitude;
 
+      if (geocodeInfo.precision === 'manual') {
+        if (latFinal === null || lngFinal === null || !Number.isFinite(latFinal) || !Number.isFinite(lngFinal) || latFinal < -90 || latFinal > 90 || lngFinal < -180 || lngFinal > 180) {
+          setErrorMsg('Informe latitude e longitude válidas para salvar a localização manual.');
+          setIsSaving(false);
+          return;
+        }
+      }
+
       // Se houver endereço preenchido e não temos coordenadas válidas, tenta geocodificar agora
       if (
         (geocodeInfo.precision !== 'manual' && (!latFinal || !lngFinal || endereco !== restaurante.endereco || cep !== restaurante.cep || numero !== restaurante.numero)) &&
@@ -767,6 +775,11 @@ export const InformacoesLojaTab: React.FC<InformacoesLojaTabProps> = ({
                         </a>
                       )}
 
+            {geocodeInfo.precision === 'manual' && (
+              <p className="mt-2 text-[11px] text-amber-700">
+                Para ajustar: abra o Google Maps, clique com o botão direito no ponto correto, copie as coordenadas e cole nos campos acima.
+              </p>
+            )}
             <button
               type="button"
               disabled={isGeocoding || isSearchingCep}
