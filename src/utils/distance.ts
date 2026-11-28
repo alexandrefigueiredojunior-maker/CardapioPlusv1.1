@@ -703,6 +703,46 @@ export async function calculateDeliveryForOrder(
   // Distância formatada em km com 2 casas decimais para exibição
   const distanceKm = Math.round((distanceMeters / 1000) * 100) / 100;
 
+  // Proteção: se restaurante e cliente informaram a mesma cidade/UF, uma geocodificação
+  // a centenas ou milhares de quilômetros é inválida e não pode bloquear o pedido com uma falsa distância.
+  const normalizePlace = (value?: string): string =>
+    String(value || '')
+      .normalize('NFD')
+      .replace(/[\\u0300-\\u036f]/g, '')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, ' ')
+      .trim();
+  const sameCity =
+    Boolean(restaurante.cidade && clienteAddress.cidade) &&
+    normalizePlace(restaurante.cidade) === normalizePlace(clienteAddress.cidade);
+  const sameState =
+    !restaurante.estado ||
+    !clienteAddress.estado ||
+    normalizePlace(restaurante.estado) === normalizePlace(clienteAddress.estado);
+
+  if (sameCity && sameState && distanceMeters > 100000) {
+    console.error('[CALCULO ENTREGA] Coordenada descartada: endereço e restaurante estão na mesma cidade, mas a geocodificação retornou distância incompatível.', {
+      restauranteId: restauranteIdUtilizado,
+      restauranteCoords: restCoords,
+      clienteCoords: clientCoords,
+      distanceMeters,
+      cidade: clienteAddress.cidade,
+      estado: clienteAddress.estado,
+    });
+
+    return {
+      distanceKm: null,
+      distanceMeters: null,
+      taxaEntrega: fallbackTaxa,
+      tempoMinimo: fallbackMinTime,
+      tempoMaximo: fallbackMaxTime,
+      isOutOfRange: false,
+      maxDistanciaKm: 0,
+      matchedFaixa: null,
+      errorMessage: 'Não foi possível confirmar a localização deste endereço no mapa. Confira o CEP, a cidade e o estado e tente novamente.',
+    };
+  }
+
   // 4. IDENTIFICAÇÃO DA FAIXA EM METROS
   // 0 até 1.000m -> faixa 1 km
   // 1.001 até 2.000m -> faixa 2 km
