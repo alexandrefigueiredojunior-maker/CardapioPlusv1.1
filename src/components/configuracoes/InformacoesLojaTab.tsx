@@ -712,6 +712,48 @@ export const InformacoesLojaTab: React.FC<InformacoesLojaTabProps> = ({
                           {geocodeInfo.displayName}
                         </p>
                       )}
+                      <div className="mt-3 grid grid-cols-1 sm:grid-cols-2 gap-2 max-w-xl">
+                        <div>
+                          <label className="block text-[10px] font-semibold mb-1">Latitude (ajuste manual)</label>
+                          <input
+                            type="number"
+                            step="any"
+                            value={latitude ?? ''}
+                            onChange={(e) => {
+                              const value = e.target.value === '' ? null : Number(e.target.value);
+                              setLatitude(value);
+                              setGeocodeInfo({ status: 'warning', precision: 'manual', message: 'Coordenadas ajustadas manualmente. Confira o ponto no mapa antes de salvar.' });
+                            }}
+                            className="w-full px-2 py-1.5 rounded-lg border border-emerald-200 bg-white text-xs font-mono"
+                            placeholder="Latitude"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] font-semibold mb-1">Longitude (ajuste manual)</label>
+                          <input
+                            type="number"
+                            step="any"
+                            value={longitude ?? ''}
+                            onChange={(e) => {
+                              const value = e.target.value === '' ? null : Number(e.target.value);
+                              setLongitude(value);
+                              setGeocodeInfo({ status: 'warning', precision: 'manual', message: 'Coordenadas ajustadas manualmente. Confira o ponto no mapa antes de salvar.' });
+                            }}
+                            className="w-full px-2 py-1.5 rounded-lg border border-emerald-200 bg-white text-xs font-mono"
+                            placeholder="Longitude"
+                          />
+                        </div>
+                      </div>
+                      {latitude !== null && longitude !== null && (
+                        <a
+                          href={`https://www.google.com/maps?q=${latitude},${longitude}`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex mt-2 text-[11px] font-bold text-emerald-700 underline"
+                        >
+                          Conferir / ajustar localização no Google Maps ↗
+                        </a>
+                      )}
                     </>
                   ) : (
                     <p className="text-[11px] text-stone-600">
