@@ -2706,38 +2706,50 @@ export async function fetchPublicMenuBySlug(
         .select('*')
         .eq('restaurante_id', restauranteId)
         .order('distancia_maxima_km', { ascending: true }),
-      supabase
-        .from('configuracoes_empresas')
-        .select('*')
-        .eq('restaurante_id', restauranteId)
-        .maybeSingle(),
+      fetch(`/api/public/modalidades?restauranteId=${encodeURIComponent(restauranteId)}`, {
+        method: 'GET',
+        headers: { Accept: 'application/json' },
+        cache: 'no-store',
+      }).then(async (response) => {
+        const payload = await response.json().catch(() => null);
+        if (!response.ok || payload?.success !== true || !payload?.modalidades) {
+          throw new Error(payload?.error || 'Não foi possível carregar as modalidades públicas.');
+        }
+        return payload.modalidades;
+      }).catch((configError: any) => {
+        console.warn('[PUBLIC CARDAPIO] Falha ao consultar modalidades públicas:', configError);
+        return null;
+      }),
     ]);
 
     if (catRes.error) console.error('[PUBLIC CARDAPIO] erro categorias:', catRes.error);
     if (prodRes.error) console.error('[PUBLIC CARDAPIO] erro produtos:', prodRes.error);
     if (gruposRes.error) console.error('[PUBLIC CARDAPIO] erro grupos adicionais:', gruposRes.error);
 
-    const configData = configRes?.data;
+    const configData = configRes || null;
     const restauranteCompleto: Restaurante = {
       ...restaurante,
+      // A API pública lê apenas esses três indicadores no servidor, pois
+      // configuracoes_empresas não permite SELECT para usuários anônimos via RLS.
+      // A configuração da tabela dedicada tem prioridade sobre campos legados do restaurante.
       aceita_delivery:
-        typeof restaurante.aceita_delivery === 'boolean'
-          ? restaurante.aceita_delivery
-          : typeof configData?.aceita_delivery === 'boolean'
+        typeof configData?.aceita_delivery === 'boolean'
           ? configData.aceita_delivery
+          : typeof restaurante.aceita_delivery === 'boolean'
+          ? restaurante.aceita_delivery
           : true,
       aceita_retirada:
-        typeof restaurante.aceita_retirada === 'boolean'
-          ? restaurante.aceita_retirada
-          : typeof configData?.aceita_retirada === 'boolean'
+        typeof configData?.aceita_retirada === 'boolean'
           ? configData.aceita_retirada
-          : true,
+          : typeof restaurante.aceita_retirada === 'boolean'
+          ? restaurante.aceita_retirada
+          : false,
       aceita_mesa:
-        typeof restaurante.aceita_mesa === 'boolean'
-          ? restaurante.aceita_mesa
-          : typeof configData?.aceita_mesa === 'boolean'
+        typeof configData?.aceita_mesa === 'boolean'
           ? configData.aceita_mesa
-          : true,
+          : typeof restaurante.aceita_mesa === 'boolean'
+          ? restaurante.aceita_mesa
+          : false,
       fidelidade_ativa: Boolean(restaurante.fidelidade_ativa),
       pontos_por_real: restaurante.pontos_por_real != null ? Number(restaurante.pontos_por_real) : 1,
       pontos_boas_vindas: restaurante.pontos_boas_vindas != null ? Number(restaurante.pontos_boas_vindas) : 0,
