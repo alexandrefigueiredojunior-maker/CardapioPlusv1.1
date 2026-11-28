@@ -195,6 +195,24 @@ function getBackendSupabase(authHeader?: string) {
 }
 
 // Health check endpoint
+app.get('/api/address-search', async (req, res) => {
+  const q = String(req.query.q || '').trim();
+  if (q.length < 3) return res.status(400).json({ features: [], error: 'Digite pelo menos 3 letras.' });
+  if (q.length > 180) return res.status(400).json({ features: [], error: 'Busca muito longa.' });
+  try {
+    const upstream = await fetch(`https://photon.komoot.io/api/?q=${encodeURIComponent(q)}&limit=6&lang=pt`, {
+      headers: { 'Accept': 'application/json', 'User-Agent': 'MenuJunior/1.0 (address autocomplete)' },
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!upstream.ok) return res.status(502).json({ features: [], error: 'Serviço de endereços indisponível.' });
+    const data = await upstream.json();
+    return res.json({ features: Array.isArray(data.features) ? data.features : [] });
+  } catch (err: any) {
+    console.error('[API /address-search]', err?.message || err);
+    return res.status(504).json({ features: [], error: 'Tempo limite na busca de endereço.' });
+  }
+});
+
 app.get('/api/health', (req, res) => {
   res.setHeader('Content-Type', 'application/json');
   res.json({ status: 'ok', timestamp: new Date().toISOString() });
