@@ -199,7 +199,7 @@ export async function geocodeAddressDetailed(
   const estadoNorm = (address.estado || '').trim();
 
   // Chave de cache
-  const cacheKey = `geo_${ruaNorm}_${numNorm}_${bairroNorm}_${cidadeNorm}_${estadoNorm}_${cleanCep}`.toLowerCase();
+  const cacheKey = `geo_v2_${ruaNorm}_${numNorm}_${bairroNorm}_${cidadeNorm}_${estadoNorm}_${cleanCep}`.toLowerCase();
 
   if (geoCache.has(cacheKey)) {
     const cached = geoCache.get(cacheKey)!;
@@ -231,7 +231,7 @@ export async function geocodeAddressDetailed(
   } catch {}
 
   // Helper para consultar o Nominatim
-  const queryNominatim = async (query: string): Promise<{ lat: number; lng: number; displayName: string; type?: string; class?: string } | null> => {
+  const queryNominatim = async (query: string): Promise<{ lat: number; lng: number; displayName: string; type?: string; class?: string; address?: Record<string, string> } | null> => {
     try {
       const resp = await fetch(
         `https://nominatim.openstreetmap.org/search?format=json&countrycodes=br&limit=1&q=${encodeURIComponent(query)}`,
@@ -254,6 +254,7 @@ export async function geocodeAddressDetailed(
               displayName: item.display_name || query,
               type: item.type,
               class: item.class,
+              address: item.address || {},
             };
           }
         }
@@ -278,7 +279,20 @@ export async function geocodeAddressDetailed(
     for (const q of queries) {
       const match = await queryNominatim(q);
       if (match) {
-        const precision = hasNum && q.includes(numNorm) ? 'exact' : 'street';
+        const returnedAddress = match.address || {};
+        const returnedCity = (returnedAddress.city || returnedAddress.town || returnedAddress.village || returnedAddress.municipality || returnedAddress.county || '').toLowerCase();
+        const returnedState = (returnedAddress.state || '').toLowerCase();
+        const requestedCity = cidadeNorm.toLowerCase();
+        const requestedState = estadoNorm.toLowerCase();
+
+        // Rejeita resultados de outra cidade/UF e evita classificar número como exato
+        // apenas porque ele foi incluído na consulta.
+        if (returnedCity && !returnedCity.includes(requestedCity) && !requestedCity.includes(returnedCity)) continue;
+        if (returnedState && requestedState && !returnedState.includes(requestedState)) continue;
+
+        const returnedNumber = (returnedAddress.house_number || '').trim();
+        const numberMatched = !!hasNum && returnedNumber === numNorm;
+        const precision = numberMatched ? 'exact' : 'street';
         const resObj = {
           lat: match.lat,
           lng: match.lng,
