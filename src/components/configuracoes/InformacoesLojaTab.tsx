@@ -107,10 +107,6 @@ const LocationMapPicker: React.FC<{
         marker.setLatLng(event.latlng);
         update(event.latlng);
       });
-      // Atualiza coordenadas para a posição inicial do marcador aproximado, sem tratá-la como confirmação.
-      if (latitude == null || longitude == null) {
-        onSelectRef.current(start[0], start[1]);
-      }
       setTimeout(() => map.invalidateSize(), 150);
     };
     loadLeaflet().catch((error) => console.error('[LocationMapPicker] Erro ao carregar mapa:', error));
@@ -122,6 +118,13 @@ const LocationMapPicker: React.FC<{
         markerInstance.current = null;
       }
     };
+  // Mantém o marcador sincronizado quando as coordenadas vêm de uma busca ou de dados salvos.
+  useEffect(() => {
+    if (markerInstance.current && latitude != null && longitude != null) {
+      markerInstance.current.setLatLng([latitude, longitude]);
+    }
+  }, [latitude, longitude]);
+
   // Remonta quando o endereço muda; mudanças nas coordenadas durante arraste não recriam o mapa.
   }, [addressQuery]);
 
