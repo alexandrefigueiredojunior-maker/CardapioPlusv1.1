@@ -2515,6 +2515,100 @@ app.put('/api/admin/avaliacoes-config', async (req, res) => {
 
 // ==============================================================================
 /* Consulta o status da conexão sem expor token, webhook ou dados sensíveis. */
+// Saipos Sandbox: valida credenciais e reutiliza token em memória para evitar excesso de autenticações.
+const saiposSandboxTokenCache: { token: string; expiresAt: number; idPartner: string } | null = null;
+let saiposSandboxTokenState: { token: string; expiresAt: number; idPartner: string } | null = null;
+
+function getJwtExpirationMs(token: string): number | null {
+  try {
+    const payloadPart = token.split('.')[1];
+    if (!payloadPart) return null;
+    const payload = JSON.parse(Buffer.from(payloadPart, 'base64url').toString('utf8'));
+    return typeof payload.exp === 'number' ? payload.exp * 1000 : null;
+  } catch {
+    return null;
+  }
+}
+
+app.post('/api/integracoes/saipos/sandbox/auth-test', async (req, res) => {
+  res.setHeader('Content-Type', 'application/json');
+  res.setHeader('Cache-Control', 'no-store');
+
+  try {
+    const restauranteId = String(req.body?.restauranteId || req.body?.restaurante_id || '').trim();
+    if (!restauranteId) {
+      return res.status(400).json({ success: false, error: 'Restaurante não informado.' });
+    }
+
+    const auth = await authorizeRestaurantAdmin(req, restauranteId, false);
+    if (!auth.ok) {
+      return res.status(auth.status || 403).json({ success: false, error: auth.error || 'Acesso negado.' });
+    }
+
+    const idPartner = (process.env.SAIPOS_SANDBOX_ID_PARTNER || '').trim();
+    const secret = (process.env.SAIPOS_SANDBOX_SECRET || '').trim();
+    if (!idPartner || !secret) {
+      return res.status(503).json({
+        success: false,
+        error: 'Credenciais da sandbox Saipos não configuradas no servidor.',
+      });
+    }
+
+    const now = Date.now();
+    if (saiposSandboxTokenState &&
+        saiposSandboxTokenState.idPartner === idPartner &&
+        saiposSandboxTokenState.expiresAt > now + 5 * 60 * 1000) {
+      return res.status(200).json({
+        success: true,
+        authenticated: true,
+        reusedToken: true,
+        expiresAt: new Date(saiposSandboxTokenState.expiresAt).toISOString(),
+        message: 'Autenticação Saipos sandbox válida. Token reutilizado.',
+      });
+    }
+
+    const response = await fetch('https://order-api.saipos.com/auth', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({ idPartner, secret }),
+      signal: AbortSignal.timeout(15000),
+    });
+    const payload: any = await response.json().catch(() => ({}));
+
+    if (!response.ok || typeof payload?.token !== 'string' || !payload.token) {
+      console.warn('[Saipos Sandbox Auth] Falha de autenticação HTTP:', response.status);
+      return res.status(502).json({
+        success: false,
+        authenticated: false,
+        error: 'A Saipos recusou a autenticação sandbox. Verifique IdPartner e Secret cadastrados no servidor.',
+        upstreamStatus: response.status,
+      });
+    }
+
+    const jwtExpiration = getJwtExpirationMs(payload.token);
+    // Caso o JWT não exponha exp, usa validade conservadora de 1 hora.
+    const expiresAt = jwtExpiration && jwtExpiration > now ? jwtExpiration : now + 60 * 60 * 1000;
+    saiposSandboxTokenState = { token: payload.token, expiresAt, idPartner };
+
+    return res.status(200).json({
+      success: true,
+      authenticated: true,
+      reusedToken: false,
+      expiresAt: new Date(expiresAt).toISOString(),
+      message: 'Autenticação Saipos sandbox realizada com sucesso. Token mantido somente no backend.',
+    });
+  } catch (err: any) {
+    console.error('[Saipos Sandbox Auth] Erro:', err?.name || 'Error');
+    return res.status(502).json({
+      success: false,
+      authenticated: false,
+      error: err?.name === 'TimeoutError'
+        ? 'Tempo limite ao comunicar com a Saipos.'
+        : 'Falha ao comunicar com a autenticação Saipos.',
+    });
+  }
+});
+
 app.post('/api/integracoes/deliveryplus/status', async (req, res) => {
   res.setHeader('Content-Type', 'application/json');
   res.setHeader('Cache-Control', 'no-store');
