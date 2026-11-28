@@ -506,6 +506,7 @@ export interface DeliveryCalculationResult {
   isOutOfRange: boolean;
   maxDistanciaKm: number;
   matchedFaixa: FaixaEntrega | null;
+  isApproximateLocation?: boolean;
   errorMessage?: string;
 }
 
@@ -536,7 +537,8 @@ export async function calculateDeliveryForOrder(
     cep?: string;
   },
   clienteAddress: AddressForGeocoding | null,
-  faixas: FaixaEntrega[]
+  faixas: FaixaEntrega[],
+  options?: { allowStreetFallback?: boolean }
 ): Promise<DeliveryCalculationResult> {
   const fallbackTaxa = Number(restaurante.taxa_entrega_padrao || 0);
   const fallbackMinTime = restaurante.tempo_estimado_min_minutos || 30;
@@ -612,7 +614,50 @@ export async function calculateDeliveryForOrder(
 
   // 2. DESTINO: Coordenadas do endereço de entrega informado pelo cliente
   const clientDetailed = await geocodeAddressDetailed(clienteAddress);
-  const clientCoords = clientDetailed ? { lat: clientDetailed.lat, lng: clientDetailed.lng } : null;
+  let clientCoords: { lat: number; lng: number } | null =
+    clientDetailed &&
+    clientDetailed.precision !== 'failed' &&
+    Number.isFinite(clientDetailed.lat) &&
+    Number.isFinite(clientDetailed.lng) &&
+    (clientDetailed.lat !== 0 || clientDetailed.lng !== 0)
+      ? { lat: clientDetailed.lat, lng: clientDetailed.lng }
+      : null;
+  let isApproximateLocation = false;
+
+  if (!clientCoords && options?.allowStreetFallback) {
+    const ruaNorm = (clienteAddress.rua || clienteAddress.endereco || '').trim();
+    const bairroNorm = (clienteAddress.bairro || '').trim();
+    const cidadeNorm = (clienteAddress.cidade || '').trim();
+    const estadoNorm = (clienteAddress.estado || '').trim();
+    const fallbackQueries = [
+      ruaNorm && cidadeNorm ? [ruaNorm, cidadeNorm, estadoNorm, 'Brasil'].filter(Boolean).join(', ') : '',
+      bairroNorm && cidadeNorm ? [bairroNorm, cidadeNorm, estadoNorm, 'Brasil'].filter(Boolean).join(', ') : '',
+    ].filter((q) => q.length >= 3);
+
+    for (const q of fallbackQueries) {
+      try {
+        const resp = await fetch(`/api/address-search?q=${encodeURIComponent(q)}`);
+        if (!resp.ok) continue;
+        const data = await resp.json().catch(() => null);
+        const features = Array.isArray(data?.features) ? data.features : [];
+        const match = features.find((f: any) => {
+          const c = f?.geometry?.coordinates;
+          if (!Array.isArray(c) || c.length < 2) return false;
+          const lat = Number(c[1]);
+          const lng = Number(c[0]);
+          return Number.isFinite(lat) && Number.isFinite(lng) && (lat !== 0 || lng !== 0);
+        });
+        if (match) {
+          const c = match.geometry.coordinates;
+          clientCoords = { lat: Number(c[1]), lng: Number(c[0]) };
+          isApproximateLocation = true;
+          break;
+        }
+      } catch {
+        // Tenta próximo fallback
+      }
+    }
+  }
 
   if (!clientCoords) {
     console.warn('[CALCULO ENTREGA] Endereço do cliente não localizado:', clienteAddress);
@@ -625,7 +670,9 @@ export async function calculateDeliveryForOrder(
       isOutOfRange: false,
       maxDistanciaKm: 0,
       matchedFaixa: null,
-      errorMessage: 'Não foi possível localizar o endereço de entrega informado no mapa. Verifique o CEP, rua, número e bairro digitados.',
+      errorMessage:
+        clientDetailed?.errorMessage ||
+        'Não foi possível localizar o endereço de entrega informado no mapa. Verifique o CEP, rua, número e bairro digitados.',
     };
   }
 
@@ -708,6 +755,7 @@ export async function calculateDeliveryForOrder(
     isOutOfRange: match.isOutOfRange,
     maxDistanciaKm: match.maxDistanciaKm,
     matchedFaixa: match.matchedFaixa,
+    isApproximateLocation,
     errorMessage: match.isOutOfRange
       ? `Seu endereço está a ${distanceKm} km (${distanceMeters.toLocaleString('pt-BR')} metros). A distância máxima atendida por este restaurante para entrega é de ${match.maxDistanciaKm} km.`
       : undefined,

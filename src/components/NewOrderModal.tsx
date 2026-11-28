@@ -159,6 +159,8 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
 
   // Ref para controle de requisições de consulta de telefone (cancelar requisição antiga)
   const phoneLookupAbortRef = useRef<number>(0);
+  // Ref para identificar se o endereço atual foi carregado automaticamente do cadastro de um cliente
+  const lastAutoLoadedCustomerIdRef = useRef<string | null>(null);
   // Ref para debounce do cálculo de frete
   const deliveryCalcAbortRef = useRef<number>(0);
 
@@ -191,6 +193,18 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
       loadMenuData();
     }
   }, [isOpen, targetRestauranteId, loadMenuData]);
+
+  useEffect(() => {
+    if (!isOpen || !restaurante) return;
+    setAddressData((prev) => {
+      if (prev.cidade && prev.estado) return prev;
+      return {
+        ...prev,
+        cidade: prev.cidade || restaurante.cidade || '',
+        estado: prev.estado || restaurante.estado || 'MG',
+      };
+    });
+  }, [isOpen, restaurante]);
 
   // Grupos de adicionais aplicáveis a um produto específico
   const getProductApplicableGrupos = useCallback(
@@ -230,7 +244,22 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
         return;
       }
 
+      if (!restaurante?.usar_taxa_distancia) {
+        setCalculatedDeliveryFee(Number(restaurante?.taxa_entrega_padrao ?? 0));
+        setDistanceKm(null);
+        setDeliveryFeeWarning(null);
+        return;
+      }
+
+      const hasValidSavedCoords =
+        typeof targetAddr.latitude === 'number' &&
+        typeof targetAddr.longitude === 'number' &&
+        Number.isFinite(targetAddr.latitude) &&
+        Number.isFinite(targetAddr.longitude) &&
+        (targetAddr.latitude !== 0 || targetAddr.longitude !== 0);
+
       const hasMinAddress =
+        hasValidSavedCoords ||
         (targetAddr.rua && targetAddr.rua.trim().length > 0) ||
         (targetAddr.bairro && targetAddr.bairro.trim().length > 0) ||
         (targetAddr.cep && targetAddr.cep.replace(/\D/g, '').length === 8);
@@ -263,7 +292,8 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
         const result = await calculateDeliveryForOrder(
           restParam,
           targetAddr,
-          faixasEntrega
+          faixasEntrega,
+          { allowStreetFallback: true }
         );
 
         if (calcId !== deliveryCalcAbortRef.current) return;
@@ -276,7 +306,11 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
           setCalculatedDeliveryFee(result.taxaEntrega || Number(restaurante?.taxa_entrega_padrao ?? 5.0));
         } else {
           setCalculatedDeliveryFee(result.taxaEntrega);
-          setDeliveryFeeWarning(null);
+          setDeliveryFeeWarning(
+            result.isApproximateLocation
+              ? 'Distância aproximada pelo logradouro (cliente sem ponto exato salvo no mapa).'
+              : null
+          );
         }
       } catch (calcErr) {
         console.warn('Erro ao calcular taxa de entrega no modal manual:', calcErr);
@@ -292,16 +326,46 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
     [deliveryType, restaurante, targetRestauranteId, faixasEntrega]
   );
 
-  // Recalcular quando mudar tipo de atendimento
+  // Recalcular quando mudar tipo de atendimento ou campos de localização (com debounce para digitação)
   useEffect(() => {
-    if (deliveryType === 'delivery') {
-      recalculateDeliveryFee(addressData);
-    } else {
+    if (!isOpen) return;
+
+    if (deliveryType !== 'delivery') {
       setCalculatedDeliveryFee(0);
       setDistanceKm(null);
       setDeliveryFeeWarning(null);
+      return;
     }
-  }, [deliveryType, recalculateDeliveryFee, addressData]);
+
+    const hasSavedCoords =
+      typeof addressData.latitude === 'number' &&
+      typeof addressData.longitude === 'number' &&
+      Number.isFinite(addressData.latitude) &&
+      Number.isFinite(addressData.longitude) &&
+      (addressData.latitude !== 0 || addressData.longitude !== 0);
+
+    const delayMs = hasSavedCoords || !restaurante?.usar_taxa_distancia ? 0 : 350;
+    const timer = window.setTimeout(() => {
+      recalculateDeliveryFee(addressData);
+    }, delayMs);
+
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [
+    isOpen,
+    deliveryType,
+    recalculateDeliveryFee,
+    restaurante?.usar_taxa_distancia,
+    addressData.cep,
+    addressData.rua,
+    addressData.numero,
+    addressData.bairro,
+    addressData.cidade,
+    addressData.estado,
+    addressData.latitude,
+    addressData.longitude,
+  ]);
 
   // Consulta automática de CEP via ViaCEP
   const handleCepLookup = async (rawCep: string) => {
@@ -311,6 +375,8 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
     const newAddr: CustomerAddress = {
       ...addressData,
       cep: formatted,
+      latitude: undefined,
+      longitude: undefined,
     };
     setAddressData(newAddr);
     setCepError(null);
@@ -328,12 +394,12 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
             estado: viacep.uf || newAddr.estado || restaurante?.estado || 'MG',
             // Preserva o complemento residencial digitado pelo atendente (Apto, Bloco, etc.)
             complemento: sanitizeComplemento(newAddr.complemento),
+            latitude: undefined,
+            longitude: undefined,
           };
           setAddressData(updated);
-          recalculateDeliveryFee(updated);
         } else {
           setCepError('CEP não encontrado. Preencha o endereço manualmente.');
-          recalculateDeliveryFee(newAddr);
         }
       } catch (cepErr) {
         console.warn('Aviso ao consultar CEP:', cepErr);
@@ -394,28 +460,55 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
             setFoundCustomerName(null);
           }
 
-          // Preenche endereço estruturado do cliente se existir
+          // Preenche endereço estruturado do cliente se existir (preservando latitude/longitude salvas do mapa)
           const rawProfileAddr = existing.endereco_entrega || existing.enderecoEntrega;
           const parsed = parseCustomerAddress(rawProfileAddr);
+          const canReplaceAddress =
+            !addressData.rua ||
+            !addressData.bairro ||
+            (lastAutoLoadedCustomerIdRef.current !== null && lastAutoLoadedCustomerIdRef.current !== existing.id);
 
-          if (parsed && (!addressData.rua || !addressData.bairro)) {
+          if (parsed && canReplaceAddress) {
+            lastAutoLoadedCustomerIdRef.current = existing.id;
             const loadedAddr: CustomerAddress = {
-              cep: parsed.cep || addressData.cep,
-              rua: parsed.rua || addressData.rua,
-              numero: parsed.numero || addressData.numero,
-              bairro: parsed.bairro || addressData.bairro,
-              cidade: parsed.cidade || addressData.cidade || restaurante?.cidade || '',
-              estado: parsed.estado || addressData.estado || restaurante?.estado || 'MG',
-              complemento: sanitizeComplemento(parsed.complemento || addressData.complemento || ''),
-              referencia: parsed.referencia || addressData.referencia || '',
+              cep: parsed.cep || '',
+              rua: parsed.rua || '',
+              numero: parsed.numero || '',
+              bairro: parsed.bairro || '',
+              cidade: parsed.cidade || restaurante?.cidade || '',
+              estado: parsed.estado || restaurante?.estado || 'MG',
+              complemento: sanitizeComplemento(parsed.complemento || ''),
+              referencia: parsed.referencia || '',
+              latitude:
+                typeof parsed.latitude === 'number' && Number.isFinite(parsed.latitude) && parsed.latitude !== 0
+                  ? parsed.latitude
+                  : undefined,
+              longitude:
+                typeof parsed.longitude === 'number' && Number.isFinite(parsed.longitude) && parsed.longitude !== 0
+                  ? parsed.longitude
+                  : undefined,
             };
             setAddressData(loadedAddr);
-            recalculateDeliveryFee(loadedAddr);
           }
         } else {
           setCustomerStatus('new');
           setFoundCustomerName(null);
           setFoundCustomerId(null);
+          if (lastAutoLoadedCustomerIdRef.current !== null) {
+            lastAutoLoadedCustomerIdRef.current = null;
+            setAddressData({
+              cep: '',
+              rua: '',
+              numero: '',
+              bairro: '',
+              cidade: restaurante?.cidade || '',
+              estado: restaurante?.estado || 'MG',
+              complemento: '',
+              referencia: '',
+              latitude: undefined,
+              longitude: undefined,
+            });
+          }
         }
       } catch (err) {
         console.warn('Aviso ao consultar cliente por telefone:', err);
@@ -428,7 +521,7 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
         }
       }
     },
-    [targetRestauranteId, error, addressData, restaurante, recalculateDeliveryFee]
+    [targetRestauranteId, error, addressData.rua, addressData.bairro, restaurante]
   );
 
   // Abertura do Modal de Adicionais para um produto
@@ -787,6 +880,7 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
       setCustomerStatus('idle');
       setFoundCustomerName(null);
       setFoundCustomerId(null);
+      lastAutoLoadedCustomerIdRef.current = null;
       setOrderItemsList([]);
       setAddressData({
         cep: '',
@@ -797,7 +891,11 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
         estado: restaurante?.estado || 'MG',
         complemento: '',
         referencia: '',
+        latitude: undefined,
+        longitude: undefined,
       });
+      setDistanceKm(null);
+      setDeliveryFeeWarning(null);
       setNotes('');
       setCustomFeeOverride('');
       onClose();
@@ -1030,9 +1128,12 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
                       required
                       value={addressData.bairro || ''}
                       onChange={(e) => {
-                        const updated = { ...addressData, bairro: e.target.value };
-                        setAddressData(updated);
-                        recalculateDeliveryFee(updated);
+                        setAddressData((prev) => ({
+                          ...prev,
+                          bairro: e.target.value,
+                          latitude: undefined,
+                          longitude: undefined,
+                        }));
                       }}
                       placeholder="Ex: Centro, Jardim das Flores..."
                       className="w-full px-3 py-1.5 text-xs rounded-xl border border-stone-200 bg-white text-stone-900 focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500"
@@ -1051,9 +1152,12 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
                       required
                       value={addressData.rua || ''}
                       onChange={(e) => {
-                        const updated = { ...addressData, rua: e.target.value };
-                        setAddressData(updated);
-                        recalculateDeliveryFee(updated);
+                        setAddressData((prev) => ({
+                          ...prev,
+                          rua: e.target.value,
+                          latitude: undefined,
+                          longitude: undefined,
+                        }));
                       }}
                       placeholder="Ex: Rua das Palmeiras"
                       className="w-full px-3 py-1.5 text-xs rounded-xl border border-stone-200 bg-white text-stone-900 focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500"
@@ -1068,9 +1172,12 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
                       required
                       value={addressData.numero || ''}
                       onChange={(e) => {
-                        const updated = { ...addressData, numero: e.target.value };
-                        setAddressData(updated);
-                        recalculateDeliveryFee(updated);
+                        setAddressData((prev) => ({
+                          ...prev,
+                          numero: e.target.value,
+                          latitude: undefined,
+                          longitude: undefined,
+                        }));
                       }}
                       placeholder="Ex: 120"
                       className="w-full px-3 py-1.5 text-xs rounded-xl border border-stone-200 bg-white text-stone-900 focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500"
@@ -1108,21 +1215,46 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
                       className="w-full px-3 py-1.5 text-xs rounded-xl border border-stone-200 bg-white text-stone-900 focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500"
                     />
                   </div>
-                  <div>
-                    <label className="block text-[11px] font-bold text-stone-600 mb-1">
-                      Cidade / UF
-                    </label>
-                    <input
-                      type="text"
-                      value={`${addressData.cidade || restaurante?.cidade || ''}${
-                        addressData.estado ? ` - ${addressData.estado}` : ''
-                      }`}
-                      onChange={(e) =>
-                        setAddressData((prev) => ({ ...prev, cidade: e.target.value }))
-                      }
-                      placeholder="Cidade"
-                      className="w-full px-3 py-1.5 text-xs rounded-xl border border-stone-200 bg-stone-100 text-stone-700 focus:outline-none"
-                    />
+                  <div className="grid grid-cols-4 gap-1.5">
+                    <div className="col-span-3">
+                      <label className="block text-[11px] font-bold text-stone-600 mb-1">
+                        Cidade
+                      </label>
+                      <input
+                        type="text"
+                        value={addressData.cidade || ''}
+                        onChange={(e) =>
+                          setAddressData((prev) => ({
+                            ...prev,
+                            cidade: e.target.value,
+                            latitude: undefined,
+                            longitude: undefined,
+                          }))
+                        }
+                        placeholder="Cidade"
+                        className="w-full px-3 py-1.5 text-xs rounded-xl border border-stone-200 bg-white text-stone-900 focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-bold text-stone-600 mb-1">
+                        UF
+                      </label>
+                      <input
+                        type="text"
+                        maxLength={2}
+                        value={addressData.estado || ''}
+                        onChange={(e) =>
+                          setAddressData((prev) => ({
+                            ...prev,
+                            estado: e.target.value.toUpperCase(),
+                            latitude: undefined,
+                            longitude: undefined,
+                          }))
+                        }
+                        placeholder="MG"
+                        className="w-full px-2 py-1.5 text-xs rounded-xl border border-stone-200 bg-white text-stone-900 uppercase text-center font-bold focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500"
+                      />
+                    </div>
                   </div>
                 </div>
 
