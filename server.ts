@@ -2710,18 +2710,25 @@ app.post('/api/integracoes/saipos/sandbox/send-order-test', async (req, res) => 
       if (controlErr) throw controlErr;
     }
 
-    let token = saiposSandboxTokenState?.token;
-    if (!token || saiposSandboxTokenState?.idPartner !== idPartner || saiposSandboxTokenState.expiresAt <= Date.now() + 60000) {
+    // Em Vercel, uma chamada pode cair em outra instância sem o token em memória.
+    // Para envio de pedido, sempre autentica novamente e, se houver 401, renova e tenta uma única vez.
+    const authenticateSaipos = async (): Promise<string> => {
       const authResponse = await fetch('https://order-api.saipos.com/auth', {
-        method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-        body: JSON.stringify({ idPartner, secret }), signal: AbortSignal.timeout(15000),
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ idPartner, secret }),
+        signal: AbortSignal.timeout(15000),
       });
       const authPayload: any = await authResponse.json().catch(() => ({}));
-      if (!authResponse.ok || !authPayload?.token) throw new Error('Falha na autenticação Saipos Sandbox.');
+      if (!authResponse.ok || typeof authPayload?.token !== 'string' || !authPayload.token) {
+        console.error('[Saipos Sandbox] Auth falhou. HTTP:', authResponse.status);
+        throw new Error('Falha na autenticação Saipos Sandbox.');
+      }
       const expiration = getJwtExpirationMs(authPayload.token) || Date.now() + 3600000;
       saiposSandboxTokenState = { token: authPayload.token, expiresAt: expiration, idPartner };
-      token = authPayload.token;
-    }
+      return authPayload.token;
+    };
+    let token = await authenticateSaipos();
 
     const payload = {
       order_id: String(order.id).slice(0, 40),
@@ -2760,10 +2767,19 @@ app.post('/api/integracoes/saipos/sandbox/send-order-test', async (req, res) => 
       })),
       payment_types: [{ code: paymentCode, amount: Number(order.valor_total || 0), change_for: 0, type: order.status_pagamento === 'pago' ? 'ONLINE' : 'OFFLINE' }],
     };
-    const saiposResponse = await fetch('https://order-api.saipos.com/order', {
-      method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', Accept: 'application/json' },
-      body: JSON.stringify(payload), signal: AbortSignal.timeout(20000),
+    const sendSaiposOrder = (accessToken: string) => fetch('https://order-api.saipos.com/order', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(20000),
     });
+    let saiposResponse = await sendSaiposOrder(token);
+    // Token pode ser invalidado pela Saipos antes do exp indicado no JWT.
+    if (saiposResponse.status === 401) {
+      console.warn('[Saipos Sandbox] Pedido recebeu 401; renovando token e repetindo uma vez.');
+      token = await authenticateSaipos();
+      saiposResponse = await sendSaiposOrder(token);
+    }
     const responseBody: any = await saiposResponse.json().catch(async () => ({ raw: await saiposResponse.text().catch(() => '') }));
     const success = saiposResponse.ok;
     await db.from('saipos_sandbox_test_orders').update({
