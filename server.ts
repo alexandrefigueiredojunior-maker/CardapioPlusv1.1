@@ -2572,22 +2572,53 @@ app.post('/api/integracoes/saipos/sandbox/auth-test', async (req, res) => {
       body: JSON.stringify({ idPartner, secret }),
       signal: AbortSignal.timeout(15000),
     });
-    const payload: any = await response.json().catch(() => ({}));
+    const responseContentType = response.headers.get('content-type') || '';
+    const rawAuthBody = await response.text().catch(() => '');
+    let payload: any = {};
+    try { payload = rawAuthBody ? JSON.parse(rawAuthBody) : {}; } catch {}
 
-    if (!response.ok || typeof payload?.token !== 'string' || !payload.token) {
-      console.warn('[Saipos Sandbox Auth] Falha de autenticação HTTP:', response.status);
+    // Diagnóstico seguro: nunca retorna/loga segredo ou token, somente formato e metadados.
+    const tokenCandidate = typeof payload?.token === 'string' ? payload.token
+      : typeof payload?.access_token === 'string' ? payload.access_token
+      : typeof payload?.data?.token === 'string' ? payload.data.token
+      : '';
+    const tokenClaims: any = tokenCandidate ? (() => {
+      try { return JSON.parse(Buffer.from(tokenCandidate.split('.')[1] || '', 'base64url').toString('utf8')); } catch { return {}; }
+    })() : {};
+    const authDiagnostics = {
+      httpStatus: response.status,
+      contentType: responseContentType,
+      responseIsJson: Boolean(payload && typeof payload === 'object' && !Array.isArray(payload)),
+      responseKeys: payload && typeof payload === 'object' ? Object.keys(payload).slice(0, 20) : [],
+      tokenFieldDetected: typeof payload?.token === 'string' ? 'token'
+        : typeof payload?.access_token === 'string' ? 'access_token'
+        : typeof payload?.data?.token === 'string' ? 'data.token' : null,
+      tokenLength: tokenCandidate.length || null,
+      tokenHasThreeParts: tokenCandidate ? tokenCandidate.split('.').length === 3 : false,
+      jwtIssuer: typeof tokenClaims?.iss === 'string' ? tokenClaims.iss : null,
+      jwtAudience: tokenClaims?.aud ?? null,
+      jwtSubjectPresent: Boolean(tokenClaims?.sub),
+      jwtExpiration: typeof tokenClaims?.exp === 'number' ? new Date(tokenClaims.exp * 1000).toISOString() : null,
+      jwtPartnerClaimPresent: Boolean(tokenClaims?.idPartner || tokenClaims?.partner || tokenClaims?.partnerId),
+      errorFields: ['error','message','errorMessage','error_description','detail'].filter((key) => typeof payload?.[key] === 'string').map((key) => key),
+      rawBodyLength: rawAuthBody.length,
+    };
+
+    console.info('[Saipos Sandbox Auth Diagnostic]', JSON.stringify(authDiagnostics));
+
+    if (!response.ok || !tokenCandidate) {
       return res.status(502).json({
         success: false,
         authenticated: false,
-        error: 'A Saipos recusou a autenticação sandbox. Verifique IdPartner e Secret cadastrados no servidor.',
-        upstreamStatus: response.status,
+        error: 'A autenticação Saipos não retornou um token reconhecido.',
+        diagnostics: authDiagnostics,
       });
     }
 
-    const jwtExpiration = getJwtExpirationMs(payload.token);
+    const jwtExpiration = getJwtExpirationMs(tokenCandidate);
     // Caso o JWT não exponha exp, usa validade conservadora de 1 hora.
     const expiresAt = jwtExpiration && jwtExpiration > now ? jwtExpiration : now + 60 * 60 * 1000;
-    saiposSandboxTokenState = { token: payload.token, expiresAt, idPartner };
+    saiposSandboxTokenState = { token: tokenCandidate, expiresAt, idPartner };
 
     return res.status(200).json({
       success: true,
@@ -2595,6 +2626,7 @@ app.post('/api/integracoes/saipos/sandbox/auth-test', async (req, res) => {
       reusedToken: false,
       expiresAt: new Date(expiresAt).toISOString(),
       message: 'Autenticação Saipos sandbox realizada com sucesso. Token mantido somente no backend.',
+      diagnostics: authDiagnostics,
     });
   } catch (err: any) {
     console.error('[Saipos Sandbox Auth] Erro:', err?.name || 'Error');
