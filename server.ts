@@ -2814,12 +2814,24 @@ app.post('/api/integracoes/saipos/sandbox/send-order-test', async (req, res) => 
       })),
       payment_types: [{ code: paymentCode, amount: Number(order.valor_total || 0), change_for: 0 }],
     };
-    const getTokenMetadata = (accessToken: string) => ({
-      tokenLength: accessToken.length,
-      tokenHasThreeParts: accessToken.split('.').length === 3,
-      authorizationScheme: 'Bearer',
-      authorizationHeaderLength: `Bearer ${accessToken}`.length,
-    });
+    const getTokenMetadata = (accessToken: string) => {
+      let claims: any = {};
+      try {
+        claims = JSON.parse(Buffer.from(accessToken.split('.')[1] || '', 'base64url').toString('utf8'));
+      } catch {}
+      return {
+        tokenLength: accessToken.length,
+        tokenHasThreeParts: accessToken.split('.').length === 3,
+        authorizationScheme: 'Bearer',
+        authorizationHeaderLength: `Bearer ${accessToken}`.length,
+        jwtIssuer: typeof claims?.iss === 'string' ? claims.iss : null,
+        jwtAudience: claims?.aud ?? null,
+        jwtSubjectPresent: Boolean(claims?.sub),
+        jwtExpiration: typeof claims?.exp === 'number' ? new Date(claims.exp * 1000).toISOString() : null,
+        jwtClaimKeys: Object.keys(claims || {}).slice(0, 30),
+        jwtPartnerClaimPresent: Boolean(claims?.idPartner || claims?.partner || claims?.partnerId),
+      };
+    };
     const sendSaiposOrder = (accessToken: string) => fetch('https://order-api.saipos.com/order', {
       method: 'POST',
       headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json', Accept: 'application/json' },
@@ -2851,6 +2863,8 @@ app.post('/api/integracoes/saipos/sandbox/send-order-test', async (req, res) => 
       responseIsJson: Boolean(responseBody && typeof responseBody === 'object' && !Array.isArray(responseBody)),
       responseKeys: responseBody && typeof responseBody === 'object' ? Object.keys(responseBody).slice(0, 20) : [],
       responseBodyLength: rawResponseBody.length,
+      wwwAuthenticate: saiposResponse.headers.get('www-authenticate'),
+      serverHeader: saiposResponse.headers.get('server'),
     };
     console.info('[Saipos Sandbox Send Order Diagnostic]', JSON.stringify(sendDiagnostics));
     const success = saiposResponse.ok;
