@@ -2566,7 +2566,7 @@ app.post('/api/integracoes/saipos/sandbox/auth-test', async (req, res) => {
       });
     }
 
-    const response = await fetch('https://order-api.saipos.com/auth', {
+    const response = await fetch('https://homolog-order-api.saipos.com/auth', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
       body: JSON.stringify({ idPartner, secret }),
@@ -2745,7 +2745,7 @@ app.post('/api/integracoes/saipos/sandbox/send-order-test', async (req, res) => 
     // Em Vercel, uma chamada pode cair em outra instância sem o token em memória.
     // Para envio de pedido, sempre autentica novamente e, se houver 401, renova e tenta uma única vez.
     const authenticateSaipos = async (): Promise<string> => {
-      const authResponse = await fetch('https://order-api.saipos.com/auth', {
+      const authResponse = await fetch('https://homolog-order-api.saipos.com/auth', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
         body: JSON.stringify({ idPartner, secret }),
@@ -2832,7 +2832,7 @@ app.post('/api/integracoes/saipos/sandbox/send-order-test', async (req, res) => 
         jwtPartnerClaimPresent: Boolean(claims?.idPartner || claims?.partner || claims?.partnerId),
       };
     };
-    const sendSaiposOrder = (accessToken: string) => fetch('https://order-api.saipos.com/order', {
+    const sendSaiposOrder = (accessToken: string) => fetch('https://homolog-order-api.saipos.com/order', {
       method: 'POST',
       headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json', Accept: 'application/json' },
       body: JSON.stringify(payload),
@@ -2855,7 +2855,7 @@ app.post('/api/integracoes/saipos/sandbox/send-order-test', async (req, res) => 
     let responseBody: any = {};
     try { responseBody = rawResponseBody ? JSON.parse(rawResponseBody) : {}; } catch { responseBody = { raw: rawResponseBody.slice(0, 2000) }; }
     const sendDiagnostics = {
-      endpoint: 'https://order-api.saipos.com/order',
+      endpoint: 'https://homolog-order-api.saipos.com/order',
       method: 'POST',
       attempts,
       finalHttpStatus: saiposResponse.status,
