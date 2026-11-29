@@ -2668,6 +2668,7 @@ app.post('/api/integracoes/saipos/sandbox/send-order-test', async (req, res) => 
       ? await db.from('clientes').select('*').eq('id', order.cliente_id).maybeSingle()
       : { data: null, error: null };
     if (customerErr) throw customerErr;
+    if (!customer?.telefone) return res.status(422).json({ success: false, error: 'O pedido não possui telefone do cliente, obrigatório no formato Saipos DELIVERY.' });
 
     const { data: addressRow } = order.cliente_id
       ? await db.from('enderecos_clientes').select('*').eq('cliente_id', order.cliente_id).order('created_at', { ascending: false }).limit(1).maybeSingle()
