@@ -44,6 +44,8 @@ export const IntegracoesView: React.FC<IntegracoesViewProps> = ({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [disconnecting, setDisconnecting] = useState(false);
+  const [saiposTesting, setSaiposTesting] = useState(false);
+  const [saiposResult, setSaiposResult] = useState<{ success: boolean; message: string } | null>(null);
 
   const loadStatus = useCallback(async () => {
     if (!restauranteId) {
@@ -140,6 +142,36 @@ export const IntegracoesView: React.FC<IntegracoesViewProps> = ({
       setDisconnecting(false);
     }
   }, [restauranteId, loadStatus]);
+
+
+  const testSaiposConnection = useCallback(async () => {
+    if (!restauranteId || !supabase) {
+      setSaiposResult({ success: false, message: 'Não foi possível identificar o restaurante desta sessão.' });
+      return;
+    }
+    setSaiposTesting(true);
+    setSaiposResult(null);
+    try {
+      const { data: sessionData, error: sessionError } = await supabase.auth.getSession();
+      if (sessionError) throw sessionError;
+      const accessToken = sessionData.session?.access_token;
+      if (!accessToken) throw new Error('Sua sessão expirou. Entre novamente no MenuJunior.');
+      const response = await fetch('/api/integracoes/saipos/sandbox/auth-test', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${accessToken}` },
+        body: JSON.stringify({ restauranteId }),
+        cache: 'no-store',
+      });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok || payload?.success !== true) throw new Error(payload?.error || 'Falha ao autenticar na Saipos Sandbox.');
+      setSaiposResult({ success: true, message: payload.message || 'Autenticação com a Saipos Sandbox realizada com sucesso.' });
+    } catch (err: any) {
+      console.error('[Integrações] Falha no teste Saipos Sandbox:', err);
+      setSaiposResult({ success: false, message: err?.message || 'Não foi possível testar a conexão.' });
+    } finally {
+      setSaiposTesting(false);
+    }
+  }, [restauranteId]);
 
   useEffect(() => {
     void loadStatus();
@@ -288,6 +320,31 @@ export const IntegracoesView: React.FC<IntegracoesViewProps> = ({
                 </a>
               </div>
             </div>
+          </div>
+        </section>
+
+
+        <section className="overflow-hidden rounded-3xl border border-stone-200 bg-white shadow-sm">
+          <div className="flex flex-col gap-5 border-b border-stone-100 p-6 sm:flex-row sm:items-center sm:justify-between sm:p-8">
+            <div className="flex items-center gap-4">
+              <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-sky-100 text-sky-700"><PlugZap className="h-7 w-7" /></div>
+              <div>
+                <h2 className="text-lg font-black text-stone-900">Saipos (Sandbox)</h2>
+                <p className="mt-1 text-sm text-stone-500">Teste a autenticação com o ambiente de homologação.</p>
+              </div>
+            </div>
+            <button type="button" onClick={() => void testSaiposConnection()} disabled={saiposTesting || !restauranteId}
+              className="inline-flex h-11 items-center justify-center gap-2 rounded-xl bg-sky-700 px-5 text-sm font-bold text-white shadow-sm transition hover:bg-sky-800 disabled:cursor-not-allowed disabled:opacity-60">
+              <RefreshCw className={`h-4 w-4 ${saiposTesting ? 'animate-spin' : ''}`} />
+              {saiposTesting ? 'Testando conexão...' : 'Testar conexão Saipos'}
+            </button>
+          </div>
+          <div className="p-6 sm:p-8">
+            <p className="text-sm leading-relaxed text-stone-500">Este teste verifica as credenciais configuradas no servidor e não envia pedidos nem expõe o token.</p>
+            {saiposResult && <div className={`mt-4 flex items-start gap-3 rounded-2xl border p-4 text-sm ${saiposResult.success ? 'border-emerald-200 bg-emerald-50 text-emerald-800' : 'border-red-200 bg-red-50 text-red-800'}`}>
+              {saiposResult.success ? <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0" /> : <CircleAlert className="mt-0.5 h-5 w-5 shrink-0" />}
+              <span>{saiposResult.message}</span>
+            </div>}
           </div>
         </section>
 
