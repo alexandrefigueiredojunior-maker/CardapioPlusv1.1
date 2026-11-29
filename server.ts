@@ -2608,6 +2608,172 @@ app.post('/api/integracoes/saipos/sandbox/auth-test', async (req, res) => {
   }
 });
 
+// Saipos Sandbox: lista pedidos recentes para seleção manual de teste.
+app.post('/api/integracoes/saipos/sandbox/orders', async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    const restauranteId = String(req.body?.restauranteId || '').trim();
+    if (!restauranteId) return res.status(400).json({ success: false, error: 'Restaurante não informado.' });
+    const auth = await authorizeRestaurantAdmin(req, restauranteId, false);
+    if (!auth.ok) return res.status(auth.status || 403).json({ success: false, error: auth.error || 'Acesso negado.' });
+    const db = getServiceRoleSupabase();
+    if (!db) return res.status(503).json({ success: false, error: 'Banco de dados indisponível.' });
+    const { data, error } = await db.from('pedidos')
+      .select('id,codigo_pedido,numero_sequencial,created_at,valor_total,tipo_entrega,status')
+      .eq('restaurante_id', restauranteId)
+      .eq('tipo_entrega', 'delivery')
+      .order('created_at', { ascending: false })
+      .limit(20);
+    if (error) throw error;
+    return res.json({ success: true, orders: data || [] });
+  } catch (err: any) {
+    console.error('[Saipos Sandbox orders] erro:', err?.message || err);
+    return res.status(500).json({ success: false, error: 'Não foi possível carregar pedidos para teste.' });
+  }
+});
+
+// Envia pedido selecionado manualmente à Sandbox. Requer códigos da loja e pagamento informados pelo operador.
+app.post('/api/integracoes/saipos/sandbox/send-order-test', async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    const restauranteId = String(req.body?.restauranteId || '').trim();
+    const pedidoId = String(req.body?.pedidoId || '').trim();
+    const codStore = String(req.body?.cod_store || '').trim();
+    const paymentCode = String(req.body?.payment_code || '').trim();
+    const deliveryBy = String(req.body?.delivery_by || 'RESTAURANT').trim().toUpperCase();
+    if (!restauranteId || !pedidoId || !codStore || !paymentCode) {
+      return res.status(400).json({ success: false, error: 'Restaurante, pedido, código da loja Saipos e código de pagamento são obrigatórios.' });
+    }
+    if (!['PARTNER', 'RESTAURANT'].includes(deliveryBy)) {
+      return res.status(400).json({ success: false, error: 'Responsável pela entrega inválido.' });
+    }
+    const auth = await authorizeRestaurantAdmin(req, restauranteId, false);
+    if (!auth.ok) return res.status(auth.status || 403).json({ success: false, error: auth.error || 'Acesso negado.' });
+    const idPartner = (process.env.SAIPOS_SANDBOX_ID_PARTNER || '').trim();
+    const secret = (process.env.SAIPOS_SANDBOX_SECRET || '').trim();
+    if (!idPartner || !secret) return res.status(503).json({ success: false, error: 'Credenciais da Sandbox Saipos não configuradas.' });
+    const db = getServiceRoleSupabase();
+    if (!db) return res.status(503).json({ success: false, error: 'Banco de dados indisponível.' });
+
+    const { data: order, error: orderErr } = await db.from('pedidos').select('*')
+      .eq('id', pedidoId).eq('restaurante_id', restauranteId).maybeSingle();
+    if (orderErr || !order) return res.status(404).json({ success: false, error: 'Pedido não encontrado neste restaurante.' });
+    if (order.tipo_entrega !== 'delivery') return res.status(400).json({ success: false, error: 'Somente pedidos de entrega podem ser enviados neste teste.' });
+
+    const { data: customer, error: customerErr } = order.cliente_id
+      ? await db.from('clientes').select('id,nome,telefone,email,documento').eq('id', order.cliente_id).maybeSingle()
+      : { data: null, error: null };
+    if (customerErr) throw customerErr;
+
+    const { data: addressRow } = order.cliente_id
+      ? await db.from('enderecos_clientes').select('*').eq('cliente_id', order.cliente_id).order('created_at', { ascending: false }).limit(1).maybeSingle()
+      : { data: null };
+    let address: any = addressRow || {};
+    if (!addressRow && order.endereco_entrega) {
+      try { address = typeof order.endereco_entrega === 'string' ? JSON.parse(order.endereco_entrega) : order.endereco_entrega; } catch { address = {}; }
+    }
+    const street = String(address.logradouro || address.street_name || address.rua || '').trim();
+    const number = String(address.numero || address.street_number || address.number || '').trim();
+    const district = String(address.bairro || address.district || '').trim();
+    const city = String(address.cidade || address.city || '').trim();
+    const state = String(address.estado || address.state || '').trim().toUpperCase();
+    const postalCode = String(address.cep || address.postal_code || '').replace(/\D/g, '');
+    if (!street || !number || !district || !city || state.length !== 2 || postalCode.length !== 8) {
+      return res.status(422).json({ success: false, error: 'O pedido não possui endereço completo (logradouro, número, bairro, cidade, estado e CEP) para a Saipos.' });
+    }
+
+    const { data: items, error: itemsErr } = await db.from('pedido_itens').select('*').eq('pedido_id', pedidoId);
+    if (itemsErr) throw itemsErr;
+    if (!items?.length) return res.status(422).json({ success: false, error: 'Pedido sem itens.' });
+    const itemIds = items.map((it: any) => it.id);
+    const { data: addons, error: addonsErr } = await db.from('pedido_item_adicionais').select('*').in('pedido_item_id', itemIds);
+    if (addonsErr) throw addonsErr;
+
+    // Proteção persistente contra envio repetido: a tabela de controle é criada pela migration desta branch.
+    const { data: prior, error: priorErr } = await db.from('saipos_sandbox_test_orders')
+      .select('id,status,saipos_order_id').eq('restaurante_id', restauranteId).eq('pedido_id', pedidoId).maybeSingle();
+    if (priorErr) throw priorErr;
+    if (prior?.status === 'sent') return res.status(409).json({ success: false, alreadySent: true, error: 'Este pedido já foi enviado à Saipos Sandbox.', saiposOrderId: prior.saipos_order_id || null });
+    if (prior?.status === 'sending') return res.status(409).json({ success: false, error: 'Este pedido já está com envio em andamento. Aguarde.' });
+
+    const controlPayload = { restaurante_id: restauranteId, pedido_id: pedidoId, status: 'sending', cod_store: codStore, payment_code: paymentCode, updated_at: new Date().toISOString() };
+    if (prior?.id) {
+      const { error: controlErr } = await db.from('saipos_sandbox_test_orders').update(controlPayload).eq('id', prior.id);
+      if (controlErr) throw controlErr;
+    } else {
+      const { error: controlErr } = await db.from('saipos_sandbox_test_orders').insert(controlPayload);
+      if (controlErr) throw controlErr;
+    }
+
+    let token = saiposSandboxTokenState?.token;
+    if (!token || saiposSandboxTokenState?.idPartner !== idPartner || saiposSandboxTokenState.expiresAt <= Date.now() + 60000) {
+      const authResponse = await fetch('https://order-api.saipos.com/auth', {
+        method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ idPartner, secret }), signal: AbortSignal.timeout(15000),
+      });
+      const authPayload: any = await authResponse.json().catch(() => ({}));
+      if (!authResponse.ok || !authPayload?.token) throw new Error('Falha na autenticação Saipos Sandbox.');
+      const expiration = getJwtExpirationMs(authPayload.token) || Date.now() + 3600000;
+      saiposSandboxTokenState = { token: authPayload.token, expiresAt: expiration, idPartner };
+      token = authPayload.token;
+    }
+
+    const payload = {
+      order_id: String(order.id).slice(0, 40),
+      display_id: String(order.codigo_pedido || order.numero_sequencial || order.id),
+      cod_store: codStore,
+      created_at: order.created_at,
+      notes: order.observacao || '',
+      total_discount: Number(order.valor_desconto || 0),
+      total_increase: Number(order.taxa_entrega || 0),
+      total_amount: Number(order.valor_total || 0),
+      customer: {
+        id: String(customer?.id || order.cliente_id || pedidoId),
+        name: String(customer?.nome || 'Cliente'),
+        phone: String(customer?.telefone || ''),
+        ...(customer?.email ? { email: customer.email } : {}),
+        ...(customer?.documento ? { document_number: customer.documento } : {}),
+      },
+      order_method: { mode: 'DELIVERY', delivery_by: deliveryBy, delivery_fee: Number(order.taxa_entrega || 0), scheduled: false },
+      delivery_address: {
+        country: 'BR', state, city, district, street_name: street, street_number: number, postal_code: postalCode,
+        ...(address.referencia || address.reference ? { reference: String(address.referencia || address.reference) } : {}),
+        ...(address.complemento || address.complement ? { complement: String(address.complemento || address.complement) } : {}),
+      },
+      items: items.map((it: any) => ({
+        integration_code: String(it.produto_id || it.id),
+        desc_item: String(it.nome_produto),
+        quantity: Number(it.quantidade),
+        unit_price: Number(it.preco_unitario),
+        ...(it.observacao ? { notes: String(it.observacao) } : {}),
+        choice_items: (addons || []).filter((a: any) => a.pedido_item_id === it.id).map((a: any) => ({
+          integration_code: String(a.adicional_id || a.id),
+          desc_item_choice: String(a.nome_adicional),
+          aditional_price: Number(a.preco || 0),
+          quantity: 1,
+        })),
+      })),
+      payment_types: [{ code: paymentCode, amount: Number(order.valor_total || 0), change_for: 0, type: order.status_pagamento === 'pago' ? 'ONLINE' : 'OFFLINE' }],
+    };
+    const saiposResponse = await fetch('https://order-api.saipos.com/order', {
+      method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify(payload), signal: AbortSignal.timeout(20000),
+    });
+    const responseBody: any = await saiposResponse.json().catch(async () => ({ raw: await saiposResponse.text().catch(() => '') }));
+    const success = saiposResponse.ok;
+    await db.from('saipos_sandbox_test_orders').update({
+      status: success ? 'sent' : 'failed',
+      saipos_order_id: responseBody?.order_id || responseBody?.id || null,
+      response_json: responseBody, updated_at: new Date().toISOString(),
+    }).eq('restaurante_id', restauranteId).eq('pedido_id', pedidoId);
+    if (!success) return res.status(502).json({ success: false, error: 'Saipos Sandbox recusou o pedido.', upstreamStatus: saiposResponse.status, response: responseBody });
+    return res.json({ success: true, message: 'Pedido enviado à Saipos Sandbox.', response: responseBody });
+  } catch (err: any) {
+    console.error('[Saipos Sandbox send-order-test] erro:', err?.message || err);
+    return res.status(502).json({ success: false, error: err?.message || 'Falha ao enviar pedido à Saipos Sandbox.' });
+  }
+});
+
 app.post('/api/integracoes/deliveryplus/status', async (req, res) => {
   res.setHeader('Content-Type', 'application/json');
   res.setHeader('Cache-Control', 'no-store');
