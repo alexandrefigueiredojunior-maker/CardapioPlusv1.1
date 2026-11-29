@@ -2786,13 +2786,13 @@ app.post('/api/integracoes/saipos/sandbox/send-order-test', async (req, res) => 
       total_increase: Number(order.taxa_entrega || 0),
       total_amount: Number(order.valor_total || 0),
       customer: {
-        id: String(customer?.id || order.cliente_id || pedidoId),
+        id: String(customer?.id || order.cliente_id || '-1'),
         name: String(customer?.nome || 'Cliente'),
         phone: String(customer?.telefone || ''),
         ...(customer?.email ? { email: customer.email } : {}),
         ...((customer?.documento || customer?.cpf) ? { document_number: customer.documento || customer.cpf } : {}),
       },
-      order_method: { mode: 'DELIVERY', delivery_by: deliveryBy, delivery_fee: Number(order.taxa_entrega || 0), scheduled: false },
+      order_method: { mode: 'DELIVERY', delivery_by: deliveryBy, scheduled: false },
       delivery_address: {
         country: 'BR', state, city, district, street_name: street, street_number: number, postal_code: postalCode,
         ...(address.referencia || address.reference ? { reference: String(address.referencia || address.reference) } : {}),
@@ -2809,9 +2809,10 @@ app.post('/api/integracoes/saipos/sandbox/send-order-test', async (req, res) => 
           desc_item_choice: String(a.nome_adicional),
           aditional_price: Number(a.preco || 0),
           quantity: 1,
+          notes: '',
         })),
       })),
-      payment_types: [{ code: paymentCode, amount: Number(order.valor_total || 0), change_for: 0, type: order.status_pagamento === 'pago' ? 'ONLINE' : 'OFFLINE' }],
+      payment_types: [{ code: paymentCode, amount: Number(order.valor_total || 0), change_for: 0 }],
     };
     const getTokenMetadata = (accessToken: string) => ({
       tokenLength: accessToken.length,
