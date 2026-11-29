@@ -2619,7 +2619,7 @@ app.post('/api/integracoes/saipos/sandbox/orders', async (req, res) => {
     const db = getServiceRoleSupabase();
     if (!db) return res.status(503).json({ success: false, error: 'Banco de dados indisponível.' });
     const { data, error } = await db.from('pedidos')
-      .select('id,codigo_pedido,numero_pedido,numero_sequencial,created_at,valor_total,tipo_entrega')
+      .select('id,codigo_pedido,numero_pedido,created_at,valor_total,tipo_entrega')
       .eq('restaurante_id', restauranteId)
       .eq('tipo_entrega', 'delivery')
       .order('created_at', { ascending: false })
