@@ -2751,14 +2751,28 @@ app.post('/api/integracoes/saipos/sandbox/send-order-test', async (req, res) => 
         body: JSON.stringify({ idPartner, secret }),
         signal: AbortSignal.timeout(15000),
       });
-      const authPayload: any = await authResponse.json().catch(() => ({}));
-      if (!authResponse.ok || typeof authPayload?.token !== 'string' || !authPayload.token) {
-        console.error('[Saipos Sandbox] Auth falhou. HTTP:', authResponse.status);
+      const authContentType = authResponse.headers.get('content-type') || '';
+      const authRawBody = await authResponse.text().catch(() => '');
+      let authPayload: any = {};
+      try { authPayload = authRawBody ? JSON.parse(authRawBody) : {}; } catch {}
+      const authToken = typeof authPayload?.token === 'string' ? authPayload.token : '';
+      const authDiagnostic = {
+        httpStatus: authResponse.status,
+        contentType: authContentType,
+        responseIsJson: Boolean(authPayload && typeof authPayload === 'object' && !Array.isArray(authPayload)),
+        responseKeys: authPayload && typeof authPayload === 'object' ? Object.keys(authPayload).slice(0, 20) : [],
+        tokenFieldDetected: authToken ? 'token' : null,
+        tokenLength: authToken.length || null,
+        tokenHasThreeParts: authToken ? authToken.split('.').length === 3 : false,
+      };
+      console.info('[Saipos Sandbox Send Auth Diagnostic]', JSON.stringify(authDiagnostic));
+      if (!authResponse.ok || !authToken) {
+        console.error('[Saipos Sandbox] Auth falhou. Diagnóstico:', JSON.stringify(authDiagnostic));
         throw new Error('Falha na autenticação Saipos Sandbox.');
       }
-      const expiration = getJwtExpirationMs(authPayload.token) || Date.now() + 3600000;
-      saiposSandboxTokenState = { token: authPayload.token, expiresAt: expiration, idPartner };
-      return authPayload.token;
+      const expiration = getJwtExpirationMs(authToken) || Date.now() + 3600000;
+      saiposSandboxTokenState = { token: authToken, expiresAt: expiration, idPartner };
+      return authToken;
     };
     let token = await authenticateSaipos();
 
@@ -2799,27 +2813,52 @@ app.post('/api/integracoes/saipos/sandbox/send-order-test', async (req, res) => 
       })),
       payment_types: [{ code: paymentCode, amount: Number(order.valor_total || 0), change_for: 0, type: order.status_pagamento === 'pago' ? 'ONLINE' : 'OFFLINE' }],
     };
+    const getTokenMetadata = (accessToken: string) => ({
+      tokenLength: accessToken.length,
+      tokenHasThreeParts: accessToken.split('.').length === 3,
+      authorizationScheme: 'Bearer',
+      authorizationHeaderLength: `Bearer ${accessToken}`.length,
+    });
     const sendSaiposOrder = (accessToken: string) => fetch('https://order-api.saipos.com/order', {
       method: 'POST',
       headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json', Accept: 'application/json' },
       body: JSON.stringify(payload),
       signal: AbortSignal.timeout(20000),
     });
+    const attempts: any[] = [];
+    let tokenMetadata = getTokenMetadata(token);
     let saiposResponse = await sendSaiposOrder(token);
+    attempts.push({ attempt: 1, status: saiposResponse.status, tokenMetadata });
     // Token pode ser invalidado pela Saipos antes do exp indicado no JWT.
     if (saiposResponse.status === 401) {
       console.warn('[Saipos Sandbox] Pedido recebeu 401; renovando token e repetindo uma vez.');
       token = await authenticateSaipos();
+      tokenMetadata = getTokenMetadata(token);
       saiposResponse = await sendSaiposOrder(token);
+      attempts.push({ attempt: 2, status: saiposResponse.status, tokenMetadata });
     }
-    const responseBody: any = await saiposResponse.json().catch(async () => ({ raw: await saiposResponse.text().catch(() => '') }));
+    const responseContentType = saiposResponse.headers.get('content-type') || '';
+    const rawResponseBody = await saiposResponse.text().catch(() => '');
+    let responseBody: any = {};
+    try { responseBody = rawResponseBody ? JSON.parse(rawResponseBody) : {}; } catch { responseBody = { raw: rawResponseBody.slice(0, 2000) }; }
+    const sendDiagnostics = {
+      endpoint: 'https://order-api.saipos.com/order',
+      method: 'POST',
+      attempts,
+      finalHttpStatus: saiposResponse.status,
+      responseContentType,
+      responseIsJson: Boolean(responseBody && typeof responseBody === 'object' && !Array.isArray(responseBody)),
+      responseKeys: responseBody && typeof responseBody === 'object' ? Object.keys(responseBody).slice(0, 20) : [],
+      responseBodyLength: rawResponseBody.length,
+    };
+    console.info('[Saipos Sandbox Send Order Diagnostic]', JSON.stringify(sendDiagnostics));
     const success = saiposResponse.ok;
     await db.from('saipos_sandbox_test_orders').update({
       status: success ? 'sent' : 'failed',
       saipos_order_id: responseBody?.order_id || responseBody?.id || null,
       response_json: responseBody, updated_at: new Date().toISOString(),
     }).eq('restaurante_id', restauranteId).eq('pedido_id', pedidoId);
-    if (!success) return res.status(502).json({ success: false, error: 'Saipos Sandbox recusou o pedido.', upstreamStatus: saiposResponse.status, response: responseBody });
+    if (!success) return res.status(502).json({ success: false, error: 'Saipos Sandbox recusou o pedido.', upstreamStatus: saiposResponse.status, response: responseBody, diagnostics: sendDiagnostics });
     return res.json({ success: true, message: 'Pedido enviado à Saipos Sandbox.', response: responseBody });
   } catch (err: any) {
     console.error('[Saipos Sandbox send-order-test] erro:', err?.message || err);
