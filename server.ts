@@ -2619,7 +2619,7 @@ app.post('/api/integracoes/saipos/sandbox/orders', async (req, res) => {
     const db = getServiceRoleSupabase();
     if (!db) return res.status(503).json({ success: false, error: 'Banco de dados indisponível.' });
     const { data, error } = await db.from('pedidos')
-      .select('id,codigo_pedido,numero_sequencial,created_at,valor_total,tipo_entrega,status')
+      .select('id,codigo_pedido,numero_pedido,numero_sequencial,created_at,valor_total,tipo_entrega')
       .eq('restaurante_id', restauranteId)
       .eq('tipo_entrega', 'delivery')
       .order('created_at', { ascending: false })
@@ -2665,14 +2665,14 @@ app.post('/api/integracoes/saipos/sandbox/send-order-test', async (req, res) => 
     if (order.tipo_entrega !== 'delivery') return res.status(400).json({ success: false, error: 'Somente pedidos de entrega podem ser enviados neste teste.' });
 
     const { data: customer, error: customerErr } = order.cliente_id
-      ? await db.from('clientes').select('id,nome,telefone,email,documento').eq('id', order.cliente_id).maybeSingle()
+      ? await db.from('clientes').select('*').eq('id', order.cliente_id).maybeSingle()
       : { data: null, error: null };
     if (customerErr) throw customerErr;
 
     const { data: addressRow } = order.cliente_id
       ? await db.from('enderecos_clientes').select('*').eq('cliente_id', order.cliente_id).order('created_at', { ascending: false }).limit(1).maybeSingle()
       : { data: null };
-    let address: any = addressRow || customer?.endereco_entrega || {};
+    let address: any = customer?.endereco_entrega || addressRow || {};
     if (!addressRow && !customer?.endereco_entrega && order.endereco_entrega) {
       try { address = typeof order.endereco_entrega === 'string' ? JSON.parse(order.endereco_entrega) : order.endereco_entrega; } catch { address = {}; }
     }
@@ -2736,7 +2736,7 @@ app.post('/api/integracoes/saipos/sandbox/send-order-test', async (req, res) => 
         name: String(customer?.nome || 'Cliente'),
         phone: String(customer?.telefone || ''),
         ...(customer?.email ? { email: customer.email } : {}),
-        ...(customer?.documento ? { document_number: customer.documento } : {}),
+        ...((customer?.documento || customer?.cpf) ? { document_number: customer.documento || customer.cpf } : {}),
       },
       order_method: { mode: 'DELIVERY', delivery_by: deliveryBy, delivery_fee: Number(order.taxa_entrega || 0), scheduled: false },
       delivery_address: {
