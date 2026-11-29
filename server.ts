@@ -2635,11 +2635,15 @@ app.post('/api/integracoes/saipos/sandbox/orders', async (req, res) => {
 // Envia pedido selecionado manualmente à Sandbox. Requer códigos da loja e pagamento informados pelo operador.
 app.post('/api/integracoes/saipos/sandbox/send-order-test', async (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
+  let failedRestaurantId = '';
+  let failedOrderId = '';
   try {
     const restauranteId = String(req.body?.restauranteId || '').trim();
     const pedidoId = String(req.body?.pedidoId || '').trim();
     const codStore = String(req.body?.cod_store || '').trim();
     const paymentCode = String(req.body?.payment_code || '').trim();
+    failedRestaurantId = restauranteId;
+    failedOrderId = pedidoId;
     const deliveryBy = String(req.body?.delivery_by || 'RESTAURANT').trim().toUpperCase();
     if (!restauranteId || !pedidoId || !codStore || !paymentCode) {
       return res.status(400).json({ success: false, error: 'Restaurante, pedido, código da loja Saipos e código de pagamento são obrigatórios.' });
@@ -2770,6 +2774,12 @@ app.post('/api/integracoes/saipos/sandbox/send-order-test', async (req, res) => 
     return res.json({ success: true, message: 'Pedido enviado à Saipos Sandbox.', response: responseBody });
   } catch (err: any) {
     console.error('[Saipos Sandbox send-order-test] erro:', err?.message || err);
+    if (failedRestaurantId && failedOrderId) {
+      try {
+        const db = getServiceRoleSupabase();
+        if (db) await db.from('saipos_sandbox_test_orders').update({ status: 'failed', updated_at: new Date().toISOString() }).eq('restaurante_id', failedRestaurantId).eq('pedido_id', failedOrderId).eq('status', 'sending');
+      } catch {}
+    }
     return res.status(502).json({ success: false, error: err?.message || 'Falha ao enviar pedido à Saipos Sandbox.' });
   }
 });
