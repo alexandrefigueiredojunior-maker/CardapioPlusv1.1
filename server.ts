@@ -2668,8 +2668,8 @@ app.post('/api/integracoes/saipos/sandbox/send-order-test', async (req, res) => 
     const { data: addressRow } = order.cliente_id
       ? await db.from('enderecos_clientes').select('*').eq('cliente_id', order.cliente_id).order('created_at', { ascending: false }).limit(1).maybeSingle()
       : { data: null };
-    let address: any = addressRow || {};
-    if (!addressRow && order.endereco_entrega) {
+    let address: any = addressRow || customer?.endereco_entrega || {};
+    if (!addressRow && !customer?.endereco_entrega && order.endereco_entrega) {
       try { address = typeof order.endereco_entrega === 'string' ? JSON.parse(order.endereco_entrega) : order.endereco_entrega; } catch { address = {}; }
     }
     const street = String(address.logradouro || address.street_name || address.rua || '').trim();
@@ -2720,11 +2720,11 @@ app.post('/api/integracoes/saipos/sandbox/send-order-test', async (req, res) => 
 
     const payload = {
       order_id: String(order.id).slice(0, 40),
-      display_id: String(order.codigo_pedido || order.numero_sequencial || order.id),
+      display_id: String(order.codigo_pedido || order.numero_pedido || order.numero_sequencial || order.id),
       cod_store: codStore,
       created_at: order.created_at,
       notes: order.observacao || '',
-      total_discount: Number(order.valor_desconto || 0),
+      total_discount: Number(order.valor_desconto ?? order.desconto ?? 0),
       total_increase: Number(order.taxa_entrega || 0),
       total_amount: Number(order.valor_total || 0),
       customer: {
